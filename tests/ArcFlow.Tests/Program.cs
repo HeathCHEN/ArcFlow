@@ -727,6 +727,21 @@ namespace ArcFlow.Tests
             var files29 = Directory.GetFiles(out29, "*", SearchOption.AllDirectories).Select(x => x.Substring(out29.Length).TrimStart('\\')).OrderBy(x => x).ToArray();
             Check("x rules off skips config deleteExp but keeps cli rename", r.Exit == 0 && files29.SequenceEqual(new[] { "junk.tmp", "keep.md", @"sub\drop.log" }), "exit=" + r.Exit + " files=" + string.Join(",", files29));
 
+            // Auto mojibake repair at finalize frame.
+            var out30 = Path.Combine(tmpDir, "out30");
+            Directory.CreateDirectory(out30);
+            r = RunProcess(exe7, appDir7, "x", "--output=" + out30, "--notify=off", "--open-folder=off", Path.Combine(fx, "mojibake.zip"));
+            var files30 = Directory.GetFiles(out30).Select(Path.GetFileName).ToArray();
+            Check("x mojibake auto repair", r.Exit == 0 && files30.Length == 1 && files30[0] == "中文.txt" && r.Out.Contains("中文.txt"), "exit=" + r.Exit + " files=" + string.Join(",", files30) + " out=" + r.Out);
+            var log30 = File.ReadAllText(Path.Combine(appDir7, "SmartZip.log"), Encoding.UTF8).Split(new[] { "\n===== SmartZip log =====\n" }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            var log30Entry = TaskLog.Parse(log30 ?? "");
+            Check("x mojibake auto repair log", log30Entry != null && log30Entry.Steps.Any(s => s.Contains("自动还原乱码文件名: 1 项")), "steps=" + (log30Entry == null ? "" : string.Join("|", log30Entry.Steps.ToArray())));
+            var out31 = Path.Combine(tmpDir, "out31");
+            Directory.CreateDirectory(out31);
+            r = RunProcess(exe7, appDir7, "x", "--output=" + out31, "--notify=off", "--open-folder=off", "--mojibake=off", Path.Combine(fx, "mojibake.zip"));
+            var files31 = Directory.GetFiles(out31).Select(Path.GetFileName).ToArray();
+            Check("x mojibake off keeps garbled", r.Exit == 0 && files31.Length == 1 && files31[0] != "中文.txt" && MojibakeService.IsGarbledName(files31[0]), "exit=" + r.Exit + " files=" + string.Join(",", files31));
+
             r = RunProcess(exe7, appDir7, "x", "--as-ext=.bad.ext.extra", Path.Combine(fx, "cleanup.zip"));
             Check("x invalid as-ext", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的扩展名：bad.ext.extra"));
             r = RunProcess(exe7, appDir7, "x", "--exclude-ext=a/b", Path.Combine(fx, "cleanup.zip"));

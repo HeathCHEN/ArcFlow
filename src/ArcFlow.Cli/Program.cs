@@ -258,6 +258,8 @@ namespace ArcFlow.Cli
             public string Password = "";
             public bool FolderOn;
             public bool FolderSet;
+            public bool MojibakeSet;
+            public bool MojibakeOn = true;
             public string Nested = "";
             public bool CopyToSet;
             public string CopyToDir = "";
@@ -1002,6 +1004,11 @@ namespace ArcFlow.Cli
                     opts.FolderSet = true;
                     opts.FolderOn = value == "on";
                 }
+                else if (key == "mojibake")
+                {
+                    opts.MojibakeSet = true;
+                    opts.MojibakeOn = value == "on";
+                }
                 else if (key == "nested")
                 {
                     opts.Nested = value;
@@ -1084,6 +1091,8 @@ namespace ArcFlow.Cli
                 }
                 if (opts.CopySource != "")
                     delAfterCopy = opts.CopySource == "delete";
+                var mojibakeFix = config.GetBool("mojibakeFix", true);
+                if (opts.MojibakeSet) mojibakeFix = opts.MojibakeOn;
                 var delSource = config.GetBool("delSource", false);
                 var delWhenHasPass = config.GetBool("delWhenHasPass", false);
                 if (opts.SourceMode != "")
@@ -1107,7 +1116,7 @@ namespace ArcFlow.Cli
                         DeleteIntermediate = deleteIntermediate,
                         CopyTo = copyTo, CopyToDir = copyToDir, DelAfterCopy = delAfterCopy,
                         DelSource = delSource, DelWhenHasPass = delWhenHasPass,
-                        RulesOn = opts.RulesOn, Excludes = new List<string>(opts.Excludes),
+                        RulesOn = opts.RulesOn, MojibakeFix = mojibakeFix, Excludes = new List<string>(opts.Excludes),
                         RenameExt = new Dictionary<string, string>(opts.RenameExt),
                         LogOptions = new List<string>(opts.LogOptions)
                     });

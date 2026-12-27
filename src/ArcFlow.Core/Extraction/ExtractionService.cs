@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
+using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Util;
@@ -33,6 +34,7 @@ namespace ArcFlow.Core.Extraction
         public bool DelSource;
         public bool DelWhenHasPass;
         public bool RulesOn = true;
+        public bool MojibakeFix = true;
         public List<string> Excludes = new List<string>();
         public Dictionary<string, string> RenameExt = new Dictionary<string, string>(StringComparer.Ordinal);
         public List<string> LogOptions = new List<string>();
@@ -892,8 +894,48 @@ namespace ArcFlow.Core.Extraction
             p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => !f.IsFinalize && (c.Request.Nesting || c.Request.NestingMuilt));
             p.Add("output-final-rename", 44, null, OutputFinalRenameUp, (c, f) => !f.IsFinalize && !f.IsNested);
             p.Add("copy-outputs", 40, null, CopyOutputsUp, (c, f) => !f.IsFinalize && !f.IsNested && c.Request.CopyTo);
+            p.Add("mojibake-auto", 104, MojibakeAutoDown, null, (c, f) => f.IsFinalize && c.Request.MojibakeFix);
             p.Add("finalize-delete-sources", 120, FinalizeDeleteSourcesDown, null, (c, f) => f.IsFinalize && (c.Request.DelSource || c.Request.DelWhenHasPass));
             return p;
+        }
+
+        private static bool HasMojibakeOutputs(List<string> outputs)
+        {
+            foreach (var output in outputs)
+            {
+                if (!File.Exists(output) && !Directory.Exists(output)) continue;
+                if (MojibakeService.IsGarbledName(Path.GetFileName(output))) return true;
+                if (Directory.Exists(output))
+                {
+                    try
+                    {
+                        foreach (var child in Directory.GetFileSystemEntries(output))
+                            if (MojibakeService.IsGarbledName(Path.GetFileName(child))) return true;
+                    }
+                    catch { }
+                }
+            }
+            return false;
+        }
+
+        private static void MojibakeAutoDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            if (!HasMojibakeOutputs(ctx.Result.Outputs)) return;
+            var plan = MojibakeService.BuildMojibakePlan(ctx.Result.Outputs);
+            if (plan.Count == 0) return;
+            var applied = MojibakeService.ApplyPlan(plan);
+            foreach (var step in applied.Steps) ctx.AddStep(step);
+            if (applied.Applied > 0)
+            {
+                for (var i = 0; i < ctx.Result.Outputs.Count; i++)
+                {
+                    string renamed;
+                    if (applied.Renamed.TryGetValue(ctx.Result.Outputs[i], out renamed))
+                        ctx.Result.Outputs[i] = renamed;
+                }
+                if (!HasMojibakeOutputs(ctx.Result.Outputs))
+                    ctx.AddStep("自动还原乱码文件名: " + applied.Applied + " 项");
+            }
         }
 
         private static void FrameSetupDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
