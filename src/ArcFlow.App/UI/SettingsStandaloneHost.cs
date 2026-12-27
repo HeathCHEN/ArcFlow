@@ -27,6 +27,9 @@ namespace ArcFlow.Settings
         private int taskGeneration;
         private readonly Dictionary<string, TaskLogEntry> taskRows = new Dictionary<string, TaskLogEntry>(StringComparer.Ordinal);
         private VaultCredential passwordGrant;
+        private string pendingImportPath = "";
+        private string[] pendingImportRows = new string[0];
+        private bool pendingImportSkipHeader;
 
         public SettingsStandaloneHost(string appDir, Action<string[]> send)
         {
@@ -121,6 +124,76 @@ namespace ArcFlow.Settings
                 index++;
             }
             Emit(msg.ToArray());
+        }
+
+        private void HandleOpenTaskOutput(string key, string indexText)
+        {
+            TaskLogEntry entry;
+            if (string.IsNullOrEmpty(key) || !taskRows.TryGetValue(key, out entry))
+            {
+                Emit("status", "这条任务记录已移出列表");
+                return;
+            }
+            int index;
+            if (!int.TryParse(indexText, out index) || index < 0 || index >= entry.Outputs.Count) return;
+            var path = entry.Outputs[index];
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                Emit("status", "产物已移动或删除：" + path);
+                return;
+            }
+            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { }
+        }
+
+        private void HandleCopyTaskPath(string key)
+        {
+            TaskLogEntry entry;
+            if (string.IsNullOrEmpty(key) || !taskRows.TryGetValue(key, out entry))
+            {
+                Emit("status", "这条任务记录已移出列表");
+                return;
+            }
+            var paths = entry.Outputs.Count > 0 ? entry.Outputs : entry.Sources;
+            if (paths.Count == 0) return;
+            var text = string.Join("\r\n", paths.ToArray());
+            try { System.Windows.Clipboard.SetText(text); }
+            catch { }
+            Emit("status", entry.Outputs.Count > 0 ? "已复制产物路径" : "已复制源路径");
+        }
+
+        private void HandleRetryTask(string key)
+        {
+            TaskLogEntry entry;
+            if (string.IsNullOrEmpty(key) || !taskRows.TryGetValue(key, out entry))
+            {
+                Emit("status", "这条任务记录已移出列表");
+                return;
+            }
+            if (entry.Sources.Count == 0 || !File.Exists(entry.Sources[0]) && !Directory.Exists(entry.Sources[0]))
+            {
+                Emit("status", "源文件或文件夹已不存在：" + (entry.Sources.Count > 0 ? entry.Sources[0] : ""));
+                return;
+            }
+            try
+            {
+                var exe = Path.Combine(appDir, "ArcFlow.exe");
+                if (!File.Exists(exe)) throw new InvalidOperationException("找不到 ArcFlow.exe");
+                var args = (entry.Action == "a" ? "a " : entry.Action == "copy" ? "copy " : "x ");
+                if (entry.Action != "copy") args += "--notify=off --open-folder=off ";
+                foreach (var option in entry.Options)
+                    if (!string.IsNullOrEmpty(option) && !option.StartsWith("--output=", StringComparison.OrdinalIgnoreCase)) args += option + " ";
+                args += PathUtil.QuoteArg(entry.Sources[0]);
+                System.Diagnostics.Process.Start(new ProcessStartInfo(exe, args)
+                {
+                    WorkingDirectory = appDir, UseShellExecute = false, CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+                Emit("status", "已重新启动任务");
+            }
+            catch (Exception ex)
+            {
+                Emit("status", "无法重新启动任务：" + ex.Message);
+            }
         }
 
         private void HandleDetail(string key)
@@ -336,17 +409,14 @@ namespace ArcFlow.Settings
                         HandleDetail(data.Length > 2 ? data[2] : "");
                         break;
                     case "open-output":
-                        if (data.Length > 2)
-                        {
-                            int idx;
-                            if (int.TryParse(data[2], out idx)) { /* 产物打开需要任务索引；当前仅保留状态提示 */ }
-                        }
-                        Emit("status", "任务窗口尚未迁移完整产物打开。");
+                        HandleOpenTaskOutput(data.Length > 1 ? data[1] : "", data.Length > 2 ? data[2] : "");
                         break;
                     case "copy-task-path":
-                        Emit("status", "任务窗口尚未迁移路径复制。");
+                        HandleCopyTaskPath(data.Length > 1 ? data[1] : "");
                         break;
                     case "retry-task":
+                        HandleRetryTask(data.Length > 1 ? data[1] : "");
+                        break;
                     case "pause-task":
                     case "resume-task":
                     case "cancel-task":
@@ -394,8 +464,10 @@ namespace ArcFlow.Settings
                         ExportPasswords(data.Length > 1 ? data[1] : "");
                         break;
                     case "import":
+                        StartPasswordImport(data.Length > 1 ? data[1] : "");
+                        break;
                     case "confirm-import":
-                        Emit("password-error", "导入密码文件尚未迁移到 ArcFlow 设置宿主。");
+                        FinishPasswordImport(data.Length > 1 ? data[1] : "skip");
                         break;
                     case "close":
                         break;
@@ -627,10 +699,111 @@ namespace ArcFlow.Settings
             if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
                 throw new InvalidOperationException("请先解锁密码库。");
             var info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant);
+            if (info.Values.Count == 0)
+            {
+                Emit("status", "密码库为空，没有可导出的密码。");
+                Emit("password-operation-complete");
+                return;
+            }
             var lines = new System.Text.StringBuilder();
             foreach (var value in info.Values) lines.Append(value).Append("\r\n");
             File.WriteAllText(path, lines.ToString(), new System.Text.UTF8Encoding(false));
+            Emit("status", "已按字典格式导出 " + info.Values.Count + " 条密码");
             Emit("password-operation-complete");
+        }
+
+        private void StartPasswordImport(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                throw new InvalidOperationException("找不到要导入的密码文件。");
+            var ext = (Path.GetExtension(path) ?? "").TrimStart('.').ToLowerInvariant();
+            if (ext == "ini")
+            {
+                var text = TextFile.ReadAuto(path);
+                if (PasswordLibrary.HasVaultSection(text))
+                    throw new InvalidOperationException("请通过主页的「导入配置」恢复加密的密码库。");
+                pendingImportPath = "";
+                pendingImportRows = PasswordLibrary.ParseIniPasswordValues(text).ToArray();
+                FinishPasswordImport("skip");
+                return;
+            }
+            var fileText = TextFile.ReadAuto(path);
+            var firstNonEmpty = "";
+            string[] lines = fileText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            foreach (var raw in lines)
+            {
+                var line = raw;
+                if (line.Length > 0 && line[0] == '\uFEFF') line = line.Substring(1);
+                if (line.Trim('\r', '\n') == "") continue;
+                firstNonEmpty = line.Length > 200 ? line.Substring(0, 200) : line;
+                break;
+            }
+            if (firstNonEmpty == "")
+                throw new InvalidOperationException("文件里没有可导入的密码。");
+            pendingImportPath = path;
+            pendingImportRows = null;
+            pendingImportSkipHeader = firstNonEmpty == "SmartZip 密码列表" || firstNonEmpty == "ArcFlow 密码列表";
+            Emit("import-preview", firstNonEmpty, pendingImportSkipHeader ? "1" : "0");
+        }
+
+        private void FinishPasswordImport(string choice)
+        {
+            var text = ReadIniText();
+            var vault = PasswordVault.Parse(text);
+            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
+                throw new InvalidOperationException("请先解锁密码库。");
+            var info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var value in info.Values) seen.Add(value);
+            var added = 0;
+            if (!string.IsNullOrEmpty(pendingImportPath) && File.Exists(pendingImportPath))
+            {
+                var fileText = TextFile.ReadAuto(pendingImportPath);
+                var lines = fileText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                var headerSeen = !string.Equals(choice, "skip", StringComparison.OrdinalIgnoreCase);
+                foreach (var raw in lines)
+                {
+                    if (info.Values.Count >= 2000) break;
+                    var line = raw;
+                    if (line.Length > 0 && line[0] == '\uFEFF') line = line.Substring(1);
+                    if (!headerSeen)
+                    {
+                        if (line.Trim('\r', '\n') == "") continue;
+                        headerSeen = true;
+                        continue;
+                    }
+                    var password = PasswordLibrary.RepairMojibakeText(line);
+                    if (PasswordLibrary.PasswordIsSane(password) && !seen.Contains(password))
+                    {
+                        info.Values.Add(password);
+                        info.Counts.Add(0);
+                        seen.Add(password);
+                        added++;
+                    }
+                }
+            }
+            else if (pendingImportRows != null && !string.Equals(choice, "cancel", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var raw in pendingImportRows)
+                {
+                    if (info.Values.Count >= 2000) break;
+                    var password = PasswordLibrary.RepairMojibakeText((raw ?? "").Trim('\r', '\n'));
+                    if (PasswordLibrary.PasswordIsSane(password) && !seen.Contains(password))
+                    {
+                        info.Values.Add(password);
+                        info.Counts.Add(0);
+                        seen.Add(password);
+                        added++;
+                    }
+                }
+            }
+            pendingImportPath = "";
+            pendingImportRows = new string[0];
+            pendingImportSkipHeader = false;
+            if (added > 0)
+                PasswordLibraryStore.WriteToIni(iniPath, info, passwordGrant);
+            SendPasswordList(true);
+            Emit("status", "已导入 " + added + " 条密码");
         }
 
         private WatchStateStore CreateWatchStore(ConfigSnapshot snapshot)

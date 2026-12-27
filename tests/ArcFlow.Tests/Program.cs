@@ -65,6 +65,7 @@ namespace ArcFlow.Tests
             TestCliInfo();
             TestCliCheck();
             TestCliWatch();
+            TestCliPreview();
             TestZipProbe();
             TestPasswordLibrary();
             TestPasswordFilesAndMetadata();
@@ -829,6 +830,13 @@ namespace ArcFlow.Tests
             var directFiles = Directory.GetFiles(out34, "*", SearchOption.AllDirectories).Select(f => f.Substring(out34.Length).TrimStart('\\')).OrderBy(x => x).ToArray();
             Check("x layout direct", r.Exit == 0 && directFiles.SequenceEqual(new[] { "a.txt", "b.txt" }), "exit=" + r.Exit + " files=" + string.Join(",", directFiles));
 
+            var hereDir = Path.Combine(tmpDir, "here");
+            Directory.CreateDirectory(hereDir);
+            var hereZip = Path.Combine(hereDir, "sample.zip");
+            File.Copy(Path.Combine(fx, "sample.zip"), hereZip);
+            r = RunProcess(exe, appDir, "xhere", hereZip);
+            Check("xhere direct to source", r.Exit == 0 && File.Exists(Path.Combine(hereDir, "a.txt")) && r.Out.Contains("\"status\":\"ok\""), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFiles(hereDir).Select(Path.GetFileName)));
+
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
             Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
             r = RunProcess(exe, appDir, "x", "--layout=bad", "--output=" + out1, Path.Combine(fx, "sample.zip"));
@@ -1211,6 +1219,18 @@ namespace ArcFlow.Tests
             File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nwatchEnabled=1\r\n[watchDirs]\r\n1=" + Path.Combine(tmpDir, "missing-watch") + "\r\n", new UTF8Encoding(false));
             r = RunProcess(exe, appDir, "watch");
             Check("cli watch no existing dir", r.Exit == 1 && r.Err.Contains("SmartZip: 没有可用的监视文件夹。"), "exit=" + r.Exit + " err=" + r.Err);
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliPreview()
+        {
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var r = RunCli("preview", "--bad=x", Path.Combine(FixtureDir, "fixtures", "sample.zip"));
+            Check("cli preview invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"), "exit=" + r.Exit + " err=" + r.Err);
+            r = RunCli("preview", Path.Combine(tmpDir, "missing.zip"));
+            Check("cli preview missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            r = RunCli("preview");
+            Check("cli preview no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

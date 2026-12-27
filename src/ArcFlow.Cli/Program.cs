@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -91,6 +92,14 @@ namespace ArcFlow.Cli
                 return RunCompress(rest);
             if (command == "copy")
                 return RunCopy(rest);
+            if (command == "xhere")
+            {
+                var hereArgs = new List<string> { "--output=source", "--layout=direct" };
+                hereArgs.AddRange(rest);
+                return RunExtract(hereArgs);
+            }
+            if (command == "preview")
+                return RunPreviewWindow(rest);
             if (command == "watch")
                 return RunWatch();
             if (command == "info")
@@ -728,6 +737,79 @@ namespace ArcFlow.Cli
                     if (writeCode != 0) return writeCode;
                 }
                 return status == "ok" ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
+        }
+
+        private static int RunPreviewWindow(List<string> args)
+        {
+            var paths = new List<string>();
+            var i = 0;
+            while (i < args.Count && args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[i++];
+                if (arg == "--") break;
+                var m = Regex.Match(arg, "^--([a-z-]+)=([^\"\\x00-\\x1F]+)$");
+                if (!m.Success || m.Groups[1].Value != "code-page")
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                int cp;
+                if (!Regex.IsMatch(m.Groups[2].Value, "^[1-9]\\d{0,4}$") || !int.TryParse(m.Groups[2].Value, out cp)
+                    || cp > 65535 || IsValidCodePage((uint)cp) == 0)
+                {
+                    WriteStderr("SmartZip: --code-page 需要有效的代码页编号，例如 936。\n");
+                    return 2;
+                }
+            }
+            for (var k = i; k < args.Count; k++) paths.Add(args[k]);
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg))
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var selected = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg)) selected.Add(Path.GetFullPath(arg));
+                else
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (selected.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                var viewer = Path.Combine(appDir, "ArcFlow.Settings.exe");
+                if (!File.Exists(viewer))
+                {
+                    WriteStderr("SmartZip: 找不到预览窗口程序：ArcFlow.Settings.exe\n");
+                    return 1;
+                }
+                var psi = new System.Diagnostics.ProcessStartInfo(viewer)
+                {
+                    WorkingDirectory = appDir,
+                    UseShellExecute = false
+                };
+                psi.Arguments = "--preview " + string.Join(" ", selected.Select(p => PathUtil.QuoteArg(p)).ToArray());
+                var process = System.Diagnostics.Process.Start(psi);
+                if (process != null) process.WaitForExit();
+                return 0;
             }
             catch (Exception ex)
             {
