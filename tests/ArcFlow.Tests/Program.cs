@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Tests
@@ -48,6 +49,7 @@ namespace ArcFlow.Tests
             TestArchiveDetectDetect();
             TestCliDetect();
             TestZipProbe();
+            TestPasswordLibrary();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -529,6 +531,39 @@ namespace ArcFlow.Tests
 
             Check("zip probe wildcard match", ZipProbe.WildcardMatch("foo.txt", "*.txt") && ZipProbe.WildcardMatch("FOO.TXT", "*.txt") && ZipProbe.WildcardMatch("foo1txt", "foo?txt") && ZipProbe.WildcardMatch("a+b", "a+b") && !ZipProbe.WildcardMatch("foo.bin", "*.txt"));
             Check("zip probe archive head", ZipProbe.HasArchiveHead(zip) && ZipProbe.HasArchiveHead(Path.Combine(fx, "sample.7z")) && ZipProbe.HasArchiveHead(Path.Combine(fx, "sample-rar5.rar")) && !ZipProbe.HasArchiveHead(Path.Combine(fx, "polyglot.zip.mp4")));
+        }
+
+        private static void TestPasswordLibrary()
+        {
+            var ini = "[temp]\r\nlastPass=beta\r\n[password]\r\n1=alpha\r\n2=alpha\r\n3=bad\uFFFD\r\n4= beta \r\n5=gamma\r\n[passwordSort]\r\n1=5\r\n2=9\r\n5=3\r\n[passwordCategories]\r\nlastId=2\r\n1=Work\r\n2=Personal\r\n[passwordCategory]\r\n1=2\r\n5=1\r\n";
+            var data = PasswordLibrary.ParsePasswordLibrary(ini);
+            Check("pwd library parse values", data.Values.Count == 3 && data.Values[0] == "alpha" && data.Values[1] == " beta " && data.Values[2] == "gamma", string.Join("|", data.Values.ToArray()));
+            Check("pwd library parse counts", data.Counts.Count == 3 && data.Counts[0] == 5 && data.Counts[1] == 0 && data.Counts[2] == 3);
+            Check("pwd library categories", data.LastCategoryId == 2 && data.Categories.Count == 2 && data.Categories[1] == "Work" && data.Categories[2] == "Personal" && data.Memberships["alpha"] == 2 && data.Memberships["gamma"] == 1 && !data.Memberships.ContainsKey(" beta "));
+            Check("pwd library lastPass/changed/total", data.LastPass == "beta" && data.Changed && data.Total == 5, "changed=" + data.Changed + " total=" + data.Total);
+
+            var lines = "\uFEFFalpha\r\n\r\nalpha\r\nbad\uFFFD\r\n gamma \r\n锟斤拷\r\n";
+            data = PasswordLibrary.ParsePasswordLines(lines);
+            Check("pwd lines parse", data.Values.Count == 2 && data.Values[0] == "alpha" && data.Values[1] == " gamma " && data.Changed && data.Total > 2, string.Join("|", data.Values.ToArray()));
+
+            Check("pwd mojibake detect", PasswordLibrary.IsLikelyMojibake("锟斤拷") && PasswordLibrary.IsLikelyMojibake("Ã©Â¤") && !PasswordLibrary.IsLikelyMojibake("正常密码"));
+            Check("pwd sane check", PasswordLibrary.PasswordIsSane("secret") && !PasswordLibrary.PasswordIsSane("") && !PasswordLibrary.PasswordIsSane("   ") && !PasswordLibrary.PasswordIsSane("bad\uFFFD") && !PasswordLibrary.PasswordIsSane("锟斤拷") && !PasswordLibrary.PasswordIsSane("???") && !PasswordLibrary.PasswordIsSane("line\nbreak"));
+            Check("pwd library looks ini", PasswordLibrary.PasswordLibraryLooksLikeIni(ini) && !PasswordLibrary.PasswordLibraryLooksLikeIni("alpha\r\nbeta\r\n") && PasswordLibrary.PasswordLibraryLooksLikeIni("[passwordVault]\r\nversion=1\r\n"));
+            Eq("pwd ini section", "lastPass=beta", PasswordLibrary.PasswordIniSection(ini, "temp").Trim('\r', '\n'));
+            var vals = PasswordLibrary.ParseIniPasswordValues("[password]\r\n1=a\r\n2=b\r\n[other]\r\n3=c\r\n");
+            Check("pwd ini values", vals.Count == 2 && vals[0] == "a" && vals[1] == "b");
+            var k1 = PasswordLibrary.PasswordMetaKey("alpha");
+            var k2 = PasswordLibrary.PasswordMetaKey("alpha");
+            var k3 = PasswordLibrary.PasswordMetaKey("beta");
+            Check("pwd meta key stable", k1 == k2 && k1 != k3 && System.Text.RegularExpressions.Regex.IsMatch(k1, "^[0-9A-F]{16}$"), k1);
+            Eq("pwd meta key empty", "0000000000000000", PasswordLibrary.PasswordMetaKey(""));
+            Check("pwd vault section rejected", Throws(() => PasswordLibrary.ParsePasswordLibrary("[passwordVault]\r\nversion=1\r\nmode=ask\r\ndata1=AAAA\r\n")));
+        }
+
+        private static bool Throws(Action action)
+        {
+            try { action(); return false; }
+            catch { return true; }
         }
 
         private static void TestConfigFreshParity()
