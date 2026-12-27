@@ -29,6 +29,7 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun
 - `ArcFlow.Settings.exe`（WPF 设置与预览独立宿主）
 - `ArcFlow.Tests.exe`（行为回归测试）
 - `ArcFlow.ini`（默认配置）
+- 随包文档/Agent/工具：`ArcFlow-Agent.md`、`功能说明.md`、`使用说明.txt`、`更新说明.txt`、`ReleaseNotes.en.txt`、`ArcFlow-default.ini.template`、`日文乱码处理软件.exe`、`LICENSE`
 
 ## 回归测试
 
@@ -38,9 +39,14 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun
 
 # WPF 设置与预览 UI 自动化冒烟
 pwsh -NoProfile -File E:\localRepo\ArcFlow\tests\ui-smoke.ps1
+
+# 分层统一入口（quick / headless / ui / full）
+pwsh -NoProfile -File E:\localRepo\ArcFlow\tools\run-regression.ps1 -Profile full
 ```
 
-核心测试以 `ALL PASS` 结束；UI 冒烟以 `UI SMOKE PASS` 结束。
+核心测试以 `ALL PASS` 结束；UI 冒烟以 `UI SMOKE PASS` 结束；分层入口以 `ARCFLOW REGRESSION PASS` 结束。
+
+原始 SmartZip 4.16 回归脚本、AHK 单测和辅助工具已归档到 `tests/smartzip-4.16/` 与 `tools/smartzip-4.16/`，详见各自目录的 `README.md`；原始回归设计文档见 `docs/smartzip-4.16/`。
 
 ## 已迁移功能
 
@@ -55,5 +61,15 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\tests\ui-smoke.ps1
 
 ## 文档
 
+- [packaging/功能说明.md](packaging/功能说明.md)
+- [packaging/使用说明.txt](packaging/使用说明.txt)
+- [packaging/ArcFlow-Agent.md](packaging/ArcFlow-Agent.md)
+- [packaging/更新说明.txt](packaging/更新说明.txt)
+- [packaging/ReleaseNotes.en.txt](packaging/ReleaseNotes.en.txt)
+- [ini.md](ini.md)
 - [docs/state-ownership.md](docs/state-ownership.md)
 - [docs/migration-plan.md](docs/migration-plan.md)
+- [docs/smartzip-4.16/README.md](docs/smartzip-4.16/README.md)（SmartZip 4.16 原始文档归档）
+- [tests/smartzip-4.16/README.md](tests/smartzip-4.16/README.md)（原始回归测试归档）
+- [tools/smartzip-4.16/README.md](tools/smartzip-4.16/README.md)（原始工具归档）
+- [LICENSE](LICENSE)

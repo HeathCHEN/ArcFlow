@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using ArcFlow.Core.Cache;
-using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Shell;

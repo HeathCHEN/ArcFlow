@@ -1,0 +1,613 @@
+ArcFlow release notes (port baseline: SmartZip 4.16.0)
+
+ArcFlow is a pure C# / .NET WPF port of SmartZip 4.16.0 (build 174). The original SmartZip 4.16 release history is preserved below as the behavior baseline.
+
+SmartZip release notes
+Latest first. For the complete version history in Chinese, run SmartZip in Simplified Chinese or see GitHub Releases.
+
+==================================================
+SmartZip 4.16.0
+==================================================
+[Stable archive release / maintenance paused]
+- This is the final stable archive release for the current stage; feature work and regular updates are paused.
+- Consolidates all 4.15.x fixes and enhancements, including the global extraction mutex, final-output rename rules, cleared/migrated default rename rules, automatic 7-Zip warning dismissal, the in-progress suffix marker switch, and more.
+- Use this release tag and package as the long-term stable baseline.
+[Verification]
+- Built 4.16.0 (build 174); quick regression and deployment verification.
+==================================================
+SmartZip 4.15.58
+==================================================
+[Add global extraction mutex]
+- Interactive SmartZip extraction and download-watch auto extraction now share a global named mutex Local\SmartZip.Extract so only one extraction task runs at a time, preventing concurrent writes to the same output names/files.
+- Before auto extraction, the watcher tries the mutex without blocking: if an interactive extraction (context menu, drag/drop, CLI/settings, including the parent owner of a multi-select batch) is running, it cancels this auto extraction and records "Skipped" immediately without waiting, renaming the source, or adding .解压中; it is marked failed/skipped so it does not auto-retry continuously.
+- If download-watch is already extracting, interactive extraction waits for it to finish and then continues. Multi-select parallel jobs are still owned by the parent process with workers skipping the lock; the watcher holds the lock before calling Exec to avoid same-process re-entry deadlock.
+- Added localized skip reason and documentation.
+[Verification]
+- Built 4.15.58 (build 173); quick, watcher skip while locked, manual wait for lock release, parallel multi-select extraction, watcher regression and deploy.
+==================================================
+SmartZip 4.15.57
+==================================================
+[Settings delete-source/intermediate archive option visual redesign]
+- The deletion settings under General -> Post-processing now use a themed structure matching the rest of the window: a master switch "Delete original archives and intermediate artifacts" with two granularity options below, "Keep intermediate archives" and "Keep original archives" (same switch-row style, font size, alignment and descriptions as other settings rows; sub-options are dimmed and disabled while the master switch is off).
+- Master switch off keeps everything (delSource=0, delWhenHasPass=0, delIntermediate=0); master switch on deletes both categories by default (delSource=1, delWhenHasPass=0, delIntermediate=1); checking "Keep intermediate archives" keeps nested intermediate archives, checking "Keep original archives" keeps the outermost original archives (the two keep options are mutually exclusive; turn off the master switch to keep everything).
+- Legacy configs with delWhenHasPass=1 (including old 1/1 and 0/1) load with the master switch on and "Keep original archives" off without rewriting existing ini values; backend deletion semantics and persistence are unchanged, and Chinese/English texts remain complete.
+[Verification]
+- Built 4.15.57 (build 172); host quick (settings-contract etc.), VM SmartZipTest11 settings-switches-ui and before/after Chinese/English settings-region screenshots; deploy verification.
+==================================================
+SmartZip 4.15.56
+==================================================
+[Fast rejection of orphaned/damaged split volumes, preview accessible name and stable tests]
+- Files with obvious split-volume extensions (`.z01/.z02...`, `.partN.rar`, `.NNN` numeric volumes, legacy `.r00`, etc.) whose header is not a valid local file header/main-volume structure (for example an orphan `.z01` starting with the `PK\x07\x08` data descriptor or a damaged split volume) now quickly return the incomplete-split "missing main volume or damaged volume" result in `detect` instead of running the generic whole-file embedded scan: 4 GB orphan/damaged volumes drop from about 60 seconds to sub-second/seconds, while real valid split volumes, browser-renamed split volumes, compound archives and ordinary complete ZIPs with a changed extension keep their existing recognition/extraction behavior.
+- Extraction preflight/failure classification preserves the same split-volume damage reason (no misleading "no candidate/embedded archive damaged"), and failures leave no outputs.
+- Fixed the English preview tree UI Automation accessible name still using the removed `Archive contents` view name; it now uses the only current view name `Planned extraction structure` (matching the Chinese preview label), removed leftover `Archive contents` localization entries in the Chinese/English tables, and added UI assertions to prevent regressions.
+- Stabilized the preview password-branch UI regression test: clipboard is cleared before launch so text left by previous suites is not treated by the product as a "last password" candidate that changes the password-library branch; preview/password dialog lookup is restricted to this test workspace's own windows; waits collect both branch messages independently with diagnostics preserved.
+[Scope]
+- CLI error messages remain Chinese-only (no `--lang` switch); documented as current behavior, unchanged in this release.
+[Verification]
+- Built 4.15.56 (build 171); host quick, test-detect (including new fast-reject and renamed-extension regressions), test-embedded, test-rar-fallback, test-4.15.54-fixes, test-cli-agent, test-vault-priority; VM SmartZipTest11 preview password/cache contract/auto preview/UI selftest/i18n and sequential repeat runs; deploy verification.
+==================================================
+SmartZip 4.15.55
+==================================================
+[Download-watch notifications open the task list]
+- Download-watch notifications ("Extraction started", "Extraction completed", "Copy completed", plus startup/pause/scan notifications) are now clickable: clicking opens SmartZip Settings directly on Task Log -> Task List; notification titles, wording, switches (`watchNotifyEnabled` and the three sub-switches) and test-silence behavior are unchanged, with no duplicate notifications and no extra visible window or console.
+- Added deep-link entry `SmartZip.exe --task-list`: when Settings is closed it opens with Task List as the first frame; when Settings is already open (including minimized) it restores/brings it to front and switches to Task List without opening a second Settings window; tray "Open SmartZip Settings", context-menu extraction and normal settings navigation keep their default behavior.
+- Notification clicks are handled by a background notification host, so clicking a notification or using the deep link still opens Task List after the watcher has exited or is not running.
+[Verification]
+- Built 4.15.55 (build 170); host quick (including `test-settings-deeplink.ps1`), test-cli-agent, VM SmartZipTest11 deep-link/notification-click UI regression and deploy verification.
+==================================================
+SmartZip 4.15.54
+==================================================
+[Second-round recycled-real-sample test fixes and delete-source settings cleanup]
+- Split archives with only the main `.zip` present and `.z01` missing are now reported as `zip-split` with missing volumes by `detect`/`plan`/`list`/`x` (blocked/immediate stop instead of entering the password flow); `.z01` header/content validation prevents complete single archive `name(01).zip` + unrelated `name.z01` from being mis-grouped.
+- Interrupted/killed extraction temp directories (`SmartZip-<pid>-<tick>-<rand>`) are safely reclaimed on the next launch only when the name matches this app's format and the owning PID is gone; legacy PID-less dirs use a timeout and other Temp contents are never touched.
+- English preview password-library prompt is fully translated and other preview password branches received English resources; closing a preview window now cancels/closes an independent password dialog and reclaims the host/settings processes instead of leaving them running.
+- Commands `detect`/`plan`/`list`/`x` without input now print a clear missing-input error to stderr (exit code 2); locked source files, directory inputs and non-writable output folders report accurate reasons.
+- Preview cache `preview_*.cache.tmp.<pid>` files are cleaned at startup and on failure/exception exits without deleting temp files of other live processes.
+- "Delete source archives" is now a clear three-way single-choice (① do not delete; ② delete all successfully extracted original archives; ③ delete only original archives extracted with a password), mapped compatibly to `delSource`/`delWhenHasPass` (legacy 1+1 still displays and behaves as ②); "Delete nested intermediate archives" is an independent switch with no effect on outer archive deletion; UI matches backend behavior and deployment preserves existing ini values.
+[Verification]
+- Built 4.15.54 (build 169); host quick, new regression, test-detect, test-cli-agent, VM preview/settings UI suites and deploy verification.
+==================================================
+SmartZip 4.15.53
+==================================================
+[Preview keeps only "Planned extraction structure"]
+- Per the owner's decision, removed the "Archive contents" and "Last actual result" preview views/entries; the window no longer shows a single-item view dropdown and instead uses a fixed "Planned extraction structure" label.
+- The planned extraction structure still lists the archive live using current settings, expands nested/embedded archives in the background, reuses the t2 tree cache, and keeps multi-source/volume/encrypted/password-library unlock, search, Select all/Clear selection/Extract selected, Extract this file/Preview inner/Open directly, double-click and context-menu behavior.
+- Removed the "Last actual result" result cache: extraction tasks no longer write r1/r2 result caches, and preview no longer reads, unlocks, prompts for or shows old results; removed `RecordTaskResult`, the low-level `PreviewActualResult*` functions and unused old wording/hints.
+- Preview cache clear/trim still deletes `preview_*.cache` and residual `.tmp.<pid>` files under `%LOCALAPPDATA%\SmartZip\PreviewCache`, including legacy r1/r2 result caches and old tree/listing caches; no migration is needed.
+- Preview tree/listing caches (t2/v2), whole-volume-set fingerprints, limits (0 = unlimited) and no-plaintext caching for encrypted archives are preserved; Chinese and English UI strings were updated together.
+[Verification]
+- Built 4.15.53 (build 168); host quick, test-preview-cache-fixes, test-cli-agent, VM test-preview-cache-fixes-ui / test-preview-auto / test-preview-layout / selftest-ui and deploy verification.
+==================================================
+SmartZip 4.15.52
+==================================================
+[Preview / cache / last actual result: 12 audit fixes]
+- Watcher auto-extraction result caches now record the restored original source path (stripping the `.extracting` temporary suffix) as key and body, so previewing the restored filename reaches the "Last actual result".
+- Preview fingerprint covers the whole split-volume set: changes to any volume's content, size or mtime, or a missing volume, invalidate listing/tree/result caches instead of showing a stale tree.
+- Preview cache limits (max files / max days / max MB) treat 0 as truly unlimited; only blank values fall back to defaults; clear and trim also remove interrupted `preview_*.cache.tmp.<pid>` residues.
+- The expanded tree cache (t2) includes preview probe settings in its header and hit check (previewAutoProbe/previewMaxNested/previewMaxProbeCandidates/previewMaxEmbeddedProbes/previewMaxProbeMB/previewPasswordBudgetSec/previewPageSize/previewMaxTreeCacheNodes); incomplete trees caused by nesting/candidate limits, truncation, skipped large candidates, damage, timeouts or extraction failures are not cached long-term.
+- The preview window follows the `language` setting and shows English; added English resources for preview AHK dynamic summaries, hints, probe states, menus and buttons.
+- Switching the archive in the top combo resets the per-archive view preference (falling back to the planned structure when no last actual result exists); "Smart Extract" stays enabled in the "Last actual result" view, and "Select all" is disabled when there are no checkable entries.
+- r2 result caches bind the current password-vault id via `vault=` in the header; after master-password rotation (new salt/vault id) old r2 caches are reported stale and ignored with a re-extract hint, instead of rejecting the current master password or letting the old master decrypt them.
+- Oversized r2 result lists are trimmed before sealing to fit the password-vault base64 read limit with `truncated=1`, guaranteeing anything written can be read back; `PasswordVault.Seal` rejects over-limit payloads and `PasswordVault.Parse` scans lines to avoid regex failures on large lists.
+- Inner archives in the "Archive contents" view can use "Preview inner archive"/double-click preview; cancelling the r2 cache unlock no longer immediately re-prompts the same password-vault unlock dialog; reaching the nesting limit now reports an explicit "exceeds nesting limit" count and example objects in the status and appends the incomplete-expansion summary to the main hint.
+[Verification]
+- Built 4.15.52 (build 167); quick (including new test-preview-cache-fixes), test-result-cache-vault, test-cli-agent, VM test-preview-cache-fixes-ui / test-result-cache-vault-ui / test-preview-auto / test-preview-layout and deploy verification.
+==================================================
+SmartZip 4.15.51
+==================================================
+[Encrypt the cached "last actual result" when password-library protection is on]
+- With password-library protection enabled, encrypted archives extracted with a password (from the library or entered manually) now also record the "last actual result" cache. The cache is upgraded to a sealed r2 format: source path, task metadata and the archive's file-name listing are encrypted with the current password-library credential using PBKDF2 + AES-256-GCM (reusing the existing password-vault format); only the r2 version marker, source fingerprint hash and ciphertext block are stored on disk, with no plaintext archive file names or source paths.
+- Preview recognizes r2 caches: if the password library is already unlocked in this session/logon (remembered restart unlock or unlocked in this process) it decrypts and shows the result automatically; otherwise it prompts for the library unlock password, allows retrying a wrong password, and on cancel keeps the cache hidden while showing an unlock hint. Corrupted, tampered or source/fingerprint-mismatched caches are ignored gracefully without crashing.
+- Unprotected behavior is unchanged: tasks that used a password still write no plaintext result cache. When protection is on but no usable library credential is available (locked and not remembered), the cache is skipped and never falls back to plaintext.
+- Legacy r1 plaintext caches remain readable; PreviewCacheTrim applies the existing limits to r1/r2 alike; preview tree/listing caches (t2/v2) still refuse to cache encrypted or password-protected archives, so no plaintext is written there.
+[Verification]
+- Built 4.15.51 (build 166); quick, new test-result-cache-vault / test-result-cache-vault-ui, test-cli-agent, VM test-preview-auto and test-preview-layout, and deploy verification.
+==================================================
+SmartZip 4.15.50
+==================================================
+[Preview embedded-candidate noise, extraction failure reasons and status wording]
+- Narrowed preview embedded candidates: data/installer/system containers (.assets/.dll/.pak/.bin/.dat/.msi/.sys/.img etc.), plain-text files and Office/EPUB containers are no longer extracted and scanned one by one; only reasonable carriers such as media/images/documents/unknown extensions are probed, archive suffixes still take the nested-archive branch, and .exe/.com/.scr are recognized only as PE+overlay SFX archives.
+- Extraction failures no longer all report "cannot read": the status now distinguishes extraction timeout, extraction failure, decryption failure, insufficient temp disk space, damaged structure and read failure. Solid/encrypted archive timeouts now scale with source archive size so normal entries in large archives are not misjudged by a 15-second limit.
+- Embedded archive detection still requires structural confirmation (headers/EOCD/central directory/CRC), so magic bytes alone never match; added synthetic .assets false-magic and real embedded ZIP cases.
+- Removed duplicated totals and the confusing "the remaining N candidates were not checked" wording: status now reads "Checked N candidates, found/no embedded archive; X candidates not checked: reason counts; examples (X total, first 3 shown)", in both Chinese and English.
+- Fixed preview cache trimming: PreviewCacheTrim passed DateDiff arguments in the wrong order, so maxFiles/maxDays/maxMB never took effect and cache files grew without bound; fixed the same DateDiff misuse in the update-lock check. Product code does not manually clear the cache folder; later normal previews will trim it to the configured limits.
+- Owner-approved cleanup of test-residual preview cache: only cache files whose header path= points to test temp roots (Temp/orca workspaces etc.) are deleted, never real-path caches under Downloads/D:/E: or non-cache files; added tools/isolate-test-env.ps1 so all tools/test-*.ps1, selftest* and run-regression isolate LOCALAPPDATA/TEMP and tests never write the real PreviewCache.
+[Verification]
+- Built 4.15.50 (build 165); quick (including new test-probe-policy), test-detect, test-cli-agent, test-embedded, pipeline-matrix, VM test-preview-auto and deploy verification.
+==================================================
+SmartZip 4.15.49
+==================================================
+[Fix 5 product issues from real-data testing and test source-delete Recycle Bin pollution]
+- `detect` on directories no longer throws internally: empty and normal folders return structured failed items (isDirectory=true, errors) with JSON output so automation can continue.
+- `list` now reads MP4+trailing ZIP64 composites (ZIP64 EOCD with saturated/zeroed EOCD32 fields and comments); it agrees with detect/x and shares the same ZIP64 tail lookup for large files.
+- Split ZIP grouping no longer requires an exact main-volume base name: browser-renamed mains such as name(01).zip / name(1).zip group with name.z01 as one set in detect/plan/list/x. Passing only the main volume now reports kind=zip-split with missing .z01 in detect, marks the group blocked in plan, and x stops immediately with no outputs; missing/zero/absent-first groups all count as blocked in plan.
+- Native RAR5 (including -hp header encryption) no longer reports embedded.found=true in detect; renamed .r32 RAR5 files also take the fast native failure path instead of a full-file embedded scan.
+- Large-file detect/failure paths: native formats recognized at offset 0 are not rescanned; MP4/PNG with trailing ZIP use the tail EOCD/ZIP64 index fast path. Non-tail embedded archives are still scanned in chunks (remaining cost is documented in SmartZip-Agent.md).
+- `--as-ext` now runs unified content detection first: `--as-ext=zip` on an MP4+ZIP64 composite extracts the embedded ZIP64 payload like the default x path instead of reporting "this is an MP4 video".
+- Test source deletion no longer pollutes the real Recycle Bin: when tests set SMARTZIP_TEST_PERMANENT_DELETE=1, product source/recycle helpers use permanent deletion (normal user behavior is unchanged); existing owner Recycle Bin items are left untouched.
+[Verification]
+- Built 4.15.49 (build 164); quick, test-detect, test-cli-agent, test-embedded, test-rar-fallback, pipeline-matrix and deploy verification; Recycle Bin count unchanged before/after tests, with new synthetic regressions for P1-P6.
+==================================================
+SmartZip 4.15.48
+==================================================
+[Fix auto-created same-name output folder being renamed by final rename rules]
+- The wrapper folder auto-created by "Extract into same-name folder" (and custom output folders) is no longer renamed during final-output renaming; only its contents are processed recursively, matching the preview projected structure. For example old.zip -> wrapper old with old.txt renamed to new.txt remains old/new.txt instead of new/new.txt.
+[Verification]
+- Built 4.15.48 (build 163); quick, same-name folder rename test, preview-auto 21/21, headless selftest and deploy.
+==================================================
+SmartZip 4.15.47
+==================================================
+[Fix versionless configs losing explicitly written rename rules]
+- Clearing old built-in rename defaults now requires a non-empty old version key (version <157); configs without a version key (initial/external/hand-written) are no longer mistaken for old configs and keep their renameExt/renameName/renameExp rules.
+- Verified a versionless config keeps its 666666<---> renameName rule and extracts/copies as foo.txt; legacy version=156 configs with exact old defaults are still cleared.
+[Verification]
+- Built 4.15.47 (build 162); quick, versionless rename preservation, old-default migration and deploy.
+==================================================
+SmartZip 4.15.46
+==================================================
+[Two edge-case fixes]
+- After default rename rules became empty, final-output renaming no longer scans the whole output tree unconditionally: traversal only runs when at least one renameExt/renameName/renameExp rule exists, avoiding pointless walks over large extractions.
+- Extraction -y is now appended unconditionally instead of regex-checking args, so passwords/paths containing " -y " can no longer suppress the flag and leave a 7zG warning dialog open; password prompts still work normally.
+[Verification]
+- Built 4.15.46 (build 161); quick, no-rule extraction, .r32 extraction and deploy.
+==================================================
+SmartZip 4.15.45
+==================================================
+[Fix detecting .r32 RAR5 format when download-watch marks files with .解压中]
+- ExtractionFormatArg now resolves the logical original path via DisplayArchivePath, correctly recognizes files temporarily renamed to .r32.解压中 during download-watch extraction and still passes -tRar5/-tRar to avoid 7zG warnings/error counts; previously it saw the .解压中 suffix and returned empty.
+[Verification]
+- Built 4.15.45 (build 160); quick, marked .r32 RAR5 extraction and deploy.
+==================================================
+SmartZip 4.15.44
+==================================================
+[Fix extraction stuck on 7-Zip warning for .r32-renamed RAR5]
+- Extraction commands now always pass -y to auto-confirm 7-Zip warnings/completion prompts, so 7zG no longer stays open at 100% showing "Errors: 1 / Close"; password prompts are still shown normally.
+- 7-Zip's harmless warning from trying the legacy RAR handler on .r32 files ("Cannot open as [Rar] archive / opened as [Rar5] format") is avoided by explicitly passing -tRar5/-tRar when the detected format is RAR5/RAR4 and the extension is not .rar/.exe.
+- Covers native, nested and manual-password paths.
+[Verification]
+- Built 4.15.44 (build 159); quick, real .r32 RAR5 extraction with 7zG UI auto-completes, preview-auto and deploy.
+==================================================
+SmartZip 4.15.43
+==================================================
+[New: Mark in-progress files with suffix switch]
+- Added "Mark in-progress files with suffix" (watchInProgressMark, default on) to Extraction settings -> Extraction process, controlling whether download-watch auto extraction temporarily renames the currently extracting source archive / nested layer to "name.解压中"; when off, filenames are never changed during extraction (and are not renamed on finish/failure/cancel either).
+- Old configs missing the key migrate to 1 to preserve existing behavior; takes effect immediately without restarting the watcher; leftover .解压中 files are still recovered to their original names; right-click and CLI extraction never add the suffix anyway.
+- Updated Chinese/English copy, ini.md, README and settings descriptions.
+[Verification]
+- Built 4.15.43 (build 158); quick, watcher extraction with switch on/off, preview-auto and deploy.
+==================================================
+SmartZip 4.15.42
+==================================================
+[Clear default rename rules]
+- New configs no longer preseed renaming defaults: renameExt (11 rules such as mp+3/MOV/pdf/r32/mp4), renameName (666666) and renameExp (leading/trailing whitespace) now start empty; only user-defined rules remain.
+- On upgrade, an old list is cleared to a blank placeholder only when it still exactly matches the old built-in defaults; user-modified lists are preserved. Migration runs once, tracked by version/build.
+- Updated the default-rule self-test expectation; renaming still works normally in the final-output stage, only the preseeded defaults are gone.
+[Verification]
+- Built 4.15.42 (build 157); quick, empty default config, old-default migration, custom-rule preservation, preview-auto and deploy.
+==================================================
+SmartZip 4.15.41
+==================================================
+[Move rename rules to final outputs]
+- Extraction no longer renames inside nested frames/intermediate layers: renameExt, renameName and renameExp now run once in the root unwind step "final output rename" after all nested extraction completes, applied to final outputs (including files inside output folders).
+- Preview probing removes the suffix-expand path; nested and embedded archives are discovered by content only (including encrypted-header inner archives at offset 0), no longer depending on renameExt for discovery; preview projection still shows final output names after rename rules.
+- Final-output renames update task outputs, copy sources, watch outputs and task logs ("Rename by rule"); copy, notifications and finalization use the final names, with collision-safe numbering.
+- output-rules now only handles deleteExp and empty-folder cleanup; a real registered output-final-rename step and a "Final output rename" flow stage were added.
+[Verification]
+- Built 4.15.41 (build 156); quick, preview-auto, nested rename / rename combo / watch nesting regressions.
+==================================================
+SmartZip 4.15.40
+==================================================
+[Critical preview nested archive fix]
+- Fixed the suffix-expanded result being overwritten by the embedded-expand step in the same probe frame: suffix success no longer reruns embedded probing, and later steps no longer overwrite a successful expansion; the tree now correctly shows the nested container and its contents.
+- Embedded content probing on a whole encrypted-header nested archive at offset 0 (e.g. RAR5 renamed to .r32/.bin) no longer skips with "cannot determine end offset"; it now aliases the whole file, tries password candidates and expands that layer, independent of suffix-rename rules.
+[Verification]
+- Built 4.15.40 (build 155); quick, preview-auto and RAR5 nested encrypted-header verification.
+==================================================
+SmartZip 4.15.39
+==================================================
+[Preview password probing fixes]
+- Preview (including encrypted outer and nested inner archives) now also tries extra password files and dictionary tables from the unified "Password / dictionary files" list after password-library candidates, matching extraction probing; deduplicated, up to the first 2000 candidates.
+- When an external password library read fails or times out and no password was tried, preview now clearly reports "External password library read failed or timed out; no password was tried" instead of misleadingly saying the library is empty.
+[UI polish]
+- All information, confirmation, error and import-choice dialogs in the settings window now use app-styled custom dialogs instead of native system MessageBox windows; if the backend exits and the pipe disconnects, the settings window closes silently instead of showing a native "Pipe is broken." error box.
+- Typing a digit into an automatic numeric input in `auto` mode now replaces the automatic value directly (multi-digit input is supported) instead of prepending to it; the `auto` marker disappears and the value saves, while entering `0` still restores Auto.
+[Verification]
+- Built 4.15.39 (build 154); quick, preview-auto and extra password/dictionary file preview verification.
+==================================================
+SmartZip 4.15.38
+==================================================
+[Bug review fixes]
+- When password probing is off, previewing an encrypted archive no longer shows the misleading "no available passwords in the password library" message; it clearly says "Password probing is off" while keeping manual password entry available.
+- Fixed legacy single-password task records showing an extra "outer:" label in the show-password dialog; new multi-password records still show per-layer context.
+- Selecting a nested archive container in the preview tree now shows "Selected nested archive" instead of "Selected folder" in the status bar.
+- Added missing English translations for reset-settings error and success message tails.
+- Fixed automatic numeric inputs (maximum parallel tasks, concurrency, thread count, and password-library retention limit) where clicking and typing appended the new digits to the old value, producing an out-of-range value that could not be saved and reverted to auto: clicking while in auto mode now selects all, typing replaces the value and exits auto mode, and the `auto` marker disappears and saves accordingly.
+[Verification]
+- Built 4.15.38 (build 153); quick regression.
+==================================================
+SmartZip 4.15.37
+==================================================
+[Source deletion settings grouping and intermediate cleanup switch]
+- "Delete all successfully extracted original archives" is now a collapsible settings card containing "Delete only password-protected archives" (renamed) and the new "Delete only intermediate products".
+- Added `delIntermediate` (default on): when on, only intermediate archives produced by nested extraction are recycled without deleting the outermost original archive; when off, nested intermediate archives are kept in the extraction result. Outermost source deletion is still controlled independently by the two existing switches; old configs default to 1.
+[Verification]
+- Built 4.15.37 (build 152); quick, settings-switches-ui and nested intermediate CLI verification.
+==================================================
+SmartZip 4.15.36
+==================================================
+[Clearer original-archive deletion option labels]
+- Renamed the two switches for clarity and consistent terminology: "Delete all archives extracted successfully" and "Delete only archives extracted with a password"; descriptions now state the first covers every outer archive extracted successfully, while the second deletes only outer archives actually extracted with a password and preserves unencrypted ones; when both are on, the first already covers all.
+[UI wording polish]
+- Standardized terminology across the settings UI, for example "Incomplete extraction threshold (%)", "Size threshold for hiding progress window (MB)", "Extract to folder with same name", "Show result summary after task completes", "Open destination folder after extraction succeeds", "Exclude files by extension", "Exclude files by name keyword", "Auto-repair suspected mojibake filenames", "Supplementary scan interval (s)", "Check subfolders recursively", and "Password library retention limit"; Chinese/English strings, manuals, and UI tests were updated accordingly.
+[Verification]
+- Built 4.15.36; quick, settings-switches-ui, and i18n-ui regression.
+==================================================
+SmartZip 4.15.35
+==================================================
+[Download watch tray menu]
+- Added a checkable "Auto-copy extraction results" toggle to the download-watch tray menu: toggles copyTo directly, immediately updates the setting for subsequent watch extractions, keeps the check state in sync with the current config, and shows a tray tip on change.
+[Verification]
+- Built 4.15.35 (build 150); quick and watch copy-related regression.
+==================================================
+SmartZip 4.15.34
+==================================================
+[Reset all settings]
+- Added "Reset settings -> Reset all settings" on the General page: restores all settings and rules to defaults (UI, extraction/copy/preview/watch/compression, exclude/rename rules, menu shortcuts, tool paths, etc.) and automatically backs up the current configuration into the program directory first.
+- Password library is preserved: saved passwords, password-vault protection, external password library location, password categories/metadata, password/dictionary file list and password-library related switches are not reset; the settings window restarts after reset so defaults take effect immediately.
+[UI polish]
+- Fixed the `auto` marker overlapping the spin arrows in automatic numeric inputs: `auto` and the spin arrows now sit side by side without overlapping.
+[Verification]
+- Built 4.15.34 (build 149); quick regression and UI verification that reset preserves the password library.
+==================================================
+SmartZip 4.15.33
+==================================================
+[Pipeline display fix]
+- Fixed mismatch between the "Auto-fix likely mojibake filenames" toggle and the extraction pipeline: `mojibake-auto` / `mojibake-tool` are now registered only when the switch is on and belong to the "Finalize frame"; they show disabled when off and enabled when on, sharing the same registration predicate as real execution; the `finalize-mojibake` delayed-copy fallback remains always registered.
+[UI polish]
+- Numeric automatic settings no longer show the abstract value 0: when the raw value is 0, maximum parallel extractions, concurrency, thread count and password-library auto-retention display their effective value (such as 8, CPU thread count, or 2000) with an `auto` marker at the far right of the input; editing saves an explicit value, and entering 0 restores Auto (the ini still stores 0).
+- Unified the spacing between the cards in "Password management settings" and between the last card and the "Password list" below (all 8px), so compact mode no longer has oversized or touching gaps.
+[Verification]
+- Built 4.15.33 (build 148); quick regression.
+==================================================
+SmartZip 4.15.32
+==================================================
+[Preview nested hierarchy]
+- When preview expands nested/embedded archives, it no longer replaces the archive node with a single inner item; it keeps the expanded archive name as an expandable nested container node (e.g. 2.gif -> 2.PSD) and auto-expands it to show the inner entries, clearly displaying nesting origin and levels.
+- Preview tree cache now preserves the nested-container marker so reopening preview keeps the hierarchy; manual inner preview and embedded expansion also retain the source layer.
+- Each nested archive node displays the password used to extract that layer (click to copy); one nested chain can use multiple different passwords.
+[Multi-password task log]
+- Task logs and task details record every password actually used by each nested extraction, listed per outer/nested level and archive name instead of keeping only one password; a single password stays concise and multiple passwords are listed individually.
+- With password-vault protection enabled, clicking "Show password" requires entering and verifying the actual password-vault unlock password before any task password is revealed; a wrong password reveals nothing.
+[UI polish]
+- Rule lists on the Exclude and rename page (exclusion/deletion/rename rules) and the Compression settings -> Exclude while compressing list now use the same long-list folding: when more than 3 entries exist, the first 3 are shown with an "Show remaining N entries" button, which expands to show all and can be collapsed again.
+[Verification]
+- Built 4.15.32 (build 147); quick and full preview-auto regression.
+==================================================
+SmartZip 4.15.31
+==================================================
+[Password page cleanup]
+- Password / dictionary files now render as a clean row list inside a card (one path per row with path status and delete, choose/add at the bottom), matching preview settings list styling.
+- Restored the "Password management settings" section heading on the Password library page: protection and "Auto-save passwords from successful extractions" each have their own spaced card; the auto-save card expands to hold "Automatic password-library retention count", which is disabled and greyed out when the master switch is off; "Password probing" is a master-switch card that, when expanded, contains: a "Password files:" list ("Choose file" and "Add" sit on the same row as the heading, and each file path is an editable/deletable list row), "Try common passwords first", "Concurrent probing", and "Concurrency"; when the master switch is off these sub-settings are disabled and greyed out together.
+- When external password/dictionary files are configured, "Password library protection" is no longer a dead control: clicking it opens an app-styled confirmation dialog (instead of the native system message box) asking whether to migrate the passwords into the built-in encrypted password library and clear the "Password / dictionary files" list (the external files themselves are not deleted); after confirming and setting an unlock password, protection is enabled.
+[UI polish]
+- The right-side arrow area of every collapsible settings card is now also clickable to expand/collapse (it remains a plain indicator arrow with no hover background), matching clicking the title/description area; clicking the switch itself still only toggles the setting.
+- The extraction settings groups on General now use process-stage naming: Pre-processing, Extraction process, and Post-processing.
+- Settings information architecture cleanup: merged Preview settings and Task logs -> Structure cache into Extraction settings -> Preview and cache; renamed Fallback tools to Extraction tools and moved the 7-Zip install folder there; renamed the Compression settings sidebar group to Compression (page name remains Archive settings); Task logs now contains only Tasks and Pipeline.
+[Verification]
+- Built 4.15.31 (build 146); quick, settings-switches-ui and selftest-ui password cases.
+==================================================
+SmartZip 4.15.30
+==================================================
+[Auto-dismissing notifications]
+- Settings window top status notices (such as "Configuration exported" or "Saved") now auto-hide after about 4 seconds instead of remaining on screen; a new notice resets the timer.
+[UI polish]
+- Regrouped extraction settings on General into process-stage categories: Pre-processing (first split volume only, check available space before extraction); Extraction process (auto-extract nested archives, auto-detect archive formats, hint that automatic decryption lives on the Password library page, minimum ratio for incomplete extraction, hide extraction window below size, maximum parallel extractions); Post-processing (extract to a "filename" folder, output save location, delete source archives after success, delete password-protected source archives after success, show extraction summary when done, open result folder after success, plus the auto-copy extraction results card); a separate Extraction tools section holds the 7-Zip install folder. The free-space check description now notes it only roughly estimates the current layer; further nested layers cannot be predicted by it.
+[Verification]
+- Built 4.15.30 (build 145); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.29
+==================================================
+[UI regrouping]
+- Removed the separate File processing -> Copy results page/tab; the collapsible "Auto-copy extraction results" card (target folder, delete original results after copy, cancel cleanup) now sits inside Extraction settings -> General -> post-processing area; English UI likewise removes Copy results page and shows it under General post-processing.
+[Verification]
+- Built 4.15.29 (build 144); quick, settings-switches-ui and i18n-ui regression.
+==================================================
+SmartZip 4.15.28
+==================================================
+[Unified password probing config]
+- Password library's separate "password library file location" and "dictionary file" rows are merged into a unified "Password / dictionary files" list like watched folders: add multiple password files or dictionary tables (one password per line), choose/append/delete rows with path checks; first non-empty file is the primary password library file (password list reads/writes/saves it), remaining files are tried after password-library candidates in list order; legacy vaultPath/passDictFile configs migrate to [passFiles].
+- Added "Password probing" master switch: when off, password library/password files/dictionary tables are no longer used for automatic attempts (manual input still works); protection, auto-save, common-password sorting, concurrent probing and retention settings are grouped inside its collapsible card.
+[Verification]
+- Built 4.15.28 (build 143); quick, settings-switches-ui, multi-file/dictionary probing and master-switch tests.
+==================================================
+SmartZip 4.15.27
+==================================================
+[Watch pipeline onion architecture]
+- Download watcher now uses real registered Pipelines: session via Pipeline('watch-session') (startup/settings/loop/cleanup with cleanup as up unwind), each cycle via Pipeline('watch-cycle') (notify-sync/notify-flush/prune/scan/recover/pending-volumes/stable/prompt/dispatch/after/wait/cycle-cleanup with cycle-cleanup as up unwind), executed by WatchService static step handlers.
+- On detected files, the extraction flow is included inside the watch pipeline: Session -> Cycle -> nested extraction pipeline (Nested extraction frame / Copy results / Finalize frame) plus watch extraction hooks (watch-layer, copy-watch-before/after).
+[UI polish]
+- Download Watch system notifications are now a single "System notifications" master-switch card, and the old "System notifications" section heading is removed. The master card is collapsed by default; click its title/description to expand and reveal the existing three sub-switches ("Download watch started", "Extraction started", "Extraction finished") for granular control. When the master switch is off, the three sub-switches are disabled and keep their saved values, and no Download Watch system notifications are sent at runtime; when on, the three sub-switches control them individually. Added `watchNotifyEnabled` (default 1; older ini files are migrated to 1).
+- "Enable download folder watch" now acts as the Download Watch master switch: when off, all dependent settings below it (watch folders, auto-extract, chain display, system notification card, silent extraction, recursive scan, fallback scan cycle, file stability wait time) are disabled and greyed out while keeping their saved values; turning it back on restores them according to their configuration.
+- Preview settings are now one collapsible master card "Auto-expand nested/embedded archives in the background while previewing": collapsed by default; click its title/description to expand all 7 numeric settings from the former "Background auto-probe" and "Password and performance" sections. When the master switch is off, all sub-settings are disabled and greyed out while keeping their saved values.
+- "Cache archive structure" on the Structure cache page is now a collapsible master card; expanding reveals cache size limit, retention days, and maximum cached archives; when off, all three sub-settings are disabled and greyed out.
+- "Auto-copy extraction results" on the Copy results page is now a collapsible master card; expanding reveals the copy destination folder, delete original extraction results after copy, and delete copied files on cancel; when off, the sub-settings are disabled and greyed out.
+- Existing collapsible cards for bsdtar/WinRAR/mojibake fixer and password-library parallel decryption now also disable and grey out their sub-settings when their master switch is off, keeping the saved values.
+- Regrouped extraction settings on General into process-stage categories: Pre-processing (first split volume only, check available space before extraction); Extraction process (auto-extract nested archives, auto-detect archive formats, hint that automatic decryption lives on the Password library page, minimum ratio for incomplete extraction, hide extraction window below size, maximum parallel extractions); Post-processing (extract to a "filename" folder, output save location, delete source archives after success, delete password-protected source archives after success, show extraction summary when done, open result folder after success); and a separate Extraction tools section for the 7-Zip install folder. The free-space check description now notes it only roughly estimates the current layer; further nested layers cannot be predicted by it.
+[Verification]
+- Built 4.15.27 (build 142); quick, settings-switches-ui and watcher regressions (copy-watch, watch-volume-pending, watch-multi) passed.
+==================================================
+SmartZip 4.15.26
+==================================================
+[UI detail]
+- The recursive preview is now part of the timeline row of the "Push nested frame / Embedded archive probe" step, so the left timeline rail extends from the step dot all the way to the bottom of the recursive preview instead of stopping halfway.
+[Verification]
+- Built 4.15.26 (build 141); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.25
+==================================================
+[Preview pipeline alignment]
+- Preview pipeline no longer duplicates Nested Preview 1 / 2 steps: now Preview Session + one Nested Preview Frame + Preview Finalize Frame, with the same compact recursive nested preview under the "embedded archive probe" step inside the nested preview frame (nested preview frames wrap the same flow, bounded by previewMaxNested etc.).
+[UI polish]
+- Password-library setting cards and fallback-tool bsdtar/WinRAR/mojibake-fixer collapsible cards are now independent cards with spacing (PowerToys style); expanding/collapsing uses a smooth bottom-down height animation instead of popping instantly. Clicking the whole title/description area expands or collapses the sub-settings, while the switch on the right only toggles the setting itself; the up/down arrow on the far right is a non-clickable state indicator with no hover effect.
+[Verification]
+- Built 4.15.25 (build 140); quick, settings-switches-ui and preview-auto regression.
+==================================================
+SmartZip 4.15.24
+==================================================
+[UI polish]
+- Added a compact recursive preview under the "Push nested frame" step in the extraction pipeline: nested mini cards with step chips show the nested extraction frame wrapping the same flow again (level 1, nested again, continue recursion, max 8 levels then unwind).
+- Added the same PowerToys-style collapse/expand chevron to the "Fallback tools" page rows "Retry with bsdtar", "Retry with WinRAR or UnRAR", and "Auto-repair suspected mojibake filenames": the bsdtar program location, WinRAR installation location, and mojibake fixer location rows are nested as sub-settings that are collapsed by default and expand/collapse via the arrow; switch and path configuration are unchanged.
+[Verification]
+- Built 4.15.24 (build 139); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.23
+==================================================
+[UI wording]
+- Removed parenthetical explanations from flow frame titles: Copy results, Finalize frame, Preview session, Nested preview 1/2, Watch main loop, Watch-triggered extraction hooks now use short names only; live trace finalize label also simplified.
+[Verification]
+- Built 4.15.23 (build 138); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.22
+==================================================
+[UI wording]
+- Shortened the extraction frame heading from the long shared-flow description to "Nested extraction frame"; live trace frame labels now use the same wording.
+[Verification]
+- Built 4.15.22 (build 137); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.21
+==================================================
+[Flow display fix]
+- Extraction pipeline no longer duplicates steps as Nested Frame 1 / Nested Frame 2: outer and inner frames execute the same registered pipeline; page now shows one "Extraction frame (outer and nested reuse the same registered flow)" with nested-expand explaining recursive inner frame execution, nested-mark marked "nested-frame only", copy/finalize remain outside. Live trace uses "Extraction frame" labels and nested container indentation for depth.
+[Verification]
+- Built 4.15.21 (build 136); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.20
+==================================================
+[Flow ownership fix]
+- Extraction pipeline no longer shows download-watch steps (watch-layer, copy-watch-before/after); they remain in the extraction Pipeline registry for watch-triggered execution, but are displayed under Pipeline -> Watch pipeline in a "Watch-triggered extraction hooks" frame (read from the extraction Pipeline registry).
+- Extraction configured chain and live trace filter out these three watch steps; Watch pipeline shows their enabled state based on current watch/copy switches.
+[Verification]
+- Built 4.15.20 (build 135); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.19
+==================================================
+[UI polish]
+- Replaced the default gray TabControl tabs on the Pipeline page with a rounded segmented switch matching the appearance 3-way switch: Extraction pipeline / Preview pipeline / Watch pipeline; supports mouse, Left/Right keyboard keys and UI Automation, with a borderless content area.
+[Verification]
+- Built 4.15.19 (build 134); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.18
+==================================================
+[Nested frame level fix]
+- Extraction pipeline now follows actual frame levels: the outer archive itself is Nested Frame 1 (outer archive, full registered flow) containing the complete registered steps (exclude rules/embedded scan/listing/password/7-Zip/fallback/classify/output rules/layout/push nested frame etc.); the inner archive is shown inside it as Nested Frame 2 (inner archive rerunning the full registered flow); Copy results and Finalize remain outside all extraction frames.
+- Live trace uses the same "Nested frame N" labels, no longer showing the outer frame as an unrelated "outer extraction frame", so the single registered flow is not misread as split outside the nested frame.
+[Verification]
+- Built 4.15.18 (build 133); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.17
+==================================================
+[Live watch pipeline state]
+- The download watcher now writes its actual stages to `%LOCALAPPDATA%\SmartZip\flow-watch.txt` (from WatchPipelineSpec registry): startup/settings, event wait, notify flush, prune, scan, recover in-progress, pending volumes, stability, auto-or-prompt, dispatch, notify chain, record, cleanup; running/done/skipped/waiting states update live, and Task Log -> Pipeline -> Watch pipeline shows "Latest run state" below.
+[Verification]
+- Built 4.15.17 (build 132); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.16
+==================================================
+[Flow structure fix]
+- Extraction flow now moves "Copy results" and "Finalize" outside the nested frame: nested frame only contains the full inner extraction pipeline (no dimmed copy/finalize steps); after outer/nested frames, a separate "Copy results (after all extraction frames unwind)" frame renders, followed by "Finalize frame (after extraction/copy)" matching actual execution order.
+- Merged Task Log's "Extraction flow" and "Preview flow" into one "Pipeline" page with three inner tabs: Extraction pipeline / Preview pipeline / Watch pipeline. Watch pipeline is derived from the Pipeline('watch') registry (startup/config/wait/event flush/prune/scan/recover/pending volumes/stability/auto-or-prompt/dispatch/notify chain/record/cleanup) and shows enabled state per current watch/auto/notify switches.
+[Verification]
+- Built 4.15.16 (build 131); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.15
+==================================================
+[UI simplification]
+- Simplified Extraction flow / Preview flow text: each step now shows a short title + status badge + one short line; removed long explanations and duplicate fallback text; tightened card spacing.
+- Shortened frame titles to "Outer extraction frame", "Nested extraction frame", "Finalize frame", "Preview session (outer)", "Preview probe - outer", "Nested preview 1/2", "Preview finalize frame"; header summary keeps only enabled step count and key switches while preserving recursive nested frame containers.
+[Verification]
+- Built 4.15.15 (build 130); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.14
+==================================================
+[UI / Nested flow]
+- The extraction flow page now shows nested extraction as an outer frame containing a nested frame: the outer frame lists full steps, then an indented accent-bordered "Nested frame 1" lists the complete inner pipeline (exclusions, rename rules, format/embedded scan/slicing, listing, password probe, 7-Zip/fallback extraction, classify, output rules, layout, nested expansion, etc.) and notes child frames unwind back; up to 8 levels.
+- Nested frame is always shown (dimmed/disabled when nesting switches are off) instead of only a single nested-expand step; nested-expand details explain it pushes a nested frame that reruns the full pipeline; nested copy step notes copying is handled once by the outermost frame.
+- Live trace nested frames use the same indented container by depth.
+- The preview flow page now shows nested preview recursively: each inner/embedded archive expansion enters the next nested preview frame and repeats the same preview-probe flow (sharing nesting/nestingMuilt/embeddedAuto and rules/layout projection with extraction nested frames, bounded by previewMaxNested etc.; preview only projects, never extracts/copies/deletes); preview-close unwinds after all nested layers.
+[Verification]
+- Built 4.15.14 (build 129); quick and settings-switches-ui regression.
+==================================================
+SmartZip 4.15.13
+==================================================
+[Pipeline registration audit]
+- Re-audited actual execution paths and registered previously omitted/composite phases as real pipeline steps: extraction now includes archive-scan, extract-list, password-probe, fallback-engines, extract-classify, copy-watch-before/after, copy-delete-originals, mojibake-auto, mojibake-tool, plus real exclude-rules and output-rules steps.
+- Preview now has real Pipeline('preview-session') steps: preview-connect, preview-load, preview-probe-plan, preview-password, preview-node-probe, preview-close, shown together with preview-probe steps; ArchivePreview.Show/ProbeStep execute through these registered steps.
+- Flow pages strictly derive from BuildExtractionPipeline()/PreviewSessionPipelineSpec()/PreviewProbePipelineSpec() registries (no ini-guessed step lists); added docs/pipeline-step-audit.md and settings-contract checks for registry completeness and derivation.
+- Remaining composite internals (copy confirmation/transfer/cancel cleanup inside copy-outputs, listing details inside preview-load, task-shell notify/open-folder) are documented explicitly in the audit.
+[Verification]
+- Built 4.15.13 (build 128); quick 76/76, empty-archive, copy-watch, vault-priority, preview/settings UI regression.
+==================================================
+SmartZip 4.15.12
+==================================================
+[UI / Flow]
+- Extraction flow and Preview flow pages now use timeline cards: overview hero card (state badge/settings summary/update time), phase groups (preparation/precheck, extraction engine, output rules/layout, copy, finalize; preview: load/password, background probing, structure/rules, cleanup), each step with order badge, friendly title, status badge and detail text; disabled steps are dimmed; latest live run is rendered as a timeline too.
+- Completed missing steps in configured chains: extraction now includes output rules (excludeExclude/delete/rename summary from current excludeExt/excludeName/deleteExp/renameExt/renameName/renameExp), auto-copy, nested cleanup, delete-source conditions, plus enable/disable states for all major steps; preview includes password stage, rules, cache, structure projection and close cleanup details; live trace is appended as "Latest run state".
+[Verification]
+- Built 4.15.12 (build 127), validate passed; quick, settings-switches-ui, preview-auto regression.
+==================================================
+SmartZip 4.15.11
+==================================================
+[Fixes]
+- The two flow views are now separate pages "Extraction flow" and "Preview flow" under the Task Log group instead of being nested inside the Task List page.
+- Flow views now always generate the complete pipeline chain from the current settings switches (not empty when idle): extraction flow reflects embeddedAuto/precheck/sameNameFolder/nesting/copyTo/mojibakeFix/delSource etc.; preview flow reflects previewAutoProbe/max*/embeddedAuto/nesting/previewCache/passwordBudget/pageSize/cacheNodes etc.; when a live trace exists, a "Latest run state" section shows actual step statuses below.
+[Verification]
+- Built 4.15.11 (build 126), validate passed; quick 76/76, settings-switches-ui 17/17, preview-auto 21/21 passed.
+==================================================
+SmartZip 4.15.10
+==================================================
+[Features]
+- Task Log now has tabs "Task records", "Extraction flow" and "Preview flow". The two flow tabs show the real-time registered-step pipeline state (frames, nested frames, step order/status, down/up unwind status, preview stage/progress) written by extraction/preview processes to `%LOCALAPPDATA%\SmartZip\flow-extract.txt` / `flow-preview.txt`; settings refreshes them every second.
+- Added "Preview settings" page under Extraction settings: background auto-probe switch, max auto-expanded archives, max candidates per pass, max embedded probes, max probe size (MB), inner password auto-try budget (seconds), preview page size and preview tree cache max nodes; all stored as `preview*` keys with defaults and documented in ini.md.
+[Refactor]
+- ArchivePreview probing now uses the shared Pipeline: each candidate node runs registered steps from `BuildPreviewProbePipeline()` (depth-guard -> suffix-expand -> direct-expand -> embedded-expand, with onion unwind `probe-cleanup` discarding temporary dirs on failure/cancel), sharing `modules/Pipeline.ahk` step registration, `when` predicates and onion unwind with the main extraction pipeline instead of a hand-written if/else chain in `ProbeStep`.
+[UI]
+- Merged "Continue extracting a single inner archive" and "Continue extracting top-level archives in the result folder" on General -> Extraction behavior into a single "Auto-extract nested archives" switch: when on, both a single extracted inner archive and top-level archives in an extracted folder are extracted automatically (archives in subfolders are kept); when off, only the outer archive is extracted. Toggling writes both `nesting` and `nestingMuilt`. For legacy configs where the two keys differ, opening settings treats either being on as on and normalizes both to on (or both off if both were off); `--nested=single|top|all` and editing the ini keys individually keep their independent behavior, and the Home quick toggle uses the merged description.
+- Renamed "Create a same-name folder for each archive" to "Extract to a “filename” folder" and updated its description; the `extractToSameNameFolder` key and extraction behavior are unchanged.
+- Standardized several setting names (setting keys and behavior unchanged): "Auto-detect archives with disguised extensions" -> "Auto-detect archive formats (ignore extension)"; "Delete original archives after full success" -> "Delete source archives after successful extraction"; "Delete password-protected originals after success" -> "Delete source archives after successful extraction with a password"; "Check disk space before extraction" -> "Check available space before extraction"; "Extract split archives from the first volume only" -> "Extract only the first split volume"; "Accept result size percentage when 7-Zip reports an error (%)" -> "Minimum ratio for incomplete extraction (%)"; "Simultaneous extractions" -> "Maximum parallel extractions"; "Silent background extraction (no progress/result windows)" -> "Silent extraction (no progress/result windows)"; "Fallback scan interval (seconds)" -> "Fallback scan cycle (seconds)"; "File stability time (seconds)" -> "File stability wait time (seconds)".
+- Moved the "Archive settings" sidebar category directly below "Extraction settings" (before "File processing"); pages and behavior are unchanged.
+- Added a PowerToys-style collapse/expand chevron to the password-library "Parallel decryption" row: "Concurrency" is nested as a sub-setting that is collapsed by default and expands/collapses via the arrow; the switch state, `passProbe` / `passProbeThreads` writes and defaults are unchanged.
+[Verification]
+- Built 4.15.10 (build 125), AHK validate passed; `test-preview-auto.ps1` VM regression passed.
+==================================================
+SmartZip 4.15.9
+==================================================
+[Fixes]
+- Mojibake fixer auto-close: after SmartZip launches the Japanese mojibake fixer (`mojibakeExe`), it now waits until the tool exits or its batch renames in the target folder finish and stay stable for 4 seconds, then closes the tool window/process automatically (with a 10-minute safety timeout and graceful `WinClose` then `ProcessClose` fallback); it no longer stays open waiting for the user to close it. The task log records the tool invocation and automatic close. Combined with 4.15.8's PUA false-positive fix, legitimate private-use filenames such as `EDM12 .ogg` no longer invoke the tool at all.
+- Fixed a stale external password-library read error remaining in the top status bar after the library is read successfully (or becomes readable again): the previous "Failed to read / file does not exist / read timed out" status is now cleared once the password list loads successfully, so it no longer keeps reporting an error while the path is readable and passwords are loaded.
+- Renamed the password-library "Parallel password testing" switch to "Parallel decryption" in the settings UI and updated its descriptions; `passProbe` / `passProbeThreads` behavior and defaults are unchanged.
+[Verification]
+- Built and deployed 4.15.9 (build 124); quick contract/matrix regression passed (76 checks), and the auto-close flow is covered by code review/compile checks (VM full interactive test pending).
+==================================================
+SmartZip 4.15.8
+==================================================
+[Fixes]
+- Preview again auto-expands inner/embedded archives: reverts the 4.15.1 "read-only preview" convergence. Background probing once again follows the current nesting/embedded-detection switches and rules to expand nested archives, disguised extensions and hidden embedded archives. Already-verified and library passwords are reused non-interactively; when the library does not match, no manual password dialog pops up in the background; the item is marked as needing a password and the user can click "Preview inner" to enter it. All preview temp directories are cleaned when the window closes. The copyable password tag updates to the currently verified inner/outer password.
+- Preview password tag is vertically centered on the first list row instead of using a fixed top offset; it follows resizes, expansion and font changes.
+- Fixed the `--as-ext` regression introduced by the 4.15.7 pipeline refactor: after creating the suffix alias, the extraction call was mistakenly placed inside the embedded-detection branch, so `--as-ext=zip` did not reach the engine; it now runs outside the branch for both embedded-auto on/off paths.
+- Fixed legitimate private-use filenames being misdetected as mojibake, causing "partial success" and blocking source deletion: e.g. game asset `EDM12 .ogg` contains private-use Unicode characters, which the old `IsGarbledName()` always treated as mojibake; with `mojibakeFix=1` a failed auto-repair silently launched the mojibake tool and set `mojibakeSkippedCopy=true`, marking the task partial and preventing source deletion even when `copyTo=0`. Now private-use characters count as mojibake only when they can actually be converted back to a plausible UTF-8 name from a wrong code page, and `mojibakeSkippedCopy` is set only when `copyTo` is enabled. Added the `mojibake_pua_filename_not_false_positive` regression case.
+- Split the ArchivePreview monolith and extracted shared probing: the former ~4600-line/146-method `ui/ArchivePreview.ahk` is now split by responsibility into `ui/ArchivePreview/{Core,LoadTree,Probe,ProbeExpand,Password,Polyglot,Cache}.ahk` (wrapper keeps fields and `#Include`), and UI-independent ZIP tail/encryption-info parsing plus ZipCrypto/AES lightweight checks were moved into shared `modules/ZipProbe.ahk`; preview cache/cleanup keeps reusing `modules/PreviewCache.ahk` and `modules/Util.ahk`. Method implementations are unchanged.
+[UI]
+- The watch-records table and record-details pane at the bottom of "File processing -> File watch" now scale with the visible page height (the table takes about 56% and the details pane about 32%, with larger minimum and maximum heights), so taller windows show more record rows and more detail text at once. The details pane is always visible, shows "Select a record to view details." when nothing is selected, and selecting a record no longer changes the table height. Page scrolling, in-table scrolling, auto-refresh, search and detail actions are unchanged.
+- The "Download watch" page moved to the "File processing" group and was renamed to "File watch" (after "Copy results"). The page icon and setting IDs are unchanged; the download-watch background process, tray menu, notification texts, watch records, ini keys and CLI options keep their existing names and behavior, and navigation, search lookup and existing deep links remain compatible.
+- The "Fallback tools" page moved from "File processing" to "Extraction settings" (after "Password library"); the page title, icon and setting IDs are unchanged, and navigation, search lookup and existing deep links remain compatible.
+- The "Archive settings" page is now its own top-level "Archive settings" category (expanded by default, after "File processing") instead of living under "File processing"; the page title, icon and setting IDs are unchanged, and navigation, search lookup and existing deep links remain compatible.
+- The "Structure cache" page moved from "File processing" to "Task logs" (after "Command line reference"); the page title, icon and setting IDs are unchanged, and navigation, search lookup and existing deep links remain compatible.
+- Removed the "Debug" section from the "Tasks and debugging" page (the `cmdLog` / `logLevel` toggles, "Open configuration file", and debug/command log buttons) and moved the "Task execution" section (first volume only for split archives, accepted result size percentage on 7-Zip errors, hide extraction window below size, simultaneous extractions) to "Extraction settings -> General". The now-empty "Tasks and debugging" page was removed; the "Task logs" group keeps Tasks and Structure cache. The `cmdLog` / `logLevel` ini keys, background logging behavior and existing configurations remain fully compatible.
+- Renamed the "Run and logs" group to "Task logs"; the pages inside (Tasks, Structure cache) keep their titles and order.
+- Removed the "Command line reference" page and moved its content into the "About" page: click "Show command line reference" on the About page to expand/collapse the full command line options, examples and AI Agent call guide (including "Copy call guide"), with Chinese/English switching. Searching "Command line reference" still locates the About page.
+[Regression test redesign]
+- Added `docs/regression-test-plan.md` and unified entry `tools/run-regression.ps1` (layered quick/headless/ui/notify/full profiles, independent per-suite log parsing so FAIL rows/`ok=False` fail the run even when a script exits 0, `regression-summary.json`, explicit `SKIPPED_PREREQ` when WinRAR is absent).
+- Added `tools/pipeline-unit.ahk` + `tools/test-pipeline-unit.ps1`: 9 checks for step order sorting, when filtering, onion reverse unwind, child frames depth-first, multiple child order, `frame.stop` early stop, up-only steps, multiple roots and finalize scope.
+- Added `tools/test-settings-contract.ps1`: verifies resolvable source includes, version/build/doc consistency, LICENSE and derivative-work attribution, package contents/template ini/bundled 7-Zip ZS, settings keys vs IniStore/ini.md/localization/behavior-test references, CLI command docs, and that every `test-*.ps1` is registered in the runner.
+- Added `tools/test-pipeline-matrix.ps1` (41 headless behavior cases): 16 layout cases (smart/direct/archive-name/archive-file-name/folder-name/same-name toggle/nesting/conflict numbering), 8 nesting cases (all nestingMuilt combinations, `--nested=all`, 8-level limit), 4 embedded cases (embeddedAuto switch and `--as-ext`), 3 split-volume cases, 5 password/folder-name-password cases, 4 source-delete/copy cases, rule and multi-input independent-task checks; each verifies exit code, output tree, result JSON and no temp residue.
+- Added `tools/test-settings-switches-ui.ps1`: toggles 12 key switches in the settings UI (same-name folder, two nesting switches, two source-delete switches, precheck, embedded auto, copy, del-after-copy, cache, split-volume, watch chain), verifies immediate ini write/restore and persistence after close/reopen, and drives real CLI extraction to verify same-name and embedded-auto behavior.
+- Redesigned `tools/test-preview-auto.ps1`: replaced the old `nested-converged`/`embedded-no-probe` with `nested-auto-probe`/`embedded-auto-probe`, verifying auto expansion of nested/embedded archives, vault password reuse, no background password dialog, copyable password tag and temp cleanup after close; kept manual "Preview inner", wrong-password rejection, unknown-budget, search/extract/copy-tag cases; added a geometry check that the password tag is vertically centered on the first row.
+- Historical standalone tests remain; runner manifest marks `coveredBy` for those already executed inside selftest U20–U47; remaining interactive page/notification/theme/i18n tests are assigned to `ui`/`notify` profiles.
+[Verification]
+- `quick` profile under Windows PowerShell 5.1: `pipeline-unit` 9/9, `settings-contract` 26/26, `pipeline-matrix` 41/41 PASS (including `addDir2Pass`, `--as-ext`, PUA/mojibake, layout/nesting/split-volume/copy-source cases).
+- Win11 VM SmartZipTest11: after the ArchivePreview split, `test-preview-auto.ps1` 21/21 PASS (auto nested/embedded expansion, password tag vertical-center delta=0, manual inner password, temp cleanup); `test-settings-switches-ui.ps1` 18/18 PASS (12 switches immediate ini write/restore, reopen persistence, real same-name/embedded-auto behavior linkage).
+==================================================
+SmartZip 4.15.7
+==================================================
+[Refactor]
+- Registered-step + frame-stack main pipeline: added generic `modules/Pipeline.ahk` (step registry, order-sorted active steps, explicit frame stack, onion-style unwind, `frame.stop`, child frames) and `src/SmartZip/ExtractionPipeline.ahk` (extraction step registry). The switch branches and recursive `UnZipNesting` previously concentrated in `Unzip` are now registered steps: `nested-mark`, `watch-layer`, `frame-setup`, `volume-preflight`, `content-gate`, `precheck`, `embedded-extract`, `layout-direct`/`layout-folder`/`layout-smart`, `nested-expand`, `copy-outputs`, and `finalize-maintain`/`finalize-mojibake`/`finalize-delete-sources`.
+- Switches/options decide which steps are registered: steps enter the active list only when `embeddedAuto`, `extractPrecheck`, the selected output layout, `nesting`/`nestingMuilt`, `copyTo`, download-watch `watchNotifyItem`, etc. match; the main flow no longer accumulates switch-driven if/else branches.
+- Deep nested extraction now uses explicit frames: `nested-expand` validates candidate archives/volumes and pushes child frames; each frame runs all down steps, then its child frames, then unwinds in reverse order (restore in-progress markers, recycle intermediates, copy, delete sources, clean temp dirs, finalize notifications). Download watch only registers `watch-layer` hook steps and reuses the same main flow instead of maintaining a separate extraction recursion.
+- Clearer source/license attribution: `LICENSE` adds a HeathCHEN modifications/additions copyright line while retaining vvyoko's original copyright; README "Project source and license", the feature manual's derivative-work section, usage manual and SmartZip-Agent now clearly state that this repository is an MIT-licensed derivative/secondary development of vvyoko/SmartZip, describing original copyright, this repo's modifications/additions, third-party licenses and the architecture refactor.
+[Verification]
+- Full regression on the Win11 test VM SmartZipTest11 (isolated workspace, synthetic fixtures/passwords): `tools/selftest.ps1` TOTAL=236 PASS=223 FAIL=0 SKIP=13; `tools/selftest-ui.ps1` 26/26 PASS; `tools/test-preview-auto.ps1` 21/21 PASS; targeted `tools/test-preview-layout.ps1` 5/5 (including interactive preview and `.r32` single-volume recognition), `tools/test-watch-volume-pending.ps1` 5/5, `tools/test-item318-watch-chain.ps1` 7/7, `tools/test-item317-copy-watch.ps1` 8/8, `tools/test-item327-sfx.ps1` 5/5, `tools/test-watch-single-instance.ps1` 5/5, `tools/test-watch-nested-collision.ps1` 2/2 all passed.
+==================================================
+SmartZip 4.15.6
+==================================================
+[Fixes and improvements]
+- Download-watch nested intermediate cleanup: when nested extraction created an intermediate archive or restored an in-progress file as a unique `_1` name inside the watched folder, the leftover was previously discovered as a new download and spawned a separate task/record (repeated extractions producing `_1/_2/_3` folders and loops). All intermediate paths created by the current watch task are now tracked and their directory events ignored; successful nested intermediates—including unique-restored copies—are recycled, and failed/partial task outputs are registered as output roots so an inner archive (for example an encrypted nested zip kept for the user) is not re-triggered as a new download. `test-item318-watch-chain.ps1` (7/7 PASS) and new `test-watch-nested-collision.ps1` (2/2 PASS) cover the regression.
+- Fixed extraction still wrapping the final output in a folder named after the source archive when "Create a same-name folder for each archive" is off (and nested extraction results also getting an extra wrapper folder): when the toggle is off, the smart layout now places multiple top-level items directly into the target folder (preserving folders that exist inside the archive; both outer and nested extraction no longer add an archive-name folder); a folder named after the archive is created only when the toggle is on (nested outputs also go into that folder). The preview's expected-result view follows the same layout.
+- Fixed a single-volume RAR5 archive renamed with an old RAR4 volume suffix such as `.r32` being misclassified as missing thirty-odd old volumes (`.rar`/`.r00`…). When the content is RAR5, old-style `.r00/.r01/...` filename grouping is no longer applied; the archive is handled per RAR5 content/internal volume index or as a single volume, so `SmartZip.exe preview` no longer fails with "This is a subsequent volume; preview from the first volume" and opens the preview (prompting for a password as needed); `detect`, `x` and download watch also treat it as a single RAR5 volume. Added the `rar5_single_r32_not_old_rar_volume` case to `tools/test-watch-volume-pending.ps1`.
+- Self-extracting executable support (item 327): PE executables with a valid ZIP/RAR4/RAR5/7z archive appended at the overlay start (extending to EOF or just before the Authenticode certificate table) — such as WinRAR SFX, 7-Zip SFX and ZIP SFX — are now recognized as archives instead of being skipped as ordinary programs. Download watch auto-extracts them after the file is stable like any other archive (keeping silent mode, password vault/list attempts, nesting and output records; ordinary program/installer `.exe` files are still ignored). Context-menu/drag-and-drop/CLI `x` extract them directly, `t` verifies integrity, and `list` lists their contents. `detect` reports `isArchive=true`, the real `format`, `sfx=true`, `sfxStub` (e.g. `WinRAR SFX`/`7-Zip SFX`) and describes the embedded archive offset/end in `embedded`/`reason`. SFX executables are passed directly to 7-Zip for extraction/verification without creating a multi-hundred-MB temporary slice; SFX files nested inside zip archives are also extracted recursively and their intermediate layer is recycled. PE parsing accounts for the Authenticode certificate table so ordinary `.exe` files are not misclassified.
+- Download-watch single instance and latest-version takeover: only one download-watch process may run per Windows session, across all program copies and versions. The watcher always uses the fixed global mutex `Local\SmartZip.Watch` (the `SMARTZIP_WATCH_MUTEX` override is gone) and records its version/build/PID/executable in `HKCU\Software\SmartZipWatchOwner`. A newer version stops the older watcher through its normal exit path (cleaning in-progress markers, state and mutex) and takes over; the same or an older version exits without starting a duplicate watcher, and older-version settings cannot stop a newer watcher (status text reports that monitoring is provided by the newer SmartZip version). Graceful exit clears the owner metadata. Watcher tests now use `tools/watch-test-session.ps1` + `tools/watch-test-watchdog.ps1` to serialize tests, temporarily pause any running watcher and restore it afterwards with the real `LOCALAPPDATA`; test watcher tray/toast notifications are silenced by default (only explicit toast tests pass `-AllowNotifications`), so synthetic test filenames no longer pollute the desktop notification center.
+[Verification]
+- New headless targeted test `tools/test-item327-sfx.ps1` (5/5 PASS): a 7-Zip-stub + appended-archive SFX `.exe` reports `isArchive/sfx/sfxStub` with the correct offset/end in `detect`, while ordinary `where.exe` stays non-archive; `t` verifies successfully; `x` extracts the original payload directly; download watch auto-extracts the SFX, records its output, ignores an ordinary `.exe` in the same folder, leaves no in-progress suffix and keeps the source; an SFX nested inside a zip is extracted and its intermediate layer is recycled.
+- Full 4.15.6 regression on the Win11 test VM SmartZipTest11 (isolated workspace, synthetic fixtures/passwords): `tools/selftest.ps1` TOTAL=236 PASS=223 FAIL=0 SKIP=13 (including the new U45 item 327, U46 single instance and U47 nested collision cases); `tools/selftest-ui.ps1` 26/26 PASS; `tools/test-preview-auto.ps1` 21/21 PASS; new `tools/test-preview-layout.ps1` 5/5 PASS (default multi-item extraction does not wrap in an archive-name folder, same-name-folder toggle on wraps, nested extraction adds no extra wrapper; a single-volume RAR5 named `.r32` is detected as a single volume and the interactive preview opens and lists its entries); `tools/test-watch-volume-pending.ps1` 5/5 PASS (including `rar5_single_r32_not_old_rar_volume`).
+- New headless targeted test `tools/test-watch-single-instance.ps1` (5/5 PASS): the first watcher claims the global lock/owner metadata; a duplicate same-version watcher exits without disturbing the owner; an older version cannot stop a newer watcher; a newer version stops the old watcher and takes over with only one watcher process left; graceful stop clears owner metadata. Also verified that the installed 4.15.5 legacy watcher is taken over by the newer build and that test runs restore the previous watcher with its real data directory.
+==================================================
+SmartZip 4.15.5
+==================================================
+[New]
+- Separate download-watch notifications (item 317): when auto-extraction finishes (before copying), the watcher shows "Extraction completed: filename" with a success/failure summary; if automatic copying is also required this time (`copyTo=1` and copying actually runs), a separate "Copy completed: filename" notification is shown after copying finishes, honestly reporting Success / Failed (reason) / Cancelled / Skipped (result is still an archive). The two notifications are separate (not merged) and both are controlled by `watchNotifyExtractDone`, independent of `watchSilent`/`resultNotify`. Start notification timing is unchanged; flows without copying still show only "Extraction completed", and extraction failures report the failure reason without a copy-completed toast.
+- Renamed the copy-results switch to "Delete original extraction results after copying, keep only the copy" (`delAfterCopy`, default still 0): after copying succeeds, the files and folders generated this time in the original extraction location are deleted while the copy in the target folder is kept; original archives still follow the General page `delSource`/`delWhenHasPass` rules. Both normal extraction and download-watch auto-extraction are verified; extraction results are kept when copying fails, is cancelled, or is skipped. Fixed the watcher record losing the output path after copy-then-delete (the original output path is still recorded), and Shell delete/refresh notifications are sent after deletion. Moved the "Copy results" settings page from the "Extraction settings" group to the "File processing" group (after "Exclude and rename"); the icon, page title, and setting ids are unchanged, and navigation, settings search, and existing deep links remain compatible.
+- Download-watch nested extraction visibility (item 318): only the archive layer currently being extracted is temporarily marked with the watcher's localized in-progress suffix (outermost `a.rar.<suffix>`; when nesting into an inner layer the outer name is restored first and the current inner layer becomes `b.rar.<suffix>` → `c.rar.<suffix>`, with at most one active mark at a time, no stacked suffixes, and no `a.rar=>b.rar` chain filenames). Intermediate layers are restored to their original names and recycled by the existing nested-cleanup rule; success, failure, cancel, skip and incomplete split-volume paths all restore the name before exit with no suffix residue. The suffix mechanism applies only to download-watch auto-extraction; context-menu Smart Extract and CLI `x` are unchanged. Output folder names, conflict numbering, extension detection, embedded probing, nesting/split-volume checks and state markers still use the original name without the suffix; scans never treat a suffixed leftover as a new archive, self-rename/restore/delete events do not clear state, leftovers from interrupted runs (including nested layers) are safely recovered on startup/scan, and Shell refresh notifications remain accurate.
+- New independent `watchShowChain` switch "Show nested extraction chain and progress" on Run and logs → Download watch (default off, older ini files migrate to 0, Chinese/English labels and descriptions, applies immediately on save without restarting the watcher): when on, the status line and tray tooltip show live text such as `Extracting c.rar (layer 3, from a.rar; chain a.rar → b.rar → c.rar)`, watch records/details show the full chain `a.rar → b.rar → c.rar → output` (10th record column, backward compatible with old records, searchable), and nested-extraction "Extraction completed"/"Copy completed" notification summaries append a chain line. Updates happen only when entering/leaving a nested layer, when copying, and when finishing; no per-layer toast/dialog spam. When off, no extra progress/chain data is written or shown and existing status/tray/records/notifications behave as before. The switch only controls display and does not disable the current-layer in-progress file mark.
+[Changes]
+- Conservative cleanup and page/responsibility split (item 325/326): `SmartZip.ahk` is now the entry for startup/assembly and CLI flow orchestration; shared core logic lives in dedicated `modules/` files (config/ini, file IO, password library, preview cache, task log, notifications/dialogs, watch state machine, CLI, etc.) plus the existing independent modules; `SmartZip` instance methods are split by flow/page into `src/SmartZip/*.ahk`, and the Settings backend is split by page into `ui/settings/*.ahk`; behavior, UI copy, config keys, and CLI compatibility are unchanged. See `docs/cleanup-conservative.md`.
+[Verification]
+- Full regression on the Win11 test VM SmartZipTest11 (isolated workspace, synthetic fixtures and synthetic passwords; no real user data/vault touched): `tools/selftest.ps1` TOTAL=224 PASS=211 FAIL=0 SKIP=13 (including the new U43 item 317 8 cases and U44 item 318 7 cases); `tools/selftest-ui.ps1` 26/26 PASS; `tools/test-preview-auto.ps1` 21/21 PASS (including the item 324 bounded 7z/RAR5 large-entry verification fix); `tools/test-i18n-ui.ps1` 26/26 PASS; `tools/test-item317-copy-watch.ps1` 8/8 PASS, `tools/test-item317-watch-copy-notify.ps1` 9/9 PASS, `tools/test-item318-watch-chain.ps1` 7/7 PASS, `tools/test-item318-watch-chain-ui.ps1` 4/4 PASS, `tools/test-item301-watch-notify.ps1` 14/14 PASS.
+- Build version 4.15.5 (build 120): `SmartZip.exe` contains both the item 317/318 markers (`watchShowChain`, `NotifyWatchCopyStage`, `NotifyCopyDone`, `WatchLayerEnter`, `WatchProgressPath`, etc.) and the item 324 preview fix markers (`VerifyPasswordFor`, `Run7zStreamProbe`, `StreamConfirmsMatch`, `RunBoundedEntryTest`).
+==================================================
+SmartZip 4.15.4
+==================================================
+[Fixes]
+- Manual password entry and explicit "Preview inner" now also receive an 8-second bounded full-verification budget for large 7z stored entries (Copy+7zAES), RAR4, and other formats without a lightweight verifier: wrong passwords are explicitly rejected within the budget and prompt for retry instead of being accepted as a hit, while correct passwords verify within the budget; only when an extremely large entry cannot complete verification within the budget does the previous "could not quickly verify; retried with your input" unverified fallback apply.
+- Automatic password-library verification still uses the remaining 15-second total budget with the same streaming/unknown handling as 4.15.3.
+[Verification]
+- On the Win11 test VM SmartZipTest11, tools/test-preview-auto.ps1 passed 21/21: added `manual-wrong-large-stored-rejected` (a wrong manual password for a 200 MB stored 7z entry is rejected and the prompt reappears; the correct password then auto-hits and shows the copyable tag); the previous 20 preview cases (ZIP AES/ZipCrypto, 7z compressed/stored 200 MB, RAR5 compressed 200 MB, unknown-budget prompt, and regressions) all pass.
+==================================================
+SmartZip 4.15.3
+==================================================
+[Fixes]
+- Preview before extraction no longer has a blanket "encrypted entry larger than 16 MB is skipped/unknown" blind spot in automatic password-library verification (the owner noted most files inside archives are several GB): 7z, RAR5, RAR, and other formats with unencrypted headers but encrypted entries now participate in password verification regardless of entry size, instead of silently skipping the whole library and misreporting "password library miss".
+- Verification follows each format's actual capabilities: ZIP AES/ZipCrypto keep the millisecond header/verifier checks; 7z compressed entries and RAR5 (compressed or stored) use a bounded streaming trial that reads only the first 64 KB of decompressed output—wrong passwords fail before producing data and are rejected early, while a confirmed correct password aborts 7-Zip immediately without extracting multi-GB data; formats with no lightweight verifier (such as 7z Copy+7zAES stored large entries) never treat streamed bytes as a match and instead run a bounded full validation within the remaining auto-library time budget; if the budget runs out while still unconfirmed, the candidates are counted as "could not quickly verify" and the prompt states "password library unconfirmed (tried N, M large entries could not be verified quickly)" and falls back to manual input, never accepting a wrong password and never silently missing.
+- Header-encrypted formats (7z -mhe, RAR -hp, etc.) still verify directly via listing readability with no entry-size limit; 7z listing's archive type and entry method are now captured to choose the right verification capability.
+[Verification]
+- On the Win11 test VM SmartZipTest11, tools/test-preview-auto.ps1 passed 20/20: synthetic fixtures cover ZIP (AES and ZipCrypto large entries), 7z compressed 200 MB entry, 7z stored 200 MB entry, and RAR5 compressed 200 MB entry (wrong candidate first, correct password later), verifying automatic hits, the right-side copyable password tag, click-to-copy and Copied feedback, wrong candidates explicitly rejected, and no plaintext in ProbeLog/ini; the `unknown-budget-prompt` case shortens the auto budget to 100 ms to verify that a large 7z stored entry that cannot be quickly confirmed reports "password library unconfirmed (tried N, M large entries could not be verified quickly)" and falls back to manual input instead of misreporting a miss; all existing preview regressions pass.
+- The same 4.15.3 package passed preview-related tools/selftest-ui.ps1 cases U06/U13/U25 on SmartZipTest11 and re-verified the real `.zKiQp` sparse-structure sample (real password only in memory/clipboard/named pipe) with no ZIP ZipCrypto regression.
+==================================================
+SmartZip 4.15.2
+==================================================
+[Fixes]
+- Preview before extraction now verifies traditional ZipCrypto-encrypted ZIP entries directly from the central directory and the 12-byte ZipCrypto encryption header (using the modification-time high byte when the data-descriptor flag is set, otherwise the CRC high byte). Previously, an encrypted entry larger than the 16 MB quick-check limit (for example a non-standard `.zKiQp` archive containing one 3.1 GB encrypted entry) returned "unknown", so a correct password already present in the password library was reported as "password library miss (tried N entries)" and a manual prompt was shown. Verification is now instant without extracting the file and is not limited by entry size; AES ZIP archives still use the existing PBKDF2 check.
+- On a library hit, the locked outer archive unlocks, the directory is shown, and the copyable password tag appears on the right side of the file list without a false manual prompt; the password is not written to logs or settings.
+[Verification]
+- On the Win11 test VM SmartZipTest11, tools/test-preview-auto.ps1 passed 16/16, including the new synthetic `zipcrypto-large-vault-hit` case (`.zKiQp` + 18 MB ZipCrypto entry + synthetic password library, which failed under the old logic) verifying automatic hit, the password tag on the right side of the file list, click-to-copy, and Copied feedback; all existing preview regressions pass and ProbeLog/SmartZip.ini contain no plaintext password.
+- On the same VM, a sparse structure of the real sample (local header/encryption header + central directory/Zip64/EOCD metadata) with the real password passed only through memory/clipboard/named pipe (never written to disk, command line, logs, or ini, and never printed) auto-hit in preview with no manual prompt, showed `Password: <redacted> ⧉`, and copied successfully with Copied feedback; ProbeLog/SmartZip.ini contain no plaintext password. Preview-related tools/selftest-ui.ps1 cases U06/U13/U25 all pass.
+==================================================
+SmartZip 4.15.1
+==================================================
+[New]
+- Preview before extraction: after an outer or inner archive password is verified (matched from the password library or entered manually), a clickable `Password: xxxx ⧉` tag appears at the right side of the first file-list row. Clicking copies the password to the clipboard and immediately shows a "Copied" state, with tooltip and accessible name; the existing header/hint area stays unchanged and the tag is hidden when no password is found, without changing row heights or button layout. The password is only shown/copied inside the window and is never written to ProbeLog, preview cache, or settings.
+[Fixes]
+- Preview before extraction is now strictly read-only in the background: nested archives are no longer expanded automatically, hidden embedded archives are no longer probed, sliced, or extracted, and encrypted inner/embedded archives no longer enumerate the password library or prompt for passwords in the background—they only reuse passwords already verified in this preview session, then stop with a "needs password" state. Outer encrypted archives still auto-try the password library and unlock the preview with the copyable password shown.
+- "Preview inner" now expands only the selected layer when explicitly requested (no recursive expansion); encrypted inner archives still accept a manually entered password, and the verified current-layer password is shown as copyable on the right side of the list.
+[Verification]
+- On the Win11 test VM SmartZipTest11 with synthetic encrypted zip/7z fixtures and a synthetic password library, tools/test-preview-auto.ps1 passed 15/15: password tag display/click-to-copy/Copied feedback/clipboard checks after library hits (outer-auto) and manual input (miss-manual, unlock-button-redaction); nested-converged and inner-manual-explicit prove inner layers no longer auto-enumerate the library or prompt in the background; embedded-no-probe proves hidden embedded archives are not probed, sliced, or extracted; plain archive/search (plain-no-password), checkbox/extract buttons (single-select-extract, checkbox-all-extract, inner-subitem-extract), and preview-inner (big-inner-no-confirm, inner-reading-button) regressions pass; ProbeLog and SmartZip.ini contain no newly added plaintext password.
+- The same 4.15.1 package passed the preview-related tools/selftest-ui.ps1 cases on SmartZipTest11: U06_archive_preview_switch_expand_and_unlock, U13_archive_preview_extract_single_file, and U25_preview_encrypted_cache_not_persisted.
+==================================================
+SmartZip 4.15
+==================================================
+[New]
+- Bilingual Simplified Chinese / English interface: new `[set] language=zh-CN|en` setting (default zh-CN; older ini files without the key migrate to zh-CN and keep all other settings). The "Interface language" drop-down on General matches the existing Settings drop-down style (rounded frame, right arrow, expanded list) and is right-aligned at the far right of its row; switching applies immediately, saves to SmartZip.ini, and keeps the current page, settings, and light/dark appearance without restarting, and persists across restarts. Home no longer shows a floating language card. English mode covers all Settings pages, navigation, cards, search, prompts/dialogs, task list/timeline, download watch records/status, Command line reference (commands stay executable; copy guide and feedback switch language), preview/password/code-page tool windows, tray menu, download-watch notifications, and default context-menu labels.
+- Unified archive detection and headless `detect` command: new ArchiveDetect module and read-only `SmartZip.exe detect [--result=json] [--password=...] [--code-page=N] [--verify=on] [--encoding=on] [--precheck=on --precheck-dir=dir] [--deep=on] PATH...` command reporting real format, extension mismatch, split-volume completeness/missing/empty volumes, and embedded/hidden archives (optional verify, encoding, nested entries, precheck summary); always prints JSON, exit codes 0/1/2/3, no dialogs, no task logs, no password persistence.
+- Command line and AI Agent: rewrote SmartZip-Agent.md as the full CLI reference; added headless read-only `info`, `plan`, and `list` commands; added `--password` for `x`/`xhere`/`xc`/`t`/`list` (tries that password first for this call only; not saved in task params/retry params/result JSON); `t --result` now includes per-item `checks`; fixed missing-input error output and standardized exit codes 2 (argument/input error) and 3 (result write failure); updated the Settings Command line reference page with read-only query/check and headless safety/JSON groups, wrapping, and copy guide.
+- Independent download-watch notifications: three toggles (all default on; older configs migrate to 1): `watchNotifyStartup`, `watchNotifyExtractStart`, and `watchNotifyExtractDone` (with success/failure summary; failures show a brief reason). Notifications are decoupled from `watchSilent` silent background extraction; each file/task shows start and done at most once; independent from the `resultNotify` summary dialog.
+[Fixes]
+- The download watcher now sends precise Windows Shell `SHChangeNotify` events (`SHCNE_RENAMEITEM`/`SHCNE_DELETE`/`SHCNE_CREATE`/`SHCNE_MKDIR`/`SHCNE_UPDATEDIR`, `SHCNF_FLUSH`) after renaming a watched source to its temporary in-progress name, restoring it (including failure and leftover recovery), deleting it with `delSource=1`, and creating output files/folders, so open Explorer windows update without F5.
+- Nested/recursive extraction now stops immediately when an extracted file is a split volume whose volume set is incomplete, instead of forcing extraction/inner scans or misreporting damaged embedded archives; the outer source and extracted volumes are preserved and the reason is recorded clearly. Complete volume sets still continue from the first volume.
+[Changes]
+- Rounded the top-left/top-right corners of the first header row in the watch records table and the task list table (6px, shared DataGridHeaderRounding helper); column widths, scrolling, header interaction, selection details, and auto-refresh are unchanged.
+- Replaced the single "GitHub project" text link in the About page Version card with two rounded icon-and-label buttons using monochrome icons: GitHub project (GitHub Octocat mark) and Star (star icon), each with a tooltip and localized accessible name; both open the GitHub repository and follow the light/dark theme.
+- Added the same 6px shadow margin used by context menus to ComboBox drop-downs and the number-input spin popup so the popup corners no longer expose the gray window background, and removed the dark bottom-edge overlap at the ComboBox lower corners while keeping popup placement and rounded borders aligned.
+
+==================================================
+SmartZip 4.13 and earlier
+==================================================
+[Other]
+- Earlier release history is available in the Chinese release notes and on GitHub Releases.

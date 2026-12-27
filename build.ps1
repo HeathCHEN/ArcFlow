@@ -39,6 +39,16 @@ $testExe = Join-Path $artifacts 'ArcFlow.Tests.exe'
 $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\ArcFlow.Tests') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 & $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$testExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @testFiles
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Tests build failed' }
+$packagingDir = Join-Path $root 'packaging'
+if (Test-Path -LiteralPath $packagingDir) {
+    foreach ($file in Get-ChildItem -LiteralPath $packagingDir -File) {
+        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $artifacts $file.Name) -Force
+    }
+}
+$licensePath = Join-Path $root 'LICENSE'
+if (Test-Path -LiteralPath $licensePath) {
+    Copy-Item -LiteralPath $licensePath -Destination (Join-Path $artifacts 'LICENSE') -Force
+}
 if (!$NoRun) {
     & $testExe
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
