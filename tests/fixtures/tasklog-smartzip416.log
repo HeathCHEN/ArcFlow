@@ -1,0 +1,27 @@
+﻿[2026-12-28 01:24:15] E:\localRepo\ArcFlow\tests\fixtures\sample.zip
+  结果: 成功
+  任务: 3F3BA47D-7F9A-4CA7-989B-7B94F00E0332 x
+  计时: 1
+  提交: 2214587261895
+  开始: 2214587271104
+  结束: 2214590630804
+  总耗时: 337
+  阶段: 1 0 3 11 ok normal 读取配置
+  阶段: 2 0 27 1 ok normal 格式识别与内嵌扫描
+  阶段: 3 0 32 77 ok normal 列目录与加密检测
+  阶段: 4 0 114 58 ok group 实际解压
+  阶段: 5 0 178 83 ok normal 输出整理
+  参数: --output=C:\Users\ADMINI~1\AppData\Local\Temp\arcflow-logfx-08d653f8fedc48e094ce569d9b6ca242\out
+  参数: --notify=off
+  参数: --open-folder=off
+  参数: --mojibake=off
+  输入: E:\localRepo\ArcFlow\tests\fixtures\sample.zip
+  产物: C:\Users\ADMINI~1\AppData\Local\Temp\arcflow-logfx-08d653f8fedc48e094ce569d9b6ca242\out\a.txt
+  - 压缩包: .zip 偏移 0（从 0 起算）
+  - 7-Zip 探测: …\sample.zip
+  - [0] 解压 <--> …\sample.zip
+  - 输出: 1 个文件 / 14 字节
+  - C:\Users\Administrator\AppData\Local\Temp\SmartZip-46712-221458718-383172\x\a.txt <--> C:\Users\ADMINI~1\AppData\Local\Temp\arcflow-logfx-08d653f8fedc48e094ce569d9b6ca242\out\a.txt
+  - 移动: C:\Users\ADMINI~1\AppData\Local\Temp\arcflow-logfx-08d653f8fedc48e094ce569d9b6ca242\out\a.txt
+  - C:\Users\ADMINI~1\AppData\Local\Temp\SmartZip-46712-221458718-383172\x
+===== SmartZip log =====

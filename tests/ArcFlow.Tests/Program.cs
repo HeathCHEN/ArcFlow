@@ -10,6 +10,7 @@ using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Tests
@@ -59,6 +60,7 @@ namespace ArcFlow.Tests
             TestConfigFreshParity();
             TestConfigServiceAndSnapshot();
             TestProbeCache();
+            TestTaskLog();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
             return failures == 0 ? 0 : 1;
@@ -914,6 +916,51 @@ namespace ArcFlow.Tests
             store.Cleanup();
             Check("probe cache cleanup", !File.Exists(oldFile) && File.Exists(freshFile));
             try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestTaskLog()
+        {
+            var fixture = Path.Combine(FixtureDir, "fixtures", "tasklog-smartzip416.log");
+            var raw = File.ReadAllText(fixture, Encoding.UTF8);
+            var block = raw.Split(new[] { "===== SmartZip log =====" }, StringSplitOptions.None)[0].Trim('\r', '\n');
+            var entry = TaskLog.Parse(block);
+            Check("tasklog parse header", entry != null && entry.Time == "2026-12-28 01:24:15" && entry.File == Path.Combine(FixtureDir, "fixtures", "sample.zip") && entry.Result == "成功" && entry.Action == "x" && entry.Id == "3F3BA47D-7F9A-4CA7-989B-7B94F00E0332" && entry.Key == entry.Id);
+            Check("tasklog parse timing", entry.Timing && entry.Submitted == 2214587261895L && entry.Started == 2214587271104L && entry.Finished == 2214590630804L && entry.TotalMs == 337 && entry.Start == entry.Submitted && !entry.EndUnknown && !entry.PauseNote);
+            Check("tasklog parse stages", entry.Stages.Count == 5 && entry.Stages[0].Id == 1 && entry.Stages[0].Parent == 0 && entry.Stages[0].StartMs == 3 && entry.Stages[0].DurMs == 11 && entry.Stages[0].Status == "ok" && entry.Stages[0].Kind == "normal" && entry.Stages[0].Name == "读取配置" && entry.Stages[3].Kind == "group" && entry.Stages[3].Name == "实际解压");
+            Check("tasklog parse options/paths", entry.Options.Count == 4 && entry.Options[0].StartsWith("--output=") && entry.Sources.Count == 1 && entry.Outputs.Count == 1 && entry.Outputs[0].EndsWith("out\\a.txt"));
+            Check("tasklog parse steps", entry.Steps.Count == 7 && entry.Steps[0] == "压缩包: .zip 偏移 0（从 0 起算）" && entry.Steps[1] == "7-Zip 探测: …\\sample.zip" && entry.Steps[2] == "[0] 解压 <--> …\\sample.zip" && entry.Steps[3] == "输出: 1 个文件 / 14 字节", "steps=" + string.Join("|", entry.Steps.ToArray()));
+            Eq("tasklog toText roundtrip", block.Replace("\r\n", "\n"), TaskLog.ToText(null, entry).Replace("\r\n", "\n"));
+
+            Eq("tasklog action name", "解压", TaskLog.ActionName(entry));
+            Eq("tasklog timing status", "ok", TaskLog.EntryTimingStatus(entry));
+            Check("tasklog can retry", !TaskLog.CanRetryTask(entry));
+            Eq("tasklog format size bytes", "1023 字节", TaskLog.FormatSize(1023));
+            Eq("tasklog format size kb", "1.00 KB", TaskLog.FormatSize(1024));
+            Eq("tasklog format size kb2", "1.50 KB", TaskLog.FormatSize(1536));
+            Eq("tasklog format size mb", "1.00 MB", TaskLog.FormatSize(1048576));
+            Eq("tasklog format size tb", "1.00 TB", TaskLog.FormatSize(1024L * 1024 * 1024 * 1024));
+            Eq("tasklog format duration ms", "999 毫秒", TaskLog.FormatDuration(999));
+            Eq("tasklog format duration sec", "1.50 秒", TaskLog.FormatDuration(1500));
+            Eq("tasklog format duration min", "1 分 1.0 秒", TaskLog.FormatDuration(61000));
+            Eq("tasklog format duration neg", "0 毫秒", TaskLog.FormatDuration(-5));
+            Eq("tasklog stage queue run", "排队中", TaskLog.StageStatusText(new TaskStage { Kind = "queue", Status = "run" }));
+            Eq("tasklog stage queue wait", "排队等待", TaskLog.StageStatusText(new TaskStage { Kind = "queue", Status = "ok" }));
+            Eq("tasklog stage wait input", "等待输入", TaskLog.StageStatusText(new TaskStage { Kind = "wait", Status = "run" }));
+            Eq("tasklog stage unknown", "未测量", TaskLog.StageStatusText(new TaskStage { Kind = "normal", Status = "unknown" }));
+            Check("tasklog path predicates", TaskLog.IsTaskPath(@"C:\a\b.txt") && TaskLog.IsTaskPath(@"\\nas\share\a") && !TaskLog.IsTaskPath("rel\\a") && TaskLog.IsShortenedPath("<tmp>") && TaskLog.IsShortenedPath("…\\a") && TaskLog.IsShortenedPath(@"C:\a") && !TaskLog.IsShortenedPath("foo"));
+
+            var fsteps = TaskLog.FormatTaskSteps(null, entry, Path.Combine(FixtureDir, "fixtures"));
+            Check("tasklog friendly steps", fsteps.Count == 6 && fsteps[0] == "压缩包: .zip 偏移 0（从 0 起算）" && fsteps[1] == "检查压缩包: 压缩包所在目录\\sample.zip" && fsteps[2] == "解压完成: 压缩包所在目录\\sample.zip" && fsteps[3] == "解压出 1 个文件（14 字节）" && fsteps[5].StartsWith("删除: "), string.Join("|", fsteps.ToArray()));
+
+            // Password record parsing/encoding roundtrip and legacy block handling.
+            var pblock = "[2026-01-02 03:04:05] C:\\work\\a.zip\n  结果: 失败\n  任务: 3F3BA47D-7F9A-4CA7-989B-7B94F00E0332 x\n  计时: 1\n  密码使用: 1\n  密码: ***\n  密码模式: restart\n  密码条目: 1\touter%09name\t0\t1\tp%25w%0Ad\t-\n  参数: --output=C:\\out\n  参数: --password=secret\n  输入: C:\\work\\a.zip\n";
+            var pe = TaskLog.Parse(pblock);
+            Check("tasklog password parse", pe.PasswordUsed && pe.Password == "***" && pe.PasswordMode == "restart" && pe.Passwords.Count == 1 && pe.Passwords[0].Name == "outer\tname" && pe.Passwords[0].Depth == 0 && pe.Passwords[0].Nested && pe.Passwords[0].Password == "p%w\nd" && pe.Passwords[0].Mode == "" && pe.Options.Count == 1 && pe.Options[0] == "--output=C:\\out");
+            var ptext = TaskLog.ToText(null, pe);
+            Check("tasklog password toText", ptext.Contains("  密码使用: 1\n") && ptext.Contains("  密码: ***\n") && ptext.Contains("  密码模式: restart\n") && ptext.Contains("  密码条目: 1\touter%09name\t0\t1\tp%25w%0Ad\t-\n") && !ptext.Contains("--password="));
+
+            var legacy = TaskLog.Parse("[2025-01-01 00:00:00] C:\\work\\old.zip\n  移动: C:\\work\\old\\a.txt\n  复制: …\\copy\\b.txt");
+            Check("tasklog legacy parse", legacy.Id == "" && legacy.Action == "x" && legacy.Sources.Count == 1 && legacy.Sources[0] == "C:\\work\\old.zip" && legacy.Outputs.Count == 1 && legacy.Outputs[0] == "C:\\work\\copy\\b.txt" && legacy.Steps.Count == 2);
         }
 
         private static void TestConfigFreshParity()
