@@ -10,6 +10,7 @@ using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Preview;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
@@ -67,6 +68,7 @@ namespace ArcFlow.Tests
             TestPreviewCache();
             TestWatchStateStore();
             TestWatchVolumes();
+            TestPreviewProbePolicy();
             TestTaskLog();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -1462,6 +1464,64 @@ namespace ArcFlow.Tests
             Check("watch volume fingerprint fallback member", WatchVolumes.VolumeGroupFingerprint(Path.Combine(tmpDir, "missing.rar"), "RAR5", new[] { f }) == "rar5|9|" + WatchVolumes.VolumeFileCrc(f));
             Check("watch volume fingerprint missing", WatchVolumes.VolumeGroupFingerprint(Path.Combine(tmpDir, "missing.rar"), "RAR5") == "");
             try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestPreviewProbePolicy()
+        {
+            Check("probe carrier allows", PreviewProbePolicy.CarrierExt("mp4") && PreviewProbePolicy.CarrierExt("png") && PreviewProbePolicy.CarrierExt("pdf") && PreviewProbePolicy.CarrierExt("jpg") && PreviewProbePolicy.CarrierExt("") && PreviewProbePolicy.CarrierExt("zzz") && !PreviewProbePolicy.CarrierExt("zip", true) && !PreviewProbePolicy.CarrierExt("rar", true));
+            var bad = new[] { "dat", "bin", "msi", "exe", "dll", "sys", "img", "assets", "pak", "so", "pdb", "ress", "resource", "db", "docx", "xlsx", "pptx", "epub", "txt", "ini", "json" };
+            var leaked = bad.Where(e => PreviewProbePolicy.CarrierExt(e)).ToArray();
+            Check("probe carrier excludes", leaked.Length == 0, string.Join(",", leaked));
+            Check("probe sfx ext", PreviewProbePolicy.IsSfxExt("exe") && PreviewProbePolicy.IsSfxExt("com") && PreviewProbePolicy.IsSfxExt("scr") && !PreviewProbePolicy.IsSfxExt("dll"));
+
+            var c1 = PreviewProbePolicy.ClassifyExtract(-1, "", true, false);
+            var c2 = PreviewProbePolicy.ClassifyExtract(-1, "", false, true);
+            var c3 = PreviewProbePolicy.ClassifyExtract(2, "ERROR: Wrong password", false, false);
+            var c4 = PreviewProbePolicy.ClassifyExtract(2, "ERROR: Can not open the file as archive", false, false);
+            var c5 = PreviewProbePolicy.ClassifyExtract(0, "", false, false);
+            Check("probe classify extract", c1.Kind == "timeout" && c2.Kind == "cancelled" && c3.Kind == "auth" && c4.Kind == "extract" && c4.Detail == "7-Zip 退出码 2" && c5.Kind == "");
+
+            var details = new List<ProbeSkipDetail>
+            {
+                new ProbeSkipDetail { Kind = "timeout", Name = "globalgamemanagers.assets", Size = 123648 },
+                new ProbeSkipDetail { Kind = "timeout", Name = "resources.assets", Size = 60188262 },
+                new ProbeSkipDetail { Kind = "extract", Name = "sharedassets0.assets", Size = 17511137 },
+                new ProbeSkipDetail { Kind = "unreadable", Name = "UnityPlayer.dll", Size = 1048576 }
+            };
+            var counts = new Dictionary<string, int> { { "timeout", 2 }, { "extract", 1 }, { "unreadable", 1 } };
+            var opts = new ProbeSkipOptions { Truncated = false, MaxCandidates = 60, FoundPending = 0 };
+            Func<long, string> sizeText = b => b + " B";
+            var text = PreviewProbePolicy.SkipStatusSuffix(details, counts, opts, sizeText, false);
+            Check("probe skip status zh", text.Contains("4 个候选未检查：解出超时 2、无法解出 1、无法读取 1") && text.Contains("未检查对象示例（共 4 个，仅列前 3 个）：") && text.Contains("globalgamemanagers.assets 123648 B（解出超时）") && text.Contains("resources.assets 60188262 B（解出超时）") && text.Contains("sharedassets0.assets 17511137 B（无法解出）") && !text.Contains("UnityPlayer.dll"), text);
+
+            var counts2 = new Dictionary<string, int> { { "budget", 3 } };
+            var details2 = new List<ProbeSkipDetail>
+            {
+                new ProbeSkipDetail { Kind = "budget", Name = "a.mp4", Size = 1000 },
+                new ProbeSkipDetail { Kind = "budget", Name = "b.mp4", Size = 2000 },
+                new ProbeSkipDetail { Kind = "budget", Name = "c.mp4", Size = 3000 }
+            };
+            var text2 = PreviewProbePolicy.SkipStatusSuffix(details2, counts2, opts, sizeText, false);
+            Check("probe skip status budget", text2.Contains("3 个候选未检查：受单次检查上限限制 3") && text2.Contains("未检查对象：a.mp4 1000 B（受单次检查上限限制）、b.mp4 2000 B（受单次检查上限限制）、c.mp4 3000 B（受单次检查上限限制）"), text2);
+
+            var text3 = PreviewProbePolicy.SkipStatusSuffix(new List<ProbeSkipDetail>(), new Dictionary<string, int>(),
+                new ProbeSkipOptions { Truncated = true, MaxCandidates = 60, FoundPending = 0 }, sizeText, false);
+            Eq("probe skip status truncated", "；候选总数超过 60 个", text3);
+
+            var countsEn = new Dictionary<string, int> { { "timeout", 2 }, { "extract", 1 } };
+            var detailsEn = new List<ProbeSkipDetail>
+            {
+                new ProbeSkipDetail { Kind = "timeout", Name = "a.mp4", Size = 1000 },
+                new ProbeSkipDetail { Kind = "extract", Name = "b.pdf", Size = 2000 },
+                new ProbeSkipDetail { Kind = "extract", Name = "c.png", Size = 3000 }
+            };
+            var textEn = PreviewProbePolicy.SkipStatusSuffix(detailsEn, countsEn, opts, sizeText, true);
+            Check("probe skip status en", textEn.Contains("3 candidate(s) not checked: Extraction timed out 2, Extraction failed 1") && textEn.Contains("Unchecked candidates: a.mp4 1000 B (Extraction timed out), b.pdf 2000 B (Extraction failed), c.png 3000 B (Extraction failed)") && !textEn.Contains("候选未检查"), textEn);
+
+            var textPending = PreviewProbePolicy.SkipStatusSuffix(new List<ProbeSkipDetail>(), new Dictionary<string, int>(),
+                new ProbeSkipOptions { FoundPending = 2 }, sizeText, false);
+            Eq("probe skip status found pending", "；已发现 2 个内藏压缩包待解锁或无法展开", textPending);
+            Check("probe reason long", PreviewProbePolicy.ReasonLong("locked", "", false) == "内藏包需要密码" && PreviewProbePolicy.ReasonLong("disk", "custom", false) == "custom" && PreviewProbePolicy.ReasonLong("unknown", "detail", false) == "detail" && PreviewProbePolicy.ReasonLong("unknown", "", false) == "未检查");
         }
 
         private static void TestTaskLog()
