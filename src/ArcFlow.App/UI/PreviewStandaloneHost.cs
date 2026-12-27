@@ -166,6 +166,32 @@ namespace SmartZip.Settings
             Emit(message.ToArray());
         }
 
+        private bool StartExtractProcess()
+        {
+            try
+            {
+                var exe = Path.Combine(appDir, "ArcFlow.exe");
+                if (!File.Exists(exe)) return false;
+                var args = "x --notify=off --open-folder=off " + QuoteArg(currentArchive);
+                var psi = new System.Diagnostics.ProcessStartInfo(exe, args)
+                {
+                    WorkingDirectory = appDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
+                };
+                System.Diagnostics.Process.Start(psi);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static string QuoteArg(string value)
+        {
+            if (value == null) return "\"\"";
+            return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
         public void HandleUiMessage(string[] data)
         {
             if (data == null || data.Length == 0) return;
@@ -195,9 +221,14 @@ namespace SmartZip.Settings
                         Emit("password", "0", "0", "0", "");
                         break;
                     case "extract":
+                        if (StartExtractProcess())
+                            Emit("close");
+                        else
+                            Emit("error", "无法启动智能解压。");
+                        break;
                     case "extract-file":
-                    case "extract-checked":
-                        Emit("state", "预览解压尚未迁移", "当前 ArcFlow 预览宿主只提供目录查看；请使用命令行 x 解压。", "", "1", "0", "1");
+                    case "extract-many":
+                        Emit("status", "预览页按条目解压尚未迁移；可点击「智能解压」解压整个压缩包。");
                         break;
                     case "open-file":
                     case "preview-inner":

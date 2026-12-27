@@ -7,21 +7,25 @@ $root = Split-Path -Parent $PSScriptRoot
 if (!$Artifacts) { $Artifacts = Join-Path $root 'artifacts' }
 $exe = Join-Path $Artifacts 'ArcFlow.Settings.exe'
 $core = Join-Path $Artifacts 'ArcFlow.Core.dll'
-if (!(Test-Path $exe) -or !(Test-Path $core)) { throw '找不到 ArcFlow.Settings.exe / ArcFlow.Core.dll，请先运行 build.ps1。' }
+$cli = Join-Path $Artifacts 'ArcFlow.exe'
+if (!(Test-Path $exe) -or !(Test-Path $core) -or !(Test-Path $cli)) { throw '找不到 ArcFlow.Settings.exe / ArcFlow.Core.dll / ArcFlow.exe，请先运行 build.ps1。' }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('arcflow-ui-smoke-' + [guid]::NewGuid().ToString('N'))
 $tmp = [IO.Path]::GetFullPath($tmp)
 $p = $null
 $preview = $null
 try {
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
-    Copy-Item -LiteralPath $exe, $core -Destination $tmp
+    Copy-Item -LiteralPath $exe, $core, $cli -Destination $tmp
     $freshIni = Join-Path $PSScriptRoot 'SmartZip416-fresh.ini'
     if (Test-Path -LiteralPath $freshIni) {
         Copy-Item -LiteralPath $freshIni -Destination (Join-Path $tmp 'SmartZip.ini')
         if (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe') {
             $iniPath = Join-Path $tmp 'SmartZip.ini'
+            $outDir = Join-Path $tmp 'out'
+            New-Item -ItemType Directory -Path $outDir -Force | Out-Null
             $iniText = [IO.File]::ReadAllText($iniPath)
             $iniText = [regex]::Replace($iniText, '(?m)^zipDir=.*$', 'zipDir=C:\Program Files\7-Zip')
+            $iniText = [regex]::Replace($iniText, '(?m)^targetDir=.*$', 'targetDir=' + $outDir)
             [IO.File]::WriteAllText($iniPath, $iniText, (New-Object Text.UTF8Encoding($false)))
         }
         $pw = "`r`n[password]`r`n1=secret-one`r`n2=secret-two`r`n`r`n[passwordSort]`r`n1=3`r`n2=0`r`n`r`n[passwordCategories]`r`nlastId=1`r`n1=Work`r`n`r`n[passwordCategory]`r`n2=1`r`n"
@@ -83,10 +87,12 @@ try {
     $p.CloseMainWindow() | Out-Null
     if (!$p.WaitForExit(4000)) { try { $p.Kill() } catch { } }
 
-    # 预览窗口独立冒烟：读取 sample.zip 并显示 a.txt。
+    # 预览窗口独立冒烟：读取 sample.zip 并显示 a.txt，然后点击智能解压。
     $sampleZip = Join-Path $root 'tests\fixtures\sample.zip'
     if (Test-Path -LiteralPath $sampleZip) {
-        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $sampleZip) -WorkingDirectory $tmp -PassThru
+        $previewZip = Join-Path $tmp 'sample.zip'
+        Copy-Item -LiteralPath $sampleZip -Destination $previewZip -Force
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $previewZip) -WorkingDirectory $tmp -PassThru
         $previewReady = $false
         for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep -Milliseconds 250
@@ -101,7 +107,21 @@ try {
             [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')
         $treeItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $treeCond)
         if (!$treeItem) { throw '预览树未显示 a.txt' }
-        $preview.CloseMainWindow() | Out-Null
+        $extractCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, '智能解压')))
+        $extractBtn = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $extractCond)
+        if (!$extractBtn) { throw '找不到预览「智能解压」按钮' }
+        $extractBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $extracted = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Test-Path -LiteralPath (Join-Path $outDir 'a.txt')) { $extracted = $true; break }
+        }
+        if (!$extracted) { throw '预览智能解压未生成产物' }
         if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
     }
     Write-Output 'UI SMOKE PASS'
