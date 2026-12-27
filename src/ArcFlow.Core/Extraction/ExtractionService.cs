@@ -171,8 +171,40 @@ namespace ArcFlow.Core.Extraction
             };
         }
 
+        private void ApplyDeleteExp(string dir, List<string> patterns)
+        {
+            if (patterns == null || patterns.Count == 0) return;
+            try
+            {
+                foreach (var item in Directory.GetFileSystemEntries(dir))
+                {
+                    var name = Path.GetFileName(item);
+                    var matched = false;
+                    foreach (var pattern in patterns)
+                    {
+                        if (string.IsNullOrEmpty(pattern)) continue;
+                        try { if (Regex.IsMatch(name, pattern)) { matched = true; break; } }
+                        catch { }
+                    }
+                    if (matched)
+                    {
+                        try
+                        {
+                            if (Directory.Exists(item)) Directory.Delete(item, true);
+                            else File.Delete(item);
+                            AddStep("删除: " + item + "（匹配 deleteExp）");
+                        }
+                        catch { }
+                    }
+                    else if (Directory.Exists(item)) ApplyDeleteExp(item, patterns);
+                }
+            }
+            catch { }
+        }
+
         public void PrepareOutputPlan(ExtractionFrameContext frame)
         {
+            ApplyDeleteExp(frame.TmpDir, Config.GetList("deleteExp"));
             CleanEmptyFolders(frame.TmpDir);
             var top = Directory.GetFileSystemEntries(frame.TmpDir);
             Array.Sort(top, StringComparer.OrdinalIgnoreCase);

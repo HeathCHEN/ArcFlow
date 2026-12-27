@@ -803,6 +803,53 @@ namespace ArcFlow.Core.Archives
             };
         }
 
+        public sealed class VolumeGroup
+        {
+            public string First = "";
+            public bool FirstExists;
+            public List<string> Selected = new List<string>();
+            public List<string> Volumes = new List<string>();
+            public List<string> Missing = new List<string>();
+            public List<string> Zero = new List<string>();
+            public string Kind = "";
+            public bool IsFirstSelected;
+            public long SetBytes;
+        }
+
+        public static List<VolumeGroup> BuildVolumeGroups(IEnumerable<string> arr)
+        {
+            var groups = new List<VolumeGroup>();
+            var byFirst = new Dictionary<string, VolumeGroup>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in arr)
+            {
+                var vol = GroupInfo(path);
+                var first = vol.First;
+                var key = Lower(first);
+                VolumeGroup group;
+                if (byFirst.TryGetValue(key, out group))
+                {
+                    group.Selected.Add(path);
+                    continue;
+                }
+                group = new VolumeGroup
+                {
+                    First = first, FirstExists = vol.FirstExists, Selected = new List<string> { path },
+                    Volumes = vol.Volumes, Missing = vol.Missing, Zero = vol.Zero, Kind = vol.Kind,
+                    IsFirstSelected = false
+                };
+                byFirst[key] = group;
+                groups.Add(group);
+            }
+            foreach (var group in groups)
+            {
+                foreach (var selected in group.Selected)
+                    if (Lower(selected) == Lower(group.First))
+                        group.IsFirstSelected = true;
+                group.SetBytes = SetSize(new VolumeSet { Volumes = group.Volumes });
+            }
+            return groups;
+        }
+
         public static VolumeSet GroupInfo(string path)
         {
             var vol = Volumes(path);

@@ -76,6 +76,8 @@ namespace ArcFlow.Cli
                 return RunDetect(rest);
             if (command == "x")
                 return RunExtract(rest);
+            if (command == "plan")
+                return RunPlan(rest);
             if (command == "info")
                 return RunInfo(rest);
             WriteStderr("SmartZip: ArcFlow CLI 尚未迁移命令：" + command + "\n");
@@ -253,6 +255,97 @@ namespace ArcFlow.Cli
             public string CopySource = "";
             public string SourceMode = "";
             public List<string> LogOptions = new List<string>();
+        }
+
+        private static int RunPlan(List<string> args)
+        {
+            var resultPath = "";
+            var paths = new List<string>();
+            var i = 0;
+            while (i < args.Count && args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[i++];
+                if (arg == "--") break;
+                var m = Regex.Match(arg, "^--([a-z-]+)=([^\"\\x00-\\x1F]+)$");
+                if (!m.Success || m.Groups[1].Value != "result")
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                var value = m.Groups[2].Value;
+                var parent = Path.GetDirectoryName(value) ?? "";
+                var ext = Path.GetExtension(value).TrimStart('.');
+                if (!IsTaskPath(value) || ext != "json" || !Directory.Exists(parent) || File.Exists(value))
+                {
+                    WriteStderr("SmartZip: --result 需要尚不存在的 .json 绝对路径，且父目录须已存在。\n");
+                    return 2;
+                }
+                resultPath = value;
+            }
+            for (var k = i; k < args.Count; k++) paths.Add(args[k]);
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg))
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var selected = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg) || Directory.Exists(arg)) selected.Add(Path.GetFullPath(arg));
+                else
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (selected.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                var groups = ArchiveDetect.BuildVolumeGroups(selected);
+                var items = new List<string>();
+                var spawnable = 0;
+                var blocked = 0;
+                foreach (var group in groups)
+                {
+                    var groupBlocked = !group.FirstExists || group.Missing.Count > 0 || group.Zero.Count > 0;
+                    if (!groupBlocked) spawnable++; else blocked++;
+                    var sb = new StringBuilder();
+                    sb.Append("{\"first\":").Append(ArchiveDetect.JsonString(group.First))
+                      .Append(",\"firstExists\":").Append(group.FirstExists ? "true" : "false")
+                      .Append(",\"kind\":").Append(ArchiveDetect.JsonString(group.Kind))
+                      .Append(",\"selectedCount\":").Append(group.Selected.Count)
+                      .Append(",\"volumeCount\":").Append(group.Volumes.Count)
+                      .Append(",\"isFirstSelected\":").Append(group.IsFirstSelected ? "true" : "false")
+                      .Append(",\"missing\":").Append(JsonStringArray(group.Missing))
+                      .Append(",\"zero\":").Append(JsonStringArray(group.Zero))
+                      .Append(",\"setBytes\":").Append(group.SetBytes)
+                      .Append(",\"expectedTasks\":").Append(groupBlocked ? 0 : 1)
+                      .Append("}");
+                    items.Add(sb.ToString());
+                }
+                var text = "{\"selected\":" + selected.Count + ",\"groups\":" + groups.Count
+                    + ",\"expectedTasks\":" + spawnable + ",\"blockedGroups\":" + blocked
+                    + ",\"items\":[" + string.Join(",", items.ToArray()) + "]}";
+                WriteStdout(text + "\n");
+                if (resultPath != "")
+                {
+                    var writeCode = FileIo.WriteResultFileAtomic(resultPath, text);
+                    if (writeCode != 0) return writeCode;
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
         }
 
         private static int RunExtract(List<string> args)

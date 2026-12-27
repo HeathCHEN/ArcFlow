@@ -52,6 +52,7 @@ namespace ArcFlow.Tests
             TestArchiveDetectSplit();
             TestArchiveDetectDetect();
             TestCliDetect();
+            TestCliPlan();
             TestCliExtract();
             TestZipProbe();
             TestPasswordLibrary();
@@ -441,6 +442,35 @@ namespace ArcFlow.Tests
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
+        private static void TestCliPlan()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var missDir = Path.Combine(tmpDir, "miss-plan");
+            Directory.CreateDirectory(missDir);
+            File.Copy(Path.Combine(fx, "split", "part.part1.rar"), Path.Combine(missDir, "part.part1.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part2.rar"), Path.Combine(missDir, "part.part2.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part4.rar"), Path.Combine(missDir, "part.part4.rar"));
+            var resultPath = Path.Combine(tmpDir, "plan.json");
+            var first = Path.Combine(fx, "split", "part.part2.rar");
+            var sample = Path.Combine(fx, "sample.zip");
+            var missing = Path.Combine(missDir, "part.part1.rar");
+            var r = RunCli("plan", "--result=" + resultPath, first, sample, missing);
+            Check("cli plan exit", r.Exit == 0 && r.Err == "", "exit=" + r.Exit + " err=" + r.Err);
+            Check("cli plan counts", r.Out.StartsWith("{\"selected\":3,\"groups\":3,\"expectedTasks\":2,\"blockedGroups\":1,\"items\":[") && r.Out.EndsWith("]}\n", StringComparison.Ordinal), r.Out);
+            Check("cli plan split group", r.Out.Contains("\"first\":\"" + Path.Combine(fx, "split", "part.part1.rar").Replace("\\", "\\\\") + "\",\"firstExists\":true,\"kind\":\"rar-part\",\"selectedCount\":1,\"volumeCount\":8,\"isFirstSelected\":false,\"missing\":[],\"zero\":[],\"setBytes\":7412,\"expectedTasks\":1"), r.Out);
+            Check("cli plan single group", r.Out.Contains("\"first\":\"" + sample.Replace("\\", "\\\\") + "\",\"firstExists\":true,\"kind\":\"single\",\"selectedCount\":1,\"volumeCount\":1,\"isFirstSelected\":true,\"missing\":[],\"zero\":[],\"setBytes\":158,\"expectedTasks\":1"));
+            Check("cli plan blocked group", r.Out.Contains("\"first\":\"" + missing.Replace("\\", "\\\\") + "\",\"firstExists\":true,\"kind\":\"rar-part\",\"selectedCount\":1,\"volumeCount\":3,\"isFirstSelected\":true,\"missing\":[\"part.part3.rar\"],\"zero\":[],\"setBytes\":3072,\"expectedTasks\":0"));
+            Check("cli plan result file", File.Exists(resultPath) && File.ReadAllText(resultPath, Encoding.UTF8).TrimEnd('\n') == r.Out.TrimEnd('\n'));
+            r = RunCli("plan", "--bad=x", sample);
+            Check("cli plan invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"));
+            r = RunCli("plan", Path.Combine(tmpDir, "missing.zip"));
+            Check("cli plan missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            r = RunCli("plan");
+            Check("cli plan no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
         private static void TestCliExtract()
         {
             var z7 = @"C:\Program Files\7-Zip\7z.exe";
@@ -649,6 +679,19 @@ namespace ArcFlow.Tests
             {
                 Environment.SetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE", oldPerm);
             }
+
+            // deleteExp cleanup before layout.
+            var appDir6 = Path.Combine(tmpDir, "app6");
+            Directory.CreateDirectory(appDir6);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir6, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir6, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir6, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n\r\n[deleteExp]\r\n1=^junk\r\n2=\\.log$\r\n", new UTF8Encoding(false));
+            var exe6 = Path.Combine(appDir6, "ArcFlow.exe");
+            var out26 = Path.Combine(tmpDir, "out26");
+            Directory.CreateDirectory(out26);
+            r = RunProcess(exe6, appDir6, "x", "--output=" + out26, "--notify=off", "--open-folder=off", "--result=" + Path.Combine(tmpDir, "r26.json"), Path.Combine(fx, "cleanup.zip"));
+            var left26 = Directory.GetFileSystemEntries(out26).Select(Path.GetFileName).OrderBy(x => x).ToArray();
+            Check("x deleteExp cleanup", r.Exit == 0 && left26.Length == 1 && left26[0] == "keep.txt" && File.Exists(Path.Combine(out26, "keep.txt")), "exit=" + r.Exit + " files=" + string.Join(",", left26) + " out=" + r.Out);
 
             // Task log writing and logMax trimming.
             var appDir5 = Path.Combine(tmpDir, "app5");
