@@ -1177,6 +1177,11 @@ namespace ArcFlow.Tests
             var r = RunProcess(exe, appDir, "t", "--notify=off", "--result=" + res, Path.Combine(fx, "sample.zip"));
             var sampleEsc = Path.Combine(fx, "sample.zip").Replace("\\", "\\\\");
             Check("cli t ok", r.Exit == 0 && r.Out == "{\"version\":1,\"command\":\"t\",\"status\":\"ok\",\"tasks\":[{\"status\":\"ok\",\"sources\":[\"" + sampleEsc + "\"],\"outputs\":[],\"localOutputs\":[],\"copies\":[],\"errors\":[],\"skips\":[],\"checks\":[{\"path\":\"" + sampleEsc + "\",\"name\":\"sample.zip\",\"ok\":true,\"reason\":\"\",\"warning\":\"\",\"volumes\":1,\"size\":158}]}]}\n" && File.ReadAllText(res, Encoding.UTF8) == r.Out, "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            var tlogPath = Path.Combine(appDir, "ArcFlow.log");
+            var tlogEntry = File.Exists(tlogPath)
+                ? TaskLog.Parse(TaskLogWriter.SplitBlocks(File.ReadAllText(tlogPath, Encoding.UTF8)).LastOrDefault() ?? "")
+                : null;
+            Check("cli t task log", tlogEntry != null && tlogEntry.Action == "t" && tlogEntry.Result == "成功" && tlogEntry.File.EndsWith("sample.zip") && tlogEntry.Options.Contains("--notify=off") && tlogEntry.Steps.Any(s => s.StartsWith("检查: ") && s.EndsWith("sample.zip")) && tlogEntry.Steps.Contains("7-Zip 测试: 无密码") && tlogEntry.Steps.Contains("检查通过"), tlogEntry == null ? "no log" : string.Join("|", tlogEntry.Steps.ToArray()));
 
             var aes = Path.Combine(fx, "secret-aes.zip");
             r = RunProcess(exe, appDir, "t", "--notify=off", Path.Combine(fx, "secret-aes.zip"));

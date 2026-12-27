@@ -1067,6 +1067,7 @@ namespace ArcFlow.Cli
         {
             var resultPath = "";
             var password = "";
+            var logOptions = new List<string>();
             var paths = new List<string>();
             var i = 0;
             while (i < args.Count && args[i].StartsWith("--", StringComparison.Ordinal))
@@ -1102,6 +1103,8 @@ namespace ArcFlow.Cli
                     resultPath = value;
                 }
                 else if (key == "password") password = value;
+                if (key != "result" && key != "password")
+                    logOptions.Add("--" + key + "=" + value);
             }
             for (var k = i; k < args.Count; k++) paths.Add(args[k]);
             foreach (var arg in paths)
@@ -1147,10 +1150,33 @@ namespace ArcFlow.Cli
                 }
                 var checks = new List<string>();
                 var errors = new List<string>();
+                var logSteps = new List<string>();
+                var logStartTime = DateTime.Now;
+                var logStartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+                var logSw = System.Diagnostics.Stopwatch.StartNew();
                 var okCount = 0;
                 foreach (var item in targets)
                 {
                     var result = service.Check(item.Key);
+                    logSteps.Add("检查: " + result.Path);
+                    if (!result.Ok && result.Code == -1)
+                    {
+                        if (result.Reason.StartsWith("缺少分卷：", StringComparison.Ordinal))
+                            logSteps.Add("缺少分卷: " + result.Reason.Substring("缺少分卷：".Length));
+                        else if (result.Reason.StartsWith("找不到第一卷：", StringComparison.Ordinal))
+                            logSteps.Add("缺少: " + result.Reason);
+                        else logSteps.Add(result.Reason);
+                    }
+                    else
+                    {
+                        logSteps.Add("7-Zip 测试: " + (result.PasswordUsed ? "使用密码库中的密码" : "无密码"));
+                        if (result.Ok)
+                        {
+                            logSteps.Add(result.Volumes > 1 ? "分卷齐全，检查通过: " + result.Volumes + " 卷" : "检查通过");
+                            if (!string.IsNullOrEmpty(result.Warning)) logSteps.Add("警告: " + result.Warning);
+                        }
+                        else logSteps.Add("检查失败: " + result.Reason);
+                    }
                     var sb = new StringBuilder();
                     sb.Append("{\"path\":").Append(ArchiveDetect.JsonString(result.Path))
                       .Append(",\"name\":").Append(ArchiveDetect.JsonString(result.Name))
@@ -1165,6 +1191,24 @@ namespace ArcFlow.Cli
                 }
                 var taskStatus = okCount == checks.Count ? "ok" : "failed";
                 var status = taskStatus;
+                logSw.Stop();
+                try
+                {
+                    var logResult = new ExtractionResult
+                    {
+                        Success = status == "ok", Status = status,
+                        TaskId = Guid.NewGuid().ToString().ToUpperInvariant(),
+                        StartTime = logStartTime, StartQpc = logStartQpc,
+                        EndQpc = System.Diagnostics.Stopwatch.GetTimestamp(), DurationMs = logSw.ElapsedMilliseconds,
+                        LogOptions = new List<string>(logOptions)
+                    };
+                    foreach (var selectedPath in selected) logResult.Sources.Add(selectedPath);
+                    foreach (var step in logSteps) logResult.Steps.Add(step);
+                    var entry = TaskLogWriter.BuildExtractionEntry(logResult, selected[0], "t");
+                    TaskLogWriter.AppendEntry(appDir, config.GetInt("logMax", 100),
+                        new TaskLogPaths { SevenZipExe = sevenZip }, entry);
+                }
+                catch { }
                 var task = "{\"status\":" + ArchiveDetect.JsonString(taskStatus)
                     + ",\"sources\":" + JsonStringArray(selected)
                     + ",\"outputs\":[],\"localOutputs\":[],\"copies\":[],\"errors\":[" + string.Join(",", errors.ToArray())

@@ -20,6 +20,7 @@ namespace ArcFlow.Core.Verification
         public bool Invalid;
         public string Warning = "";
         public string Detail = "";
+        public bool PasswordUsed;
         public List<string> Missing = new List<string>();
     }
 
@@ -38,6 +39,7 @@ namespace ArcFlow.Core.Verification
         public bool Incomplete;
         public List<string> Missing = new List<string>();
         public int Code = -1;
+        public bool PasswordUsed;
     }
 
     /// <summary>SmartZip 4.16 ArchiveCheck.ahk + ArchiveDetect verify helpers 的迁移。</summary>
@@ -177,6 +179,7 @@ namespace ArcFlow.Core.Verification
                 {
                     if (string.IsNullOrEmpty(pass) || !tried.Add(pass)) continue;
                     info = RunArchiveTest(vol.First, pass);
+                    info.PasswordUsed = true;
                     if (info.Ok || !info.Encrypted) break;
                 }
             }
@@ -193,6 +196,7 @@ namespace ArcFlow.Core.Verification
             result.Warning = info.Warning;
             result.Missing = info.Missing;
             result.Code = info.Code;
+            result.PasswordUsed = info.PasswordUsed;
             if (cancelled)
             {
                 result.Reason = "检查已取消";
