@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Execution;
 using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
@@ -79,6 +80,7 @@ namespace ArcFlow.Tests
             TestWatchStatePersistence();
             TestWatchServiceCore();
             TestWatchServiceHost();
+            TestFallbackExtraction();
             TestPreviewProbePolicy();
             TestMojibake();
             TestTaskLog();
@@ -2078,6 +2080,45 @@ namespace ArcFlow.Tests
                 host.Dispose();
                 try { Directory.Delete(tmpDir, true); } catch { }
             }
+        }
+
+        private static void TestFallbackExtraction()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            var rar = Path.Combine(FixtureDir, "fixtures", "sample-rar5.rar");
+            if (!File.Exists(z7) || !File.Exists(rar))
+            {
+                Check("fallback extraction skipped", true);
+                return;
+            }
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "app");
+            Directory.CreateDirectory(appDir);
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
+            File.WriteAllText(iniPath, "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174)).Snapshot();
+            var winrarExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WinRAR", "WinRAR.exe");
+            if (File.Exists(winrarExe))
+            {
+                var tmpWin = Path.Combine(tmpDir, "fb-winrar");
+                string err;
+                var ok = FallbackExtraction.TryExtract(config, rar, tmpWin, "", "winrar", out err);
+                var files = Directory.Exists(tmpWin) ? Directory.GetFiles(tmpWin, "*", SearchOption.AllDirectories) : new string[0];
+                Check("fallback winrar extracts rar5", ok && files.Any(f => f.EndsWith("a.txt", StringComparison.OrdinalIgnoreCase)), "err=" + err + " files=" + string.Join(",", files));
+            }
+            var tarExe = Path.Combine(Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows", "System32", "tar.exe");
+            if (File.Exists(tarExe))
+            {
+                var tmpTar = Path.Combine(tmpDir, "fb-bsdtar");
+                string err;
+                var ok = FallbackExtraction.TryExtract(config, rar, tmpTar, "", "bsdtar", out err);
+                var files = Directory.Exists(tmpTar) ? Directory.GetFiles(tmpTar, "*", SearchOption.AllDirectories) : new string[0];
+                Check("fallback bsdtar extracts rar5", ok && files.Any(f => f.EndsWith("a.txt", StringComparison.OrdinalIgnoreCase)), "err=" + err + " files=" + string.Join(",", files));
+            }
+            var tmpNone = Path.Combine(tmpDir, "fb-none");
+            string noneErr;
+            Check("fallback mode none", !FallbackExtraction.TryExtract(config, rar, tmpNone, "", "none", out noneErr) && noneErr == "");
+            try { Directory.Delete(tmpDir, true); } catch { }
         }
 
         private static void TestPreviewProbePolicy()

@@ -33,6 +33,7 @@ namespace ArcFlow.Core.Extraction
         public bool CopyCancelCleanup = true;
         public bool DelSource;
         public bool DelWhenHasPass;
+        public string FallbackMode = "";
         public bool RulesOn = true;
         public bool MojibakeFix = true;
         public List<string> Excludes = new List<string>();
@@ -1049,7 +1050,32 @@ namespace ArcFlow.Core.Extraction
             var run = ctx.Runner.Run(exe, "x " + PathUtil.QuoteArg(frame.Archive) + " " + args, true, null, ctx.Request.Cancel);
             frame.ExitCode = run.ExitCode;
             ctx.Result.ExitCode = run.ExitCode;
-            if (!run.Started || run.ExitCode != 0)
+            var fallbackUsed = false;
+            if (run.Started && run.ExitCode != 0)
+            {
+                try
+                {
+                    if (Directory.Exists(frame.TmpDir))
+                    {
+                        Directory.Delete(frame.TmpDir, true);
+                        Directory.CreateDirectory(frame.TmpDir);
+                    }
+                }
+                catch { }
+                string fallbackError;
+                if (FallbackExtraction.TryExtract(ctx.Config, frame.Archive, frame.TmpDir, passwordToUse, ctx.Request.FallbackMode, out fallbackError))
+                {
+                    fallbackUsed = true;
+                    frame.ExitCode = 0;
+                    ctx.Result.ExitCode = 0;
+                    ctx.AddStep("回退引擎解压: " + frame.DisplayPath);
+                }
+                else if (fallbackError != "")
+                {
+                    ctx.AddStep("回退引擎失败: " + fallbackError);
+                }
+            }
+            if (!run.Started || (!fallbackUsed && run.ExitCode != 0))
             {
                 frame.Stop = true;
                 frame.FailReason = run.Error != "" ? "无法启动 7-Zip：" + run.Error

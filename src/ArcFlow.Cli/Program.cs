@@ -282,6 +282,7 @@ namespace ArcFlow.Cli
             public string CopySource = "";
             public string SourceMode = "";
             public string AsExt = "";
+            public string FallbackMode = "";
             public bool RulesOn = true;
             public List<string> Excludes = new List<string>();
             public Dictionary<string, string> RenameExt = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1244,6 +1245,10 @@ namespace ArcFlow.Cli
                 {
                     opts.SourceMode = value;
                 }
+                else if (key == "fallback")
+                {
+                    opts.FallbackMode = value;
+                }
                 else if (key == "layout")
                 {
                     opts.Layout = value;
@@ -1342,7 +1347,7 @@ namespace ArcFlow.Cli
                         SevenZipExe = sevenZip, Nesting = nesting, NestingMuilt = nestingMuilt,
                         DeleteIntermediate = deleteIntermediate,
                         CopyTo = copyTo, CopyToDir = copyToDir, DelAfterCopy = delAfterCopy,
-                        DelSource = delSource, DelWhenHasPass = delWhenHasPass,
+                        DelSource = delSource, DelWhenHasPass = delWhenHasPass, FallbackMode = opts.FallbackMode,
                         RulesOn = opts.RulesOn, MojibakeFix = mojibakeFix, Excludes = new List<string>(opts.Excludes),
                         RenameExt = new Dictionary<string, string>(opts.RenameExt),
                         LogOptions = new List<string>(opts.LogOptions)
