@@ -74,6 +74,7 @@ namespace ArcFlow.Tests
             TestWatchStateStore();
             TestWatchVolumes();
             TestWatchOwnership();
+            TestPasswordLibraryStore();
             TestWatchStatePersistence();
             TestWatchServiceCore();
             TestPreviewProbePolicy();
@@ -1764,6 +1765,47 @@ namespace ArcFlow.Tests
             WatchOwnership.ClearGlobalPid(globalDir, Process.GetCurrentProcess().Id);
             Check("watch clear global pid", !File.Exists(Path.Combine(globalDir, "watch.pid")));
             Check("watch global data dir", WatchOwnership.GlobalDataDir().EndsWith("\\SmartZip", StringComparison.OrdinalIgnoreCase));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestPasswordLibraryStore()
+        {
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var ini = Path.Combine(tmpDir, "pwlib.ini");
+            File.WriteAllText(ini, "[set]\r\nfoo=bar\r\n\r\n[other]\r\nkeep=1\r\n", new UTF8Encoding(false));
+            var info = new PasswordLibraryData { LastCategoryId = 1, LastPass = "last-pass" };
+            info.Values.Add("secret-one");
+            info.Values.Add("secret-two");
+            info.Counts.Add(3);
+            info.Counts.Add(0);
+            info.Categories[1] = "Work";
+            info.Memberships["secret-two"] = 1;
+            PasswordLibraryStore.WriteToIni(ini, info, null);
+            var text = File.ReadAllText(ini, Encoding.UTF8);
+            Check("pwlib store plain format", text.Contains("foo=bar") && text.Contains("keep=1") && text.Contains("[password]\r\n1=secret-one\r\n2=secret-two") && text.Contains("[passwordSort]\r\n1=3\r\n2=0") && text.Contains("[passwordCategories]\r\nlastId=1\r\n1=Work") && text.Contains("[passwordCategory]\r\n2=1") && !text.Contains("[passwordVault]"), text);
+            var loaded = PasswordLibraryStore.ReadFromIni(ini, null);
+            Check("pwlib store plain roundtrip", loaded.Values.Count == 2 && loaded.Values[0] == "secret-one" && loaded.Values[1] == "secret-two" && loaded.Counts[0] == 3 && loaded.Categories[1] == "Work" && loaded.Memberships["secret-two"] == 1 && loaded.LastCategoryId == 1 && loaded.LastPass == "last-pass", loaded.Values.Count + " vals");
+
+            var credential = PasswordVault.Derive("ArcFlowPass!");
+            PasswordLibraryStore.WriteToIni(ini, loaded, credential, "ask", true);
+            var sealedText = File.ReadAllText(ini, Encoding.UTF8);
+            Check("pwlib store sealed", sealedText.Contains("[passwordVault]") && sealedText.Contains("mode=ask") && !sealedText.Contains("[password]\r\n1=secret-one") && sealedText.Contains("foo=bar"));
+            var locked = false;
+            try { PasswordLibraryStore.ReadFromIni(ini, null); }
+            catch { locked = true; }
+            Check("pwlib store locked rejects without credential", locked);
+            var unlocked = PasswordLibraryStore.ReadFromIni(ini, credential);
+            Check("pwlib store sealed roundtrip", unlocked.Values.Count == 2 && unlocked.Values[1] == "secret-two" && unlocked.Categories[1] == "Work" && unlocked.Memberships["secret-two"] == 1 && unlocked.LastPass == "last-pass");
+            var wrong = PasswordVault.Derive("wrong-pass!");
+            var changedRejected = false;
+            try { PasswordLibraryStore.WriteToIni(ini, unlocked, wrong); }
+            catch (Exception ex) { changedRejected = ex.Message.Contains("密码库保护已更改"); }
+            Check("pwlib store rejects credential mismatch", changedRejected);
+            PasswordLibraryStore.WriteToIni(ini, unlocked, credential, "", true);
+            var plainText = File.ReadAllText(ini, Encoding.UTF8);
+            Check("pwlib store unprotect", !plainText.Contains("[passwordVault]") && plainText.Contains("[password]\r\n1=secret-one"));
+            var plainAgain = PasswordLibraryStore.ReadFromIni(ini, null);
+            Check("pwlib store unprotect roundtrip", plainAgain.Values.Count == 2 && plainAgain.Categories[1] == "Work");
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

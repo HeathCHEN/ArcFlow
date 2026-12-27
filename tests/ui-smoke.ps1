@@ -13,6 +13,12 @@ $tmp = [IO.Path]::GetFullPath($tmp)
 try {
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     Copy-Item -LiteralPath $exe, $core -Destination $tmp
+    $freshIni = Join-Path $PSScriptRoot 'SmartZip416-fresh.ini'
+    if (Test-Path -LiteralPath $freshIni) {
+        Copy-Item -LiteralPath $freshIni -Destination (Join-Path $tmp 'SmartZip.ini')
+        $pw = "`r`n[password]`r`n1=secret-one`r`n2=secret-two`r`n`r`n[passwordSort]`r`n1=3`r`n2=0`r`n`r`n[passwordCategories]`r`nlastId=1`r`n1=Work`r`n`r`n[passwordCategory]`r`n2=1`r`n"
+        [IO.File]::AppendAllText((Join-Path $tmp 'SmartZip.ini'), $pw, (New-Object Text.UTF8Encoding($false)))
+    }
     $log = "[2026-01-01 00:00:00] C:\temp\demo.zip`n  结果: 成功`n  任务: TESTID1234 x`n  计时: 1`n  提交: 1`n  开始: 2`n  结束: 12`n  总耗时: 10`n  输入: C:\temp\demo.zip`n  产物: C:\temp\out\a.txt`n  - [0] 解压 <--> C:\temp\demo.zip`n  - 输出: 1 个文件 / 14 字节`n===== SmartZip log =====`n"
     [IO.File]::WriteAllText((Join-Path $tmp 'SmartZip.log'), $log, (New-Object Text.UTF8Encoding($false)))
     $p = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList '--standalone' -WorkingDirectory $tmp -PassThru
@@ -50,6 +56,20 @@ try {
         [System.Windows.Automation.AutomationElement]::NameProperty, 'C:\temp\demo.zip')
     $row = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $rowCond)
     if (!$row) { throw '任务列表未显示日志中的任务行' }
+    $pwNavCond = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, '密码库')))
+    $pwNav = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $pwNavCond)
+    if (!$pwNav) { throw '找不到「打开密码库」按钮' }
+    $pwNav.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 900
+    $pwCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'secret-one')
+    $pwRow = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $pwCond)
+    if (!$pwRow) { throw '密码库页面未显示已保存密码' }
     $p.Refresh()
     if ($p.HasExited) { throw '保存后设置窗口异常退出' }
     $p.CloseMainWindow() | Out-Null

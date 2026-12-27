@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Watch;
 
@@ -24,6 +25,7 @@ namespace SmartZip.Settings
         private bool started;
         private int taskGeneration;
         private readonly Dictionary<string, TaskLogEntry> taskRows = new Dictionary<string, TaskLogEntry>(StringComparer.Ordinal);
+        private VaultCredential passwordGrant;
 
         public SettingsStandaloneHost(string appDir, Action<string[]> send)
         {
@@ -269,9 +271,28 @@ namespace SmartZip.Settings
                         Emit("status", "拖入文件处理尚未迁移到 ArcFlow 设置宿主。");
                         break;
                     case "password-list":
-                        Emit("passwords");
+                        SendPasswordList(false);
                         break;
                     case "password-leave":
+                        passwordGrant = null;
+                        break;
+                    case "password-unlock":
+                        UnlockPasswordLibrary(data.Length > 1 ? data[1] : "");
+                        break;
+                    case "password-protection":
+                        ChangePasswordProtection(data.Length > 1 ? data[1] : "", data.Length > 2 ? data[2] : "");
+                        break;
+                    case "password-change":
+                    case "password-category-change":
+                        ChangePasswordLibrary(data);
+                        break;
+                    case "export-passwords":
+                        ExportPasswords(data.Length > 1 ? data[1] : "");
+                        break;
+                    case "import":
+                    case "confirm-import":
+                        Emit("password-error", "导入密码文件尚未迁移到 ArcFlow 设置宿主。");
+                        break;
                     case "close":
                         break;
                     default:
@@ -280,8 +301,232 @@ namespace SmartZip.Settings
             }
             catch (Exception ex)
             {
-                Emit(data.Length > 0 && data[0] == "save" ? "save-error" : "error", ex.Message);
+                var command = data.Length > 0 ? data[0] : "";
+                if (command.StartsWith("password-", StringComparison.Ordinal) || command == "export-passwords" || command == "import" || command == "confirm-import")
+                    Emit("password-error", ex.Message);
+                else if (command == "import-config") Emit("config-import-error", ex.Message);
+                else if (command == "save") Emit("save-error", ex.Message);
+                else Emit("error", ex.Message);
             }
+        }
+
+        private string ReadIniText()
+        {
+            return PasswordLibraryStore.ReadIniText(iniPath);
+        }
+
+        private void SendPasswordList(bool changed)
+        {
+            var text = ReadIniText();
+            var vault = PasswordVault.Parse(text);
+            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
+                passwordGrant = null;
+            if (vault != null && passwordGrant == null)
+            {
+                Emit("password-protection-state", vault.Mode, "0");
+                if (changed) Emit("password-operation-complete");
+                return;
+            }
+            PasswordLibraryData info;
+            try { info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant); }
+            catch
+            {
+                if (vault != null)
+                {
+                    passwordGrant = null;
+                    Emit("password-protection-state", vault.Mode, "0");
+                }
+                throw;
+            }
+            Emit("password-protection-state", vault != null ? vault.Mode : "", "1");
+            var message = new List<string> { changed ? "passwords-changed" : "passwords", info.Categories.Count.ToString() };
+            foreach (var kv in info.Categories.OrderBy(k => k.Key))
+            {
+                message.Add(kv.Key.ToString());
+                message.Add(kv.Value);
+            }
+            for (var i = 0; i < info.Values.Count; i++)
+            {
+                message.Add(info.Values[i]);
+                message.Add(i < info.Counts.Count ? info.Counts[i].ToString() : "0");
+                int category;
+                message.Add(info.Memberships.TryGetValue(info.Values[i], out category) ? category.ToString() : "");
+            }
+            Emit(message.ToArray());
+        }
+
+        private void UnlockPasswordLibrary(string password)
+        {
+            var text = ReadIniText();
+            var vault = PasswordVault.Parse(text);
+            if (vault == null)
+            {
+                passwordGrant = null;
+                SendPasswordList(true);
+                return;
+            }
+            passwordGrant = PasswordVault.Unlock(vault, password ?? "");
+            SendPasswordList(true);
+        }
+
+        private void ChangePasswordProtection(string mode, string password)
+        {
+            if (mode != "" && mode != "ask" && mode != "restart")
+                throw new InvalidOperationException("请选择有效的解锁方式。");
+            var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
+            var original = ReadIniText();
+            var current = PasswordVault.Parse(original);
+            VaultCredential credential = null;
+            PasswordLibraryData info;
+            if (current != null)
+            {
+                if (mode == "") credential = PasswordVault.Unlock(current, password ?? "");
+                else credential = passwordGrant;
+                if (!PasswordVault.Matches(current, credential))
+                    throw new InvalidOperationException("请先解锁密码库。");
+                info = PasswordLibrary.ParsePasswordLibrary(original, credential);
+            }
+            else
+            {
+                if (mode == "") return;
+                if (string.IsNullOrEmpty(password) || password.Trim() == "" || password.Length < 8)
+                    throw new InvalidOperationException("请设置至少 8 个字符的解锁密码。");
+                credential = PasswordVault.Derive(password);
+                info = PasswordLibrary.ParsePasswordLibrary(original, null);
+            }
+            PasswordLibraryStore.WriteToIni(iniPath, info, credential, mode, true);
+            passwordGrant = mode != "" ? credential : null;
+            SendPasswordList(true);
+        }
+
+        private void ChangePasswordLibrary(string[] data)
+        {
+            var command = data.Length > 0 ? data[0] : "";
+            var operation = data.Length > 1 ? data[1] : "";
+            var text = ReadIniText();
+            var vault = PasswordVault.Parse(text);
+            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
+                throw new InvalidOperationException("请先解锁密码库。");
+            var info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant);
+            if (command == "password-category-change")
+                ChangePasswordCategory(info, data);
+            else
+                ChangePassword(info, data);
+            PasswordLibraryStore.WriteToIni(iniPath, info, passwordGrant);
+            SendPasswordList(true);
+        }
+
+        private void ChangePassword(PasswordLibraryData info, string[] args)
+        {
+            var operation = args.Length > 1 ? args[1] : "";
+            int position;
+            string replacement;
+            string category;
+            if (operation == "add")
+            {
+                if (info.Values.Count >= 2000)
+                    throw new InvalidOperationException("密码库已达到 2000 条。请先删除一条再新增。");
+                position = info.Values.Count;
+                replacement = args.Length > 2 ? args[2] : "";
+                category = args.Length > 3 ? args[3] : "";
+            }
+            else
+            {
+                var oldValue = args.Length > 2 ? args[2] : "";
+                position = info.Values.IndexOf(oldValue);
+                if (position < 0)
+                    throw new InvalidOperationException("这条密码已从密码库移除，列表已刷新。");
+                if (operation == "delete")
+                {
+                    info.Values.RemoveAt(position);
+                    if (position < info.Counts.Count) info.Counts.RemoveAt(position);
+                    info.Memberships.Remove(oldValue);
+                    return;
+                }
+                if (operation != "replace")
+                    throw new InvalidOperationException("未知密码操作。");
+                replacement = args.Length > 3 ? args[3] : "";
+                category = args.Length > 4 ? args[4] : "";
+            }
+            if (!PasswordLibrary.PasswordIsSane(replacement))
+                throw new InvalidOperationException("请输入 1 到 256 个有效字符的密码。");
+            for (var i = 0; i < info.Values.Count; i++)
+                if (i != position && info.Values[i] == replacement)
+                    throw new InvalidOperationException("密码库里已经有这条密码。");
+            if (!string.IsNullOrEmpty(category))
+            {
+                int id;
+                if (!int.TryParse(category, out id) || !info.Categories.ContainsKey(id))
+                    throw new InvalidOperationException("这个分类已被移除，请重新选择。");
+            }
+            if (operation == "add")
+            {
+                info.Values.Add(replacement);
+                info.Counts.Add(0);
+            }
+            else
+            {
+                var oldValue = info.Values[position];
+                info.Values[position] = replacement;
+                if (info.Memberships.ContainsKey(oldValue)) info.Memberships.Remove(oldValue);
+            }
+            if (!string.IsNullOrEmpty(category))
+                info.Memberships[replacement] = int.Parse(category);
+            else if (info.Memberships.ContainsKey(replacement))
+                info.Memberships.Remove(replacement);
+        }
+
+        private void ChangePasswordCategory(PasswordLibraryData info, string[] args)
+        {
+            var operation = args.Length > 1 ? args[1] : "";
+            int id = 0;
+            string name;
+            if (operation == "add")
+            {
+                id = checked((int)(++info.LastCategoryId));
+                name = (args.Length > 2 ? args[2] : "").Trim();
+            }
+            else
+            {
+                int.TryParse(args.Length > 2 ? args[2] : "", out id);
+                if (!info.Categories.ContainsKey(id))
+                    throw new InvalidOperationException("这个分类已被移除，列表已刷新。");
+                if (operation == "delete")
+                {
+                    foreach (var kv in info.Memberships)
+                        if (kv.Value == id)
+                            throw new InvalidOperationException("这个分类还有密码。请先移走或删除其中的密码。");
+                    info.Categories.Remove(id);
+                    return;
+                }
+                if (operation != "rename")
+                    throw new InvalidOperationException("未知分类操作。");
+                name = (args.Length > 3 ? args[3] : "").Trim();
+            }
+            if (name == "" || name.Length > 40 || System.Text.RegularExpressions.Regex.IsMatch(name, "[\\x00-\\x1F\\x7F-\\x9F]"))
+                throw new InvalidOperationException("请输入 1 到 40 个字符的分类名称。");
+            if (name == "全部" || name == "未分类")
+                throw new InvalidOperationException("这个分类名称已被使用。");
+            foreach (var kv in info.Categories)
+                if (kv.Key != id && kv.Value == name)
+                    throw new InvalidOperationException("这个分类名称已被使用。");
+            info.Categories[id] = name;
+        }
+
+        private void ExportPasswords(string path)
+        {
+            var ext = (Path.GetExtension(path ?? "") ?? "").TrimStart('.').ToLowerInvariant();
+            if (ext != "txt" && ext != "dic" && ext != "lst")
+                throw new InvalidOperationException("请选择 .txt、.dic 或 .lst 字典文件保存密码。");
+            var text = ReadIniText();
+            var vault = PasswordVault.Parse(text);
+            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
+                throw new InvalidOperationException("请先解锁密码库。");
+            var info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant);
+            var lines = new System.Text.StringBuilder();
+            foreach (var value in info.Values) lines.Append(value).Append("\r\n");
+            File.WriteAllText(path, lines.ToString(), new System.Text.UTF8Encoding(false));
+            Emit("password-operation-complete");
         }
 
         private void ApplySave(string[] data)
