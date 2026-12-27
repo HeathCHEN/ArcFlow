@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Preview;
@@ -71,6 +72,7 @@ namespace ArcFlow.Tests
             TestWatchStateStore();
             TestWatchVolumes();
             TestPreviewProbePolicy();
+            TestMojibake();
             TestTaskLog();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -1671,6 +1673,41 @@ namespace ArcFlow.Tests
                 new ProbeSkipOptions { FoundPending = 2 }, sizeText, false);
             Eq("probe skip status found pending", "；已发现 2 个内藏压缩包待解锁或无法展开", textPending);
             Check("probe reason long", PreviewProbePolicy.ReasonLong("locked", "", false) == "内藏包需要密码" && PreviewProbePolicy.ReasonLong("disk", "custom", false) == "custom" && PreviewProbePolicy.ReasonLong("unknown", "detail", false) == "detail" && PreviewProbePolicy.ReasonLong("unknown", "", false) == "未检查");
+        }
+
+        private static void TestMojibake()
+        {
+            var garbledJp = Encoding.GetEncoding(936).GetString(Encoding.UTF8.GetBytes("中文.txt"));
+            Check("mojibake detect jp", MojibakeService.IsGarbledName(garbledJp), garbledJp);
+            Eq("mojibake repair jp", "中文.txt", MojibakeService.RepairMojibakeName(garbledJp));
+            Check("mojibake normal untouched", !MojibakeService.IsGarbledName("normal file.txt") && MojibakeService.RepairMojibakeName("normal file.txt") == "");
+            Check("mojibake marker", MojibakeService.IsGarbledName("abc縺def"));
+            Check("mojibake pua unrepairable", !MojibakeService.IsGarbledName("\uE000\uE001.txt"));
+            Check("mojibake plausibility", MojibakeService.IsPlausibleFileName("a日本語.txt") && !MojibakeService.IsPlausibleFileName("a\uE000b") && !MojibakeService.IsPlausibleFileName("") && !MojibakeService.IsPlausibleFileName(new string('a', 201)));
+            Check("mojibake weights", MojibakeService.FileNameCharWeight('a') == 1 && MojibakeService.FileNameCharWeight('あ') == 3 && MojibakeService.FileNameCharWeight('中') == 2 && MojibakeService.FileNameCharWeight(1) == -1);
+            Eq("mojibake score", 1 + 3 + 2, MojibakeService.FileNameScore("aあ中"));
+
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var garbledDirName = Encoding.GetEncoding(936).GetString(Encoding.UTF8.GetBytes("中文"));
+            var garbledFileName = Encoding.GetEncoding(936).GetString(Encoding.UTF8.GetBytes("中文.txt"));
+            var root = Path.Combine(tmpDir, garbledDirName);
+            Directory.CreateDirectory(root);
+            var child = Path.Combine(root, garbledFileName);
+            File.WriteAllText(child, "x");
+            var plan = MojibakeService.BuildMojibakePlan(new[] { root });
+            Check("mojibake plan order", plan.Count == 2 && plan[0].Old == child && plan[0].New == Path.Combine(root, "中文.txt") && plan[1].Old == root && plan[1].New == Path.Combine(tmpDir, "中文") && plan[0].Depth > plan[1].Depth, "count=" + plan.Count + " p0=" + (plan.Count > 0 ? plan[0].Old : "") + " p1=" + (plan.Count > 1 ? plan[1].Old : ""));
+            var applied = MojibakeService.ApplyPlan(plan);
+            Check("mojibake apply plan", applied.Applied == 2 && File.Exists(Path.Combine(tmpDir, "中文", "中文.txt")) && !Directory.Exists(root) && applied.Steps.Count == 2 && applied.Steps[0].StartsWith("重命名: ") && applied.Renamed.ContainsKey(root));
+
+            var targetRoot = Path.Combine(tmpDir, "conflict");
+            Directory.CreateDirectory(targetRoot);
+            var oldFile = Path.Combine(targetRoot, garbledJp);
+            File.WriteAllText(oldFile, "x");
+            File.WriteAllText(Path.Combine(targetRoot, "中文.txt"), "existing");
+            var conflictPlan = new List<MojibakePlanItem> { new MojibakePlanItem { Old = oldFile, New = Path.Combine(targetRoot, "中文.txt"), Depth = 3 } };
+            var conflictResult = MojibakeService.ApplyPlan(conflictPlan);
+            Check("mojibake apply skip existing", conflictResult.Applied == 0 && File.Exists(oldFile) && conflictResult.Steps.Count == 1 && conflictResult.Steps[0] == "跳过重命名（目标已存在）: " + Path.Combine(targetRoot, "中文.txt"));
+            try { Directory.Delete(tmpDir, true); } catch { }
         }
 
         private static void TestTaskLog()
