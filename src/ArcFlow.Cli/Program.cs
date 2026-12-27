@@ -12,6 +12,7 @@ using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Verification;
+using ArcFlow.Core.Watch;
 
 namespace ArcFlow.Cli
 {
@@ -66,7 +67,7 @@ namespace ArcFlow.Cli
             }
             var command = args[0];
             var rest = new List<string>();
-            var known = new HashSet<string> { "x", "xto", "xhere", "a", "o", "copy", "preview", "t", "plan", "list", "detect", "info" };
+            var known = new HashSet<string> { "x", "xto", "xhere", "a", "o", "copy", "preview", "t", "plan", "list", "detect", "info", "watch" };
             if (known.Contains(command))
             {
                 for (var i = 1; i < args.Length; i++) rest.Add(args[i]);
@@ -90,6 +91,8 @@ namespace ArcFlow.Cli
                 return RunCompress(rest);
             if (command == "copy")
                 return RunCopy(rest);
+            if (command == "watch")
+                return RunWatch();
             if (command == "info")
                 return RunInfo(rest);
             WriteStderr("SmartZip: ArcFlow CLI 尚未迁移命令：" + command + "\n");
@@ -722,6 +725,56 @@ namespace ArcFlow.Cli
                     if (writeCode != 0) return writeCode;
                 }
                 return status == "ok" ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
+        }
+
+        private static int RunWatch()
+        {
+            try
+            {
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                if (!config.GetBool("watchEnabled", false))
+                {
+                    WriteStderr("SmartZip: 下载监视未启用。\n");
+                    return 1;
+                }
+                var dirs = WatchStateStore.WatchDirsFromConfig(config);
+                var hasExisting = false;
+                foreach (var dir in dirs)
+                    if (Directory.Exists(dir)) { hasExisting = true; break; }
+                if (!hasExisting)
+                {
+                    WriteStderr("SmartZip: 没有可用的监视文件夹。\n");
+                    return 1;
+                }
+                var zipDir = config.ResolvePath("zipDir");
+                var sevenZip = Path.Combine(zipDir, "7z.exe");
+                using (var host = new WatchServiceHost(config, null, sevenZip))
+                {
+                    if (!host.Start())
+                    {
+                        WriteStderr("SmartZip: 未能启动下载监视（已有监视实例在运行或互斥量不可用）。\n");
+                        return 1;
+                    }
+                    using (var stop = new System.Threading.ManualResetEvent(false))
+                    {
+                        Console.CancelKeyPress += (sender, e) =>
+                        {
+                            e.Cancel = true;
+                            stop.Set();
+                        };
+                        stop.WaitOne();
+                    }
+                    host.Stop();
+                }
+                return 0;
             }
             catch (Exception ex)
             {

@@ -62,6 +62,7 @@ namespace ArcFlow.Tests
             TestCliList();
             TestCliCopy();
             TestCliCheck();
+            TestCliWatch();
             TestZipProbe();
             TestPasswordLibrary();
             TestPasswordFilesAndMetadata();
@@ -1099,6 +1100,23 @@ namespace ArcFlow.Tests
             Check("cli t missing input with result", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
             r = RunProcess(exe, appDir, "t");
             Check("cli t no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliWatch()
+        {
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "appwatch");
+            Directory.CreateDirectory(appDir);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nwatchEnabled=0\r\n", new UTF8Encoding(false));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var r = RunProcess(exe, appDir, "watch");
+            Check("cli watch disabled", r.Exit == 1 && r.Err.Contains("SmartZip: 下载监视未启用。"), "exit=" + r.Exit + " err=" + r.Err);
+            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nwatchEnabled=1\r\n[watchDirs]\r\n1=" + Path.Combine(tmpDir, "missing-watch") + "\r\n", new UTF8Encoding(false));
+            r = RunProcess(exe, appDir, "watch");
+            Check("cli watch no existing dir", r.Exit == 1 && r.Err.Contains("SmartZip: 没有可用的监视文件夹。"), "exit=" + r.Exit + " err=" + r.Err);
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

@@ -199,9 +199,90 @@ namespace SmartZip.Settings
                 if (interval == 0) interval = 15;
                 var silent = snapshot.GetBool("watchSilent", true);
                 var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
-                return WatchStateStore.StatusText(false, enabled, auto, interval, silent, false, null, null, "4.16.0", 174, dirs);
+                WatchOwnerInfo owner = null;
+                try { owner = WatchOwnership.ReadOwner(); } catch { }
+                WatchModeData mode = null;
+                var running = false;
+                if (owner != null)
+                {
+                    running = true;
+                    try
+                    {
+                        var store = CreateWatchStore(snapshot);
+                        mode = store.ModeInfo();
+                    }
+                    catch { }
+                }
+                return WatchStateStore.StatusText(false, enabled, auto, interval, silent, running, owner, mode, "4.16.0", 174, dirs);
             }
             catch { return "已启用，但监视进程未运行。保存设置或重新登录后会启动。"; }
+        }
+
+        private void StopWatcherProcess()
+        {
+            try
+            {
+                var owner = WatchOwnership.ReadOwner();
+                if (owner != null)
+                {
+                    WatchOwnership.StopOwnerProcess(owner);
+                    WatchOwnership.ClearOwner(owner.Pid);
+                    System.Threading.Thread.Sleep(150);
+                }
+            }
+            catch { }
+        }
+
+        private void StartWatcherProcess()
+        {
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            if (!File.Exists(exe))
+                throw new InvalidOperationException("找不到 ArcFlow.exe，无法启动后台监视。");
+            var psi = new ProcessStartInfo(exe, "watch")
+            {
+                WorkingDirectory = appDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            Process.Start(psi);
+            for (var i = 0; i < 20; i++)
+            {
+                System.Threading.Thread.Sleep(100);
+                try { if (WatchOwnership.ReadOwner() != null) break; } catch { }
+            }
+        }
+
+        private void ApplyWatchSettings()
+        {
+            try
+            {
+                var snapshot = LoadSnapshot();
+                var enabled = snapshot.GetBool("watchEnabled", false);
+                var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
+                var existing = dirs.Any(d => Directory.Exists(d));
+                if (enabled && existing)
+                {
+                    StopWatcherProcess();
+                    StartWatcherProcess();
+                }
+                else
+                {
+                    StopWatcherProcess();
+                    if (enabled)
+                    {
+                        var missing = dirs.Where(d => !Directory.Exists(d)).ToList();
+                        Emit("status", dirs.Count > 0
+                            ? "监视文件夹不存在：" + WatchStateStore.JoinWatchDirs(missing)
+                            : "请先选择要监视的文件夹。");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Emit("status", "监视设置已保存，但后台进程操作失败：" + ex.Message);
+            }
+            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
         }
 
         public void HandleUiMessage(string[] data)
@@ -215,9 +296,10 @@ namespace SmartZip.Settings
                         Start();
                         break;
                     case "save":
-                        ApplySave(data);
+                        var watchChanged = ApplySave(data);
                         Emit("saved");
-                        Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+                        if (watchChanged) ApplyWatchSettings();
+                        else Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
                         break;
                     case "restart-settings":
                         Emit("restart-close");
@@ -269,7 +351,7 @@ namespace SmartZip.Settings
                         Emit("update-status", "unavailable", "", "ArcFlow 独立设置模式。");
                         break;
                     case "watch-restart":
-                        Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+                        ApplyWatchSettings();
                         break;
                     case "watch-clear":
                         ClearWatchState();
@@ -551,6 +633,7 @@ namespace SmartZip.Settings
 
         private void ClearWatchState()
         {
+            StopWatcherProcess();
             try
             {
                 var snapshot = LoadSnapshot();
@@ -567,11 +650,12 @@ namespace SmartZip.Settings
             {
                 Emit("status", "重置监视记录失败：" + ex.Message);
             }
-            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+            ApplyWatchSettings();
         }
 
         private void PruneWatchState()
         {
+            StopWatcherProcess();
             try
             {
                 var snapshot = LoadSnapshot();
@@ -587,6 +671,7 @@ namespace SmartZip.Settings
                 Emit("status", "清理失效处理标记失败：" + ex.Message);
             }
             Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+            ApplyWatchSettings();
         }
 
         private void TransferConfiguration(bool importing, string path)
@@ -657,6 +742,7 @@ namespace SmartZip.Settings
             }
             passwordGrant = null;
             started = false;
+            ApplyWatchSettings();
             Emit("settings-reset", backupName);
         }
 
@@ -709,10 +795,12 @@ namespace SmartZip.Settings
             return sb.ToString();
         }
 
-        private void ApplySave(string[] data)
+        private bool ApplySave(string[] data)
         {
             var index = 3;
-            if (data.Length < 3) return;
+            var watchChanged = false;
+            var watchKeys = new[] { "watchEnabled", "watchAuto", "watchSilent", "watchRecursive", "watchInterval", "watchStable" };
+            if (data.Length < 3) return false;
             int fieldCount;
             int.TryParse(data[2], out fieldCount);
             var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
@@ -722,6 +810,7 @@ namespace SmartZip.Settings
                 {
                     var key = data[index++];
                     var value = data[index++];
+                    if (Array.IndexOf(watchKeys, key) >= 0) watchChanged = true;
                     var entry = ConfigSchema.Find(key);
                     if (entry == null) continue;
                     doc.Set(entry.Section, entry.Key, value ?? "");
@@ -737,12 +826,15 @@ namespace SmartZip.Settings
                         values.Add(data[index++]);
                     if (section == "watchDirs" || section == "passFiles" || Array.IndexOf(ruleSections, section) >= 0)
                     {
+                        if (section == "watchDirs") watchChanged = true;
                         ClearSection(doc, section);
                         for (var i = 0; i < values.Count; i++)
                             if (values[i] != "") doc.Set(section, (i + 1).ToString(), values[i]);
+                        if (section == "watchDirs" && doc.Has("set", "watchDir")) doc.Delete("set", "watchDir");
                     }
                 }
             });
+            return watchChanged;
         }
 
         private static void ClearSection(IniDocument doc, string section)
