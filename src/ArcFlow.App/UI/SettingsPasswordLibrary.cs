@@ -11,7 +11,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow
     {
@@ -107,7 +107,7 @@ namespace SmartZip.Settings
         {
             var add = Button("新增密码", () => EditPassword(null));
             add.Style = (Style)Application.Current.FindResource("PrimaryButton");
-            var import = Button("导入密码", ImportPasswords, "支持导入每行一个密码的字典文件、普通文本及旧版 SmartZip.ini；可在导入时选择首行是否为标题。导入的密码归入「未分类」。");
+            var import = Button("导入密码", ImportPasswords, "支持导入每行一个密码的字典文件、普通文本及旧版 ArcFlow.ini；可在导入时选择首行是否为标题。导入的密码归入「未分类」。");
             passwordExportButton = Button("导出密码", ExportPasswords, "按字典格式导出全部密码：每行一个密码，无标题行，可直接作为字典文件使用。");
             passwordExportButton.IsEnabled = false;
             var commands = new StackPanel { Orientation = Orientation.Horizontal };
@@ -958,7 +958,7 @@ namespace SmartZip.Settings
             if (last != null)
             {
                 current = Environment.ExpandEnvironmentVariables(
-                    NormalizePathText(last.Input.Text).Replace("%SmartZipDir%", parentFolder ?? ""));
+                    NormalizePathText(last.Input.Text).Replace("%ArcFlowDir%", parentFolder ?? "").Replace("%SmartZipDir%", parentFolder ?? ""));
                 try { if (System.IO.File.Exists(current)) dialog.FileName = current; } catch { }
             }
             if (dialog.ShowDialog(this) != true)

@@ -1127,7 +1127,8 @@ namespace ArcFlow.Core.Extraction
                     var reason = "";
                     try
                     {
-                        var permanent = Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1";
+                        var permanent = Environment.GetEnvironmentVariable("ARCFLOW_TEST_PERMANENT_DELETE") == "1"
+                    || Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1";
                         if (permanent)
                         {
                             if (Directory.Exists(src)) Directory.Delete(src, true);
@@ -1145,7 +1146,8 @@ namespace ArcFlow.Core.Extraction
                     if (File.Exists(src) || Directory.Exists(src))
                     {
                         if (string.IsNullOrEmpty(reason)) reason = "未知错误";
-                        var msg = (Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1"
+                        var msg = (Environment.GetEnvironmentVariable("ARCFLOW_TEST_PERMANENT_DELETE") == "1"
+                    || Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1"
                             ? "永久删除失败（测试删除模式；文件被占用或权限不足）："
                             : "回收站操作失败（文件被占用、权限不足或回收站不可用）：") + reason;
                         ctx.AddStep("删除源文件失败: " + src + " / " + msg);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -81,7 +82,7 @@ namespace ArcFlow.Core.Util
             var str = TrimPathText(value);
             if (str.Length == 0) return "";
             appDir = appDir ?? "";
-            str = ExpandEnvVariables(str.Replace("%SmartZipDir%", appDir));
+            str = ExpandEnvVariables(Regex.Replace(str, "%(?:ArcFlowDir|SmartZipDir)%", m => appDir, RegexOptions.IgnoreCase));
             if (str.Length == 0) return "";
             if (str.StartsWith("\\\\", StringComparison.Ordinal) || str.StartsWith("//", StringComparison.Ordinal))
                 return str;
@@ -102,11 +103,54 @@ namespace ArcFlow.Core.Util
             return "\"" + value + "\"";
         }
 
-        public static string ToSmartZipPath(string value, string appDir)
+        public static string ToAppPath(string value, string appDir)
         {
             if (!string.IsNullOrEmpty(value) && appDir != null && value.StartsWith(appDir, StringComparison.Ordinal))
-                return "%SmartZipDir%" + value.Substring(appDir.Length);
+                return "%ArcFlowDir%" + value.Substring(appDir.Length);
             return value ?? "";
+        }
+
+        /// <summary>主路径 ArcFlow.ini；若主文件不存在而存在旧版 SmartZip.ini，则兼容使用旧路径。</summary>
+        public static string ConfigPath(string appDir)
+        {
+            var dir = appDir ?? "";
+            var primary = Path.Combine(dir, "ArcFlow.ini");
+            var legacy = Path.Combine(dir, "SmartZip.ini");
+            if (File.Exists(primary)) return primary;
+            if (File.Exists(legacy)) return legacy;
+            return primary;
+        }
+
+        /// <summary>主路径 ArcFlow.log；若主文件不存在而存在旧版 SmartZip.log，则兼容使用旧路径。</summary>
+        public static string LogPath(string appDir)
+        {
+            var dir = appDir ?? "";
+            var primary = Path.Combine(dir, "ArcFlow.log");
+            var legacy = Path.Combine(dir, "SmartZip.log");
+            if (File.Exists(primary)) return primary;
+            if (File.Exists(legacy)) return legacy;
+            return primary;
+        }
+
+        /// <summary>应用数据子目录：优先 ArcFlow，存在旧版 SmartZip 数据目录时兼容使用。</summary>
+        public static string DataDir(string baseDir)
+        {
+            var dir = baseDir ?? "";
+            var primary = Path.Combine(dir, "ArcFlow");
+            var legacy = Path.Combine(dir, "SmartZip");
+            if (Directory.Exists(primary)) return primary;
+            if (Directory.Exists(legacy)) return legacy;
+            return primary;
+        }
+
+        public static string AgentDocPath(string appDir)
+        {
+            var dir = appDir ?? "";
+            var primary = Path.Combine(dir, "ArcFlow-Agent.md");
+            if (File.Exists(primary)) return primary;
+            var legacy = Path.Combine(dir, "SmartZip-Agent.md");
+            if (File.Exists(legacy)) return legacy;
+            return primary;
         }
     }
 }

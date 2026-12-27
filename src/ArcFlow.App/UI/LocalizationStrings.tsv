@@ -894,7 +894,7 @@ ArcFlow 设置	ArcFlow Settings
 
 
 
-支持导入每行一个密码的字典文件、普通文本及旧版 SmartZip.ini；可在导入时选择首行是否为标题。导入的密码归入「未分类」。	Supports importing dictionary files with one password per line, plain text and legacy SmartZip.ini; choose whether the first line is a header during import. Imported passwords are placed in "Uncategorized".
+支持导入每行一个密码的字典文件、普通文本及旧版 ArcFlow.ini；可在导入时选择首行是否为标题。导入的密码归入「未分类」。	Supports importing dictionary files with one password per line, plain text and legacy ArcFlow.ini; choose whether the first line is a header during import. Imported passwords are placed in "Uncategorized".
 
 
 
@@ -1198,7 +1198,7 @@ WinRAR 安装位置设置	WinRAR installation location setting
 
 
 
-留空时密码库保存在 SmartZip.ini。填写一个文本文件后，密码会以每行一个明文保存到该文件，每次打开密码库或解压都会重新读取，其他软件可以直接追加一行密码。使用指定位置时不能开启密码库保护。	Leave empty to store the library in SmartZip.ini. With a custom text file, passwords are stored one per line in plain text and reloaded on every open or extraction so other tools can append a line. Protection is unavailable with a custom location.
+留空时密码库保存在 ArcFlow.ini。填写一个文本文件后，密码会以每行一个明文保存到该文件，每次打开密码库或解压都会重新读取，其他软件可以直接追加一行密码。使用指定位置时不能开启密码库保护。	Leave empty to store the library in ArcFlow.ini. With a custom text file, passwords are stored one per line in plain text and reloaded on every open or extraction so other tools can append a line. Protection is unavailable with a custom location.
 
 
 
@@ -2862,7 +2862,7 @@ UnRAR.exe 无法读取，请检查权限。	UnRAR.exe cannot be read; check perm
 
 
 
-密码库不能使用 SmartZip.ini 文件本身。	Password library cannot be SmartZip.ini itself.
+密码库不能使用 ArcFlow.ini 文件本身。	Password library cannot be ArcFlow.ini itself.
 
 
 
@@ -5086,7 +5086,7 @@ ArcFlow-配置备份.ini	ArcFlow-settings-backup.ini
 
 
 
-填写包含 7-Zip 程序的文件夹。默认使用 ArcFlow 随附的 7-Zip；%SmartZipDir% 表示 ArcFlow 所在目录。	Enter the folder containing the 7-Zip programs. Uses the bundled 7-Zip by default; %SmartZipDir% refers to the ArcFlow installation folder.
+填写包含 7-Zip 程序的文件夹。默认使用 ArcFlow 随附的 7-Zip；%ArcFlowDir% 表示 ArcFlow 所在目录。	Enter the folder containing the 7-Zip programs. Uses the bundled 7-Zip by default; %ArcFlowDir% refers to the ArcFlow installation folder.
 
 
 
@@ -5182,7 +5182,7 @@ ArcFlow-配置备份.ini	ArcFlow-settings-backup.ini
 
 
 
-目标文件夹不存在时自动创建。可使用 %SmartZipDir% 表示 ArcFlow 所在目录。	Created automatically if it does not exist. Use %SmartZipDir% for the ArcFlow installation folder.
+目标文件夹不存在时自动创建。可使用 %ArcFlowDir% 表示 ArcFlow 所在目录。	Created automatically if it does not exist. Use %ArcFlowDir% for the ArcFlow installation folder.
 
 
 
@@ -5582,7 +5582,7 @@ bsdtar 路径	bsdtar path
 
 
 
-可填写 tar.exe 的完整路径或其所在文件夹，支持 %SmartZipDir%、%SystemRoot% 等环境变量。未填写或指定程序不存在时，依次查找 ArcFlow 随附的 tar.exe 和 Windows 自带的 tar.exe。	Enter the full path to tar.exe or its folder; supports environment variables such as %SmartZipDir% and %SystemRoot%. If empty or missing, the bundled tar.exe is tried first, then Windows tar.exe.
+可填写 tar.exe 的完整路径或其所在文件夹，支持 %ArcFlowDir%、%SystemRoot% 等环境变量。未填写或指定程序不存在时，依次查找 ArcFlow 随附的 tar.exe 和 Windows 自带的 tar.exe。	Enter the full path to tar.exe or its folder; supports environment variables such as %ArcFlowDir% and %SystemRoot%. If empty or missing, the bundled tar.exe is tried first, then Windows tar.exe.
 
 
 
@@ -5886,7 +5886,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-留空表示不加密。密码以明文保存在 SmartZip.ini；zip 使用 AES-256 加密，7z 可同时加密文件名。	Leave empty for no encryption. The password is stored in plain text in SmartZip.ini; zip uses AES-256 and 7z can also encrypt filenames.
+留空表示不加密。密码以明文保存在 ArcFlow.ini；zip 使用 AES-256 加密，7z 可同时加密文件名。	Leave empty for no encryption. The password is stored in plain text in ArcFlow.ini; zip uses AES-256 and 7z can also encrypt filenames.
 
 
 
@@ -7142,7 +7142,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-选择 .ico 文件或带图标的程序，应用右键菜单设置后生效。可用 %SmartZipDir% 指代 ArcFlow 所在文件夹。	Choose an .ico file or a program with an icon; applies after applying context menu settings. %SmartZipDir% refers to ArcFlow's folder.
+选择 .ico 文件或带图标的程序，应用右键菜单设置后生效。可用 %ArcFlowDir% 指代 ArcFlow 所在文件夹。	Choose an .ico file or a program with an icon; applies after applying context menu settings. %ArcFlowDir% refers to ArcFlow's folder.
 
 
 
@@ -8422,7 +8422,7 @@ AI Agent 集成	AI Agent integration
 
 
 
-供 AI Agent 通过本机 PowerShell 调用 ArcFlow。指南包含程序路径、命令行参数、无头安全用法、结果 JSON 说明、detect 检测/探测用法和最新 SmartZip-Agent.md 全文。	For AI agents calling ArcFlow via local PowerShell. The guide includes program path, command options, headless-safe usage, result JSON details, detect usage, and the latest SmartZip-Agent.md.
+供 AI Agent 通过本机 PowerShell 调用 ArcFlow。指南包含程序路径、命令行参数、无头安全用法、结果 JSON 说明、detect 检测/探测用法和最新 ArcFlow-Agent.md 全文。	For AI agents calling ArcFlow via local PowerShell. The guide includes program path, command options, headless-safe usage, result JSON details, detect usage, and the latest ArcFlow-Agent.md.
 
 
 
@@ -8710,7 +8710,7 @@ detect 按输入路径逐项输出真实格式、改错后缀、分卷组是否�
 
 
 
-exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/failed）；2 参数或输入错误；3 结果文件写入失败。--result JSON 详见下方 SmartZip-Agent.md。	exit code: 0 success; 1 task failed/skipped/cancelled (or detect partial/failed); 2 argument/input error; 3 result file write failed. See SmartZip-Agent.md below for --result JSON.
+exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/failed）；2 参数或输入错误；3 结果文件写入失败。--result JSON 详见下方 ArcFlow-Agent.md。	exit code: 0 success; 1 task failed/skipped/cancelled (or detect partial/failed); 2 argument/input error; 3 result file write failed. See ArcFlow-Agent.md below for --result JSON.
 
 
 
@@ -8726,7 +8726,7 @@ exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/fail
 
 
 
-===== SmartZip-Agent.md（完整 AI 命令行参考）=====	===== SmartZip-Agent.md (full AI CLI reference) =====
+===== ArcFlow-Agent.md（完整 AI 命令行参考）=====	===== ArcFlow-Agent.md (full AI CLI reference) =====
 
 
 
@@ -8742,7 +8742,7 @@ exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/fail
 
 
 
-===== 完整 AI 命令行参考（内置摘要；未找到 SmartZip-Agent.md）=====	===== Full AI CLI reference (built-in summary; SmartZip-Agent.md not found) =====
+===== 完整 AI 命令行参考（内置摘要；未找到 ArcFlow-Agent.md）=====	===== Full AI CLI reference (built-in summary; ArcFlow-Agent.md not found) =====
 
 
 

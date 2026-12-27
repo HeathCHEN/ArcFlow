@@ -101,7 +101,32 @@ namespace ArcFlow.Tests
             Eq("expand unclosed", "x\\%ARCFLOW", PathUtil.ExpandEnvVariables("x\\%ARCFLOW"));
             var appDir = @"C:\Apps\ArcFlow";
             Eq("relative simple", @"C:\Apps\ArcFlow\data\a.txt", PathUtil.RelativePath("data\\a.txt", appDir));
-            Eq("relative smartzipdir", @"C:\Apps\ArcFlow\7-zip", PathUtil.RelativePath("%SmartZipDir%\\7-zip", appDir));
+            Eq("relative arcflowdir", @"C:\Apps\ArcFlow\7-zip", PathUtil.RelativePath("%ArcFlowDir%\\7-zip", appDir));
+            Eq("relative smartzipdir legacy", @"C:\Apps\ArcFlow\7-zip", PathUtil.RelativePath("%SmartZipDir%\\7-zip", appDir));
+            Eq("to app dir placeholder", "%ArcFlowDir%\\7-zip", PathUtil.ToAppPath(@"C:\Apps\ArcFlow\7-zip", appDir));
+            var pathRoot = Path.Combine(Path.GetDirectoryName(TempPath("x")), "pathcompat-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(pathRoot);
+            try
+            {
+                Eq("config path primary default", Path.Combine(pathRoot, "ArcFlow.ini"), PathUtil.ConfigPath(pathRoot));
+                File.WriteAllText(Path.Combine(pathRoot, "SmartZip.ini"), "[set]\r\n");
+                Eq("config path legacy fallback", Path.Combine(pathRoot, "SmartZip.ini"), PathUtil.ConfigPath(pathRoot));
+                File.WriteAllText(Path.Combine(pathRoot, "ArcFlow.ini"), "[set]\r\n");
+                Eq("config path prefers primary", Path.Combine(pathRoot, "ArcFlow.ini"), PathUtil.ConfigPath(pathRoot));
+                File.WriteAllText(Path.Combine(pathRoot, "SmartZip.log"), "old");
+                Eq("log path legacy fallback", Path.Combine(pathRoot, "SmartZip.log"), PathUtil.LogPath(pathRoot));
+                File.WriteAllText(Path.Combine(pathRoot, "ArcFlow.log"), "new");
+                Eq("log path prefers primary", Path.Combine(pathRoot, "ArcFlow.log"), PathUtil.LogPath(pathRoot));
+                Directory.CreateDirectory(Path.Combine(pathRoot, "SmartZip"));
+                Eq("data dir legacy fallback", Path.Combine(pathRoot, "SmartZip"), PathUtil.DataDir(pathRoot));
+                Directory.CreateDirectory(Path.Combine(pathRoot, "ArcFlow"));
+                Eq("data dir prefers primary", Path.Combine(pathRoot, "ArcFlow"), PathUtil.DataDir(pathRoot));
+                File.WriteAllText(Path.Combine(pathRoot, "SmartZip-Agent.md"), "legacy");
+                Eq("agent doc legacy fallback", Path.Combine(pathRoot, "SmartZip-Agent.md"), PathUtil.AgentDocPath(pathRoot));
+                File.WriteAllText(Path.Combine(pathRoot, "ArcFlow-Agent.md"), "new");
+                Eq("agent doc prefers primary", Path.Combine(pathRoot, "ArcFlow-Agent.md"), PathUtil.AgentDocPath(pathRoot));
+            }
+            finally { try { Directory.Delete(pathRoot, true); } catch { } }
             Eq("relative unc", @"\\nas\share\p.txt", PathUtil.RelativePath("\\\\nas\\share\\p.txt", appDir));
             Eq("relative abs", @"D:\x\a.txt", PathUtil.RelativePath("D:\\x\\a.txt", appDir));
             Eq("relative empty", "", PathUtil.RelativePath(" \t\u3000", appDir));
@@ -741,7 +766,7 @@ namespace ArcFlow.Tests
             r = RunProcess(exe7, appDir7, "x", "--output=" + out30, "--notify=off", "--open-folder=off", Path.Combine(fx, "mojibake.zip"));
             var files30 = Directory.GetFiles(out30).Select(Path.GetFileName).ToArray();
             Check("x mojibake auto repair", r.Exit == 0 && files30.Length == 1 && files30[0] == "中文.txt" && r.Out.Contains("中文.txt"), "exit=" + r.Exit + " files=" + string.Join(",", files30) + " out=" + r.Out);
-            var log30 = File.ReadAllText(Path.Combine(appDir7, "SmartZip.log"), Encoding.UTF8).Split(new[] { "\n===== SmartZip log =====\n" }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            var log30 = File.ReadAllText(Path.Combine(appDir7, "ArcFlow.log"), Encoding.UTF8).Split(new[] { "\n===== ArcFlow log =====\n" }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
             var log30Entry = TaskLog.Parse(log30 ?? "");
             Check("x mojibake auto repair log", log30Entry != null && log30Entry.Steps.Any(s => s.Contains("自动还原乱码文件名: 1 项")), "steps=" + (log30Entry == null ? "" : string.Join("|", log30Entry.Steps.ToArray())));
             var out31 = Path.Combine(tmpDir, "out31");
@@ -774,10 +799,10 @@ namespace ArcFlow.Tests
             Check("x log first run", r.Exit == 0);
             r = RunProcess(exe5, appDir5, "x", "--output=" + out25, "--notify=off", "--open-folder=off", "--mojibake=off", "--result=" + Path.Combine(tmpDir, "r25.json"), Path.Combine(fx, "multi.zip"));
             Check("x log second run", r.Exit == 0);
-            var logPath = Path.Combine(appDir5, "SmartZip.log");
+            var logPath = Path.Combine(appDir5, "ArcFlow.log");
             Check("x log exists", File.Exists(logPath));
             var logText = File.ReadAllText(logPath, Encoding.UTF8);
-            var div = "\n===== SmartZip log =====\n";
+            var div = "\n===== ArcFlow log =====\n";
             var blocks = logText.Split(new[] { div }, StringSplitOptions.RemoveEmptyEntries);
             Check("x log trim by logMax", blocks.Length == 2 && logText.EndsWith(div, StringComparison.Ordinal), "count=" + blocks.Length);
             var logEntry = TaskLog.Parse(blocks[1]);
@@ -954,8 +979,8 @@ namespace ArcFlow.Tests
             r = RunProcess(exe, appDir, "x", "--output=" + verify4, "--notify=off", "--open-folder=off", "--password=ArcFlowPass!", secretPath);
             Check("a encrypted zip roundtrip", r.Exit == 0 && File.Exists(Path.Combine(verify4, "a.txt")) && File.ReadAllText(Path.Combine(verify4, "a.txt")) == "aaa", "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
 
-            var logPath = Path.Combine(appDir, "SmartZip.log");
-            var logBlocks = File.ReadAllText(logPath, Encoding.UTF8).Split(new[] { "\n===== SmartZip log =====\n" }, StringSplitOptions.RemoveEmptyEntries);
+            var logPath = Path.Combine(appDir, "ArcFlow.log");
+            var logBlocks = File.ReadAllText(logPath, Encoding.UTF8).Split(new[] { "\n===== ArcFlow log =====\n" }, StringSplitOptions.RemoveEmptyEntries);
             var aEntries = logBlocks.Select(TaskLog.Parse).Where(e => e != null && e.Action == "a").ToList();
             Check("a task log action", aEntries.Count >= 4 && aEntries[0].File.EndsWith("a.txt") && aEntries[0].Options.Contains("--format=zip") && aEntries[aEntries.Count - 1].Options.Contains("--name=secret") && !aEntries[aEntries.Count - 1].Options.Any(o => o.StartsWith("--password=")), "count=" + aEntries.Count);
 
@@ -1433,7 +1458,7 @@ namespace ArcFlow.Tests
             var svc = ConfigService.Open(iniPath, opts);
             Check("config service creates file", File.Exists(iniPath));
             var snap = svc.Snapshot();
-            Eq("config snapshot zipDir", "%SmartZipDir%\\7-zip", snap.Get("zipDir"));
+            Eq("config snapshot zipDir", "%ArcFlowDir%\\7-zip", snap.Get("zipDir"));
             Check("config snapshot typed", snap.GetBool("nesting") && snap.GetInt("delIntermediate") == 1 && snap.GetInt("delSource") == 0 && !snap.GetBool("watchEnabled") && !snap.IsVaultProtected());
             var ext = snap.GetList("ext");
             Check("config snapshot list", ext.Count == 9 && ext[0] == "zip" && ext[8] == "tar", "count=" + ext.Count);
@@ -1737,8 +1762,8 @@ namespace ArcFlow.Tests
             var owner = new WatchOwnerInfo { Version = "4.16.0", Build = 174, Pid = 1234 };
             Eq("watch owner text full", "4.16.0 (build 174) PID 1234", WatchOwnership.OwnerText(owner));
             Eq("watch owner text version", "4.16.0 PID 1234", WatchOwnership.OwnerText(new WatchOwnerInfo { Version = "4.16.0", Pid = 1234 }));
-            Eq("watch mutex name", "Local\\SmartZip.Watch", WatchOwnership.MutexName);
-            Eq("watch arbiter mutex name", "Local\\SmartZip.Watch.Arbiter", WatchOwnership.ArbiterMutexName);
+            Eq("watch mutex name", "Local\\ArcFlow.Watch", WatchOwnership.MutexName);
+            Eq("watch arbiter mutex name", "Local\\ArcFlow.Watch.Arbiter", WatchOwnership.ArbiterMutexName);
             Check("watch watcher process", WatchOwnership.IsWatcherProcess(Process.GetCurrentProcess().Id) && !WatchOwnership.IsWatcherProcess(0) && !WatchOwnership.IsWatcherProcess(999999));
 
             // Backup/restore owner registry value so real user data is untouched.

@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed class WatchLogEntry
     {
@@ -285,13 +285,13 @@ namespace SmartZip.Settings
             }
         }
 
-        // Same named mutex as AHK WithConfigFileLock(path, ...): Local\SmartZip.Config.<crc32(lower path)>.
+        // Same named mutex as AHK WithConfigFileLock(path, ...): Local\ArcFlow.Config.<crc32(lower path)>.
         private static void WithFileLock(string path, Action action)
         {
             string keyPath = path.ToLowerInvariant();
             byte[] bytes = Encoding.Unicode.GetBytes(keyPath);
             uint crc = RtlComputeCrc32(0, bytes, bytes.Length);
-            string name = "Local\\SmartZip.Config." + crc.ToString(CultureInfo.InvariantCulture);
+            string name = "Local\\ArcFlow.Config." + crc.ToString(CultureInfo.InvariantCulture);
             IntPtr mutex = CreateMutexW(IntPtr.Zero, false, name);
             if (mutex == IntPtr.Zero)
                 throw new IOException("记录文件暂时无法访问，请稍后重试。");

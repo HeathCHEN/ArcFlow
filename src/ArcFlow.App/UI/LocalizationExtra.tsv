@@ -90,9 +90,9 @@ ArcFlow - 复制确认	ArcFlow - Copy confirmation
 没有可回滚的更新备份。	No update backup available to roll back.
 未找到 Update.ps1，无法回滚。	Update.ps1 not found; cannot roll back.
 请选择 .ini 配置文件。	Choose an .ini configuration file.
-请选择程序当前使用的 SmartZip.ini 以外的文件。	Choose a file other than the SmartZip.ini currently used by ArcFlow.
+请选择程序当前使用的 ArcFlow.ini 以外的文件。	Choose a file other than the ArcFlow.ini currently used by ArcFlow.
 请等当前任务结束后再导入配置。	Wait for the current task to finish before importing settings.
-这个文件缺少 ArcFlow 的配置项。请选择 SmartZip.ini 或导出的配置备份。	This file has no ArcFlow settings. Choose SmartZip.ini or an exported settings backup.
+这个文件缺少 ArcFlow 的配置项。请选择 ArcFlow.ini 或导出的配置备份。	This file has no ArcFlow settings. Choose ArcFlow.ini or an exported settings backup.
 配置已导出	Settings exported
 请选择有效的解锁方式。	Choose a valid unlock mode.
 请等当前任务结束后再更改密码库保护。	Wait for the current task to finish before changing password library protection.
@@ -147,10 +147,10 @@ ArcFlow - 发现可解压的文件	ArcFlow - Ready to extract
 实际解压	Extract files
 加密压缩包已自动匹配密码	Encrypted archive matched password automatically
 
-从下拉框选择设置界面语言；切换后立即生效并保存到 SmartZip.ini，不丢失当前页面、设置和外观。	Choose the Settings language from the drop-down list. The change applies immediately and is saved to SmartZip.ini without losing the current page, settings, or appearance.
+从下拉框选择设置界面语言；切换后立即生效并保存到 ArcFlow.ini，不丢失当前页面、设置和外观。	Choose the Settings language from the drop-down list. The change applies immediately and is saved to ArcFlow.ini without losing the current page, settings, or appearance.
 ===== ArcFlow 命令行参考（英文摘要）=====	===== ArcFlow CLI reference (English summary) =====
 detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/期望卷数、内嵌/隐藏压缩包偏移，可选 --verify/--encoding/--precheck/--deep；JSON 输出到 stdout 或 --result=<绝对 .json 路径>；退出码 0/1/2/3。	detect: per-input real format, split volume completeness/missing volumes/expected count, embedded/hidden archive offset, optional --verify/--encoding/--precheck/--deep; stdout JSON or --result=<absolute .json path>; exit codes 0/1/2/3.
-完整参考见程序目录的 SmartZip-Agent.md（简体中文）。	See SmartZip-Agent.md in the program folder for the complete reference (Simplified Chinese).
+完整参考见程序目录的 ArcFlow-Agent.md（简体中文）。	See ArcFlow-Agent.md in the program folder for the complete reference (Simplified Chinese).
 请输入压缩包密码以查看目录。	Enter the archive password to view contents.
 正在准备只读预览…	Preparing read-only preview…
 正在重新读取压缩包…	Re-reading archive…

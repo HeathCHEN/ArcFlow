@@ -8,10 +8,18 @@ using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Tasks
 {
-    /// <summary>SmartZip 4.16 任务日志落盘（SmartZip.log）的迁移；状态归本次调用的 entry/history。</summary>
+    /// <summary>任务日志落盘（ArcFlow.log，兼容旧版 SmartZip.log）；状态归本次调用的 entry/history。</summary>
     public static class TaskLogWriter
     {
-        public const string Divider = "\n===== SmartZip log =====\n";
+        public const string Divider = "\n===== ArcFlow log =====\n";
+        public const string LegacyDivider = "\n===== SmartZip log =====\n";
+
+        public static string[] SplitBlocks(string text)
+        {
+            text = text ?? "";
+            text = text.Replace(LegacyDivider, Divider);
+            return text.Split(new[] { Divider }, StringSplitOptions.RemoveEmptyEntries);
+        }
 
         public static TaskLogEntry BuildExtractionEntry(ExtractionResult result, string displaySource, string action = "x")
         {
@@ -45,9 +53,9 @@ namespace ArcFlow.Core.Tasks
         {
             if (string.IsNullOrEmpty(appDir)) return;
             if (logMax < 1) logMax = 1;
-            var logPath = Path.Combine(appDir, "SmartZip.log");
+            var logPath = PathUtil.LogPath(appDir);
             var block = TaskLog.ToText(paths, entry);
-            var mutex = "Local\\SmartZip.Tasks." + NativeMutex.PathCrcKey(appDir);
+            var mutex = "Local\\ArcFlow.Tasks." + NativeMutex.PathCrcKey(appDir);
             NativeMutex.WithNamedMutex(mutex, 3000, "任务记录暂时无法访问，请稍后重试。", () =>
             {
                 var history = new List<string>();
@@ -56,7 +64,7 @@ namespace ArcFlow.Core.Tasks
                     if (File.Exists(logPath))
                     {
                         var text = File.ReadAllText(logPath, new UTF8Encoding(false));
-                        var parts = text.Split(new[] { Divider }, StringSplitOptions.None);
+                        var parts = SplitBlocks(text);
                         foreach (var part in parts)
                         {
                             var trimmed = part.Trim('\r', '\n', ' ', '\t');

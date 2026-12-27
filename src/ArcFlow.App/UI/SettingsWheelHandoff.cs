@@ -4,7 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     /// <summary>
     /// 让页面内嵌的列表/文本框滚到顶或底后，继续把滚轮交给外层页面 ScrollViewer。

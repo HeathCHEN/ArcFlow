@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     /// <summary>
     /// 应用内消息/确认对话框，样式与设置窗口一致，替代系统原生 MessageBox。

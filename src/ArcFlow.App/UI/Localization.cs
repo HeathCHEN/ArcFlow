@@ -14,7 +14,7 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     /// <summary>
     /// 中英双语资源与运行时界面翻译。

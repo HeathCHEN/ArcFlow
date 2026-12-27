@@ -2,7 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     // 只听键盘导航（Tab / 方向键）把焦点移到勾选框时显示焦点圈。
     // WPF 的 IsKeyboardFocused 无法区分“鼠标点选”和“Tab 导航”：鼠标点选同样会给

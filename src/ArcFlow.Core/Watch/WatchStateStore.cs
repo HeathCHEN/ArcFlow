@@ -46,7 +46,7 @@ namespace ArcFlow.Core.Watch
                 var baseDir = Environment.GetEnvironmentVariable("LOCALAPPDATA");
                 if (string.IsNullOrEmpty(baseDir)) baseDir = Environment.GetEnvironmentVariable("APPDATA");
                 if (string.IsNullOrEmpty(baseDir)) baseDir = Path.GetTempPath();
-                dataDir = Path.Combine(baseDir, "SmartZip");
+                dataDir = PathUtil.DataDir(baseDir);
             }
             DataDir = dataDir;
             WatchDirs = watchDirs != null ? new List<string>(watchDirs) : new List<string>();

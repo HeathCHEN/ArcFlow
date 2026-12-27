@@ -26,7 +26,7 @@ namespace ArcFlow.Core.Cache
             var baseDir = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             if (string.IsNullOrEmpty(baseDir)) baseDir = Environment.GetEnvironmentVariable("APPDATA");
             if (string.IsNullOrEmpty(baseDir)) baseDir = Path.GetTempPath();
-            return Path.Combine(baseDir, "SmartZip", "PreviewCache");
+            return Path.Combine(PathUtil.DataDir(baseDir), "PreviewCache");
         }
 
         public static string Sha256Hex(params byte[][] buffers)

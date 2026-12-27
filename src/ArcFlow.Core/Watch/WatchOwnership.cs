@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
+using ArcFlow.Core.Util;
 using Microsoft.Win32;
 
 namespace ArcFlow.Core.Watch
@@ -20,9 +21,10 @@ namespace ArcFlow.Core.Watch
     /// <summary>SmartZip 4.16 WatchState.ahk 的监视进程所有权/版本仲裁部分迁移。</summary>
     public static class WatchOwnership
     {
-        public const string MutexName = "Local\\SmartZip.Watch";
-        public const string ArbiterMutexName = "Local\\SmartZip.Watch.Arbiter";
-        public const string OwnerRegKey = @"Software\SmartZipWatchOwner";
+        public const string MutexName = "Local\\ArcFlow.Watch";
+        public const string ArbiterMutexName = "Local\\ArcFlow.Watch.Arbiter";
+        public const string OwnerRegKey = @"Software\ArcFlowWatchOwner";
+        public const string LegacyOwnerRegKey = @"Software\SmartZipWatchOwner";
 
         public static List<int> VersionParts(string text)
         {
@@ -84,10 +86,16 @@ namespace ArcFlow.Core.Watch
         {
             try
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(OwnerRegKey))
+                string text = null;
+                foreach (var regKey in new[] { OwnerRegKey, LegacyOwnerRegKey })
                 {
-                    if (key == null) return null;
-                    var text = key.GetValue("Owner") as string;
+                    using (var key = Registry.CurrentUser.OpenSubKey(regKey))
+                    {
+                        if (key != null) text = key.GetValue("Owner") as string;
+                    }
+                    if (!string.IsNullOrEmpty(text)) break;
+                }
+                {
                     if (string.IsNullOrEmpty(text)) return null;
                     var fields = text.Split('|');
                     if (fields.Length < 5) return null;
@@ -139,9 +147,12 @@ namespace ArcFlow.Core.Watch
                     var info = ReadOwner();
                     if (info != null && info.Pid != expectedPid) return;
                 }
-                using (var key = Registry.CurrentUser.OpenSubKey(OwnerRegKey, true))
+                foreach (var regKey in new[] { OwnerRegKey, LegacyOwnerRegKey })
                 {
-                    if (key != null) key.DeleteValue("Owner", false);
+                    using (var key = Registry.CurrentUser.OpenSubKey(regKey, true))
+                    {
+                        if (key != null) key.DeleteValue("Owner", false);
+                    }
                 }
             }
             catch { }
@@ -160,7 +171,7 @@ namespace ArcFlow.Core.Watch
             catch { }
             if (string.IsNullOrEmpty(dir))
                 dir = Path.Combine(Environment.GetEnvironmentVariable("USERPROFILE") ?? "", "AppData", "Local");
-            return Path.Combine(dir.TrimEnd('\\', '/'), "SmartZip");
+            return PathUtil.DataDir(dir.TrimEnd('\\', '/'));
         }
 
         public static WatchOwnerInfo LegacyOwner(string globalDataDir = null)

@@ -7,7 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using Forms = System.Windows.Forms;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow
     {
@@ -123,7 +123,7 @@ namespace SmartZip.Settings
                 if (last != null)
                 {
                     current = Environment.ExpandEnvironmentVariables(
-                        NormalizePathText(last.Input.Text).Replace("%SmartZipDir%", parentFolder ?? ""));
+                        NormalizePathText(last.Input.Text).Replace("%ArcFlowDir%", parentFolder ?? "").Replace("%SmartZipDir%", parentFolder ?? ""));
                 }
                 if (current.Length > 0 && Directory.Exists(current))
                     dialog.SelectedPath = current;

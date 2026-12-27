@@ -10,7 +10,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow
     {
@@ -140,7 +140,7 @@ namespace SmartZip.Settings
             fields.Add("appearance", appearanceField);
 
             int tick = 20000;
-            int.TryParse(Environment.GetEnvironmentVariable("SMARTZIP_THEME_TICK_MS"),
+            int.TryParse(Environment.GetEnvironmentVariable("ARCFLOW_THEME_TICK_MS"),
                 NumberStyles.Integer, CultureInfo.InvariantCulture, out tick);
             if (tick < 100 || tick > 60000)
                 tick = 20000;

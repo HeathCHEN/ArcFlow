@@ -46,7 +46,7 @@ namespace ArcFlow.Core.Cache
             var basePath = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             if (string.IsNullOrEmpty(basePath)) basePath = Environment.GetEnvironmentVariable("APPDATA");
             if (string.IsNullOrEmpty(basePath)) basePath = Path.GetTempPath();
-            return Path.Combine(basePath, "SmartZip", "Probe");
+            return Path.Combine(PathUtil.DataDir(basePath), "Probe");
         }
 
         public string Dir() { return baseDir; }

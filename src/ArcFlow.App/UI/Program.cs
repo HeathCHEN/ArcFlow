@@ -10,7 +10,7 @@ using System.Windows;
 using System.Windows.Markup;
 using Microsoft.Win32.SafeHandles;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal static partial class Program
     {
@@ -73,7 +73,7 @@ namespace SmartZip.Settings
         private static void RunStandalone()
         {
             var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
-            var iniPath = Path.Combine(appDir, "SmartZip.ini");
+            var iniPath = ArcFlow.Core.Util.PathUtil.ConfigPath(appDir);
             string appearance = "";
             string language = "";
             try
@@ -109,7 +109,7 @@ namespace SmartZip.Settings
         private static void RunStandalonePreview(string[] archives)
         {
             var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
-            var iniPath = Path.Combine(appDir, "SmartZip.ini");
+            var iniPath = ArcFlow.Core.Util.PathUtil.ConfigPath(appDir);
             string appearance = "";
             string language = "";
             ArcFlow.Core.Config.ConfigSnapshot snapshot = null;

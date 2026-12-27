@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow
     {

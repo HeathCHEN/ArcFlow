@@ -13,7 +13,7 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow
     {

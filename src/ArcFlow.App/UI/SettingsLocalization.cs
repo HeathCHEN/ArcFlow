@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow
     {
@@ -14,7 +14,7 @@ namespace SmartZip.Settings
         private bool languageRefreshing;
         private DispatcherTimer localizationTimer;
 
-        private const string LanguageDescription = "从下拉框选择设置界面语言；切换后立即生效并保存到 SmartZip.ini，不丢失当前页面、设置和外观。";
+        private const string LanguageDescription = "从下拉框选择设置界面语言；切换后立即生效并保存到 ArcFlow.ini，不丢失当前页面、设置和外观。";
 
         private void InitializeLanguageField()
         {

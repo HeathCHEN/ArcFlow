@@ -4,7 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     /// <summary>
     /// Clips a DataGrid's column-headers presenter so only its top-left and top-right

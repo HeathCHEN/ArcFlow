@@ -218,7 +218,7 @@ namespace ArcFlow.Cli
                 var configuredExts = LoadConfiguredExts();
                 var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
-                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
                 var zipDir = config.ResolvePath("zipDir");
                 var sevenZip = Path.Combine(zipDir, "7z.exe");
                 var passwords = PasswordSession.Create(config, opts.Password, null);
@@ -397,7 +397,7 @@ namespace ArcFlow.Cli
             {
                 var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
-                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
                 var zipDir = config.ResolvePath("zipDir");
                 var sevenZip = Path.Combine(zipDir, "7z.exe");
                 var passwords = PasswordSession.Create(config, password, null);
@@ -710,7 +710,7 @@ namespace ArcFlow.Cli
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
                 try
                 {
-                    var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                    var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
                     var entry = TaskLogWriter.BuildExtractionEntry(result, result.Sources[0], "copy");
                     TaskLogWriter.AppendEntry(appDir, config.GetInt("logMax", 100), null, entry);
                 }
@@ -739,7 +739,7 @@ namespace ArcFlow.Cli
             {
                 var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
-                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
                 if (!config.GetBool("watchEnabled", false))
                 {
                     WriteStderr("SmartZip: 下载监视未启用。\n");
@@ -918,7 +918,7 @@ namespace ArcFlow.Cli
             {
                 var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
-                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
                 var zipDir = config.ResolvePath("zipDir");
                 var sevenZip = Path.Combine(zipDir, "7z.exe");
                 var result = CompressionService.Compress(new CompressionRequest
@@ -1025,7 +1025,7 @@ namespace ArcFlow.Cli
             {
                 var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
-                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
                 var zipDir = config.ResolvePath("zipDir");
                 var sevenZip = Path.Combine(zipDir, "7z.exe");
                 var passwords = PasswordSession.Create(config, password, null);
@@ -1284,7 +1284,7 @@ namespace ArcFlow.Cli
             {
                 var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
-                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
                 var outputDir = opts.OutputDir;
                 if (outputDir == "")
                 {
@@ -1419,7 +1419,7 @@ namespace ArcFlow.Cli
             try
             {
                 var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                var iniPath = Path.Combine(Path.GetDirectoryName(exe) ?? "", "SmartZip.ini");
+                var iniPath = PathUtil.ConfigPath(Path.GetDirectoryName(exe) ?? "");
                 if (!File.Exists(iniPath)) return null;
                 var doc = IniDocument.Load(iniPath);
                 var list = new List<string>();

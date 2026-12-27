@@ -1,4 +1,4 @@
-# ArcFlow 独立设置窗口冒烟测试：启动 WPF 界面、切换一个设置、确认写入 SmartZip.ini 后关闭。
+# ArcFlow 独立设置窗口冒烟测试：启动 WPF 界面、切换一个设置、确认写入 ArcFlow.ini 后关闭。
 param([string]$Artifacts = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -18,9 +18,9 @@ try {
     Copy-Item -LiteralPath $exe, $core, $cli -Destination $tmp
     $freshIni = Join-Path $PSScriptRoot 'SmartZip416-fresh.ini'
     if (Test-Path -LiteralPath $freshIni) {
-        Copy-Item -LiteralPath $freshIni -Destination (Join-Path $tmp 'SmartZip.ini')
+        Copy-Item -LiteralPath $freshIni -Destination (Join-Path $tmp 'ArcFlow.ini')
         if (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe') {
-            $iniPath = Join-Path $tmp 'SmartZip.ini'
+            $iniPath = Join-Path $tmp 'ArcFlow.ini'
             $outDir = Join-Path $tmp 'out'
             New-Item -ItemType Directory -Path $outDir -Force | Out-Null
             $iniText = [IO.File]::ReadAllText($iniPath)
@@ -29,10 +29,10 @@ try {
             [IO.File]::WriteAllText($iniPath, $iniText, (New-Object Text.UTF8Encoding($false)))
         }
         $pw = "`r`n[password]`r`n1=secret-one`r`n2=secret-two`r`n`r`n[passwordSort]`r`n1=3`r`n2=0`r`n`r`n[passwordCategories]`r`nlastId=1`r`n1=Work`r`n`r`n[passwordCategory]`r`n2=1`r`n"
-        [IO.File]::AppendAllText((Join-Path $tmp 'SmartZip.ini'), $pw, (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::AppendAllText((Join-Path $tmp 'ArcFlow.ini'), $pw, (New-Object Text.UTF8Encoding($false)))
     }
     $log = "[2026-01-01 00:00:00] C:\temp\demo.zip`n  结果: 成功`n  任务: TESTID1234 x`n  计时: 1`n  提交: 1`n  开始: 2`n  结束: 12`n  总耗时: 10`n  输入: C:\temp\demo.zip`n  产物: C:\temp\out\a.txt`n  - [0] 解压 <--> C:\temp\demo.zip`n  - 输出: 1 个文件 / 14 字节`n===== SmartZip log =====`n"
-    [IO.File]::WriteAllText((Join-Path $tmp 'SmartZip.log'), $log, (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText((Join-Path $tmp 'ArcFlow.log'), $log, (New-Object Text.UTF8Encoding($false)))
     $p = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList '--standalone' -WorkingDirectory $tmp -PassThru
     $window = $null
     for ($i = 0; $i -lt 40; $i++) {
@@ -54,10 +54,10 @@ try {
     $saved = $false
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 150
-        $line = Select-String -Path (Join-Path $tmp 'SmartZip.ini') -Pattern '^compactSettings=' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $line = Select-String -Path (Join-Path $tmp 'ArcFlow.ini') -Pattern '^compactSettings=' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($line -and $line.Line -match '=1$') { $saved = $true; break }
     }
-    if (!$saved) { throw '设置未写入 SmartZip.ini' }
+    if (!$saved) { throw '设置未写入 ArcFlow.ini' }
     $taskNavCond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::NameProperty, '打开任务列表')
     $taskNav = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $taskNavCond)

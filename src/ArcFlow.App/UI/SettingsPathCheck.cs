@@ -12,7 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow
     {
@@ -234,7 +234,7 @@ namespace SmartZip.Settings
         private static int PathCheckTimeoutFor(string raw)
         {
             // 仅测试用：无头/VM 用例用环境变量模拟慢网络与缩短超时，生产不设置时走默认值。
-            string overrideText = Environment.GetEnvironmentVariable("SMARTZIP_PATHCHECK_TIMEOUT_MS");
+            string overrideText = Environment.GetEnvironmentVariable("ARCFLOW_PATHCHECK_TIMEOUT_MS");
             int overrideMs;
             if (!string.IsNullOrEmpty(overrideText) && int.TryParse(overrideText, out overrideMs)
                 && overrideMs >= 100 && overrideMs <= 120000)
@@ -244,7 +244,7 @@ namespace SmartZip.Settings
 
         private static int PathCheckDelayForTest()
         {
-            string delayText = Environment.GetEnvironmentVariable("SMARTZIP_PATHCHECK_DELAY_MS");
+            string delayText = Environment.GetEnvironmentVariable("ARCFLOW_PATHCHECK_DELAY_MS");
             int delayMs;
             if (!string.IsNullOrEmpty(delayText) && int.TryParse(delayText, out delayMs)
                 && delayMs > 0 && delayMs <= 120000)
@@ -453,10 +453,10 @@ namespace SmartZip.Settings
             if (text.IndexOf('"') >= 0)
                 return Invalid("路径不能带引号，请去掉两侧的引号。");
 
-            bool usesRoot = Regex.IsMatch(text, "%SmartZipDir%", RegexOptions.IgnoreCase);
+            bool usesRoot = Regex.IsMatch(text, "%(?:ArcFlowDir|SmartZipDir)%", RegexOptions.IgnoreCase);
             if (usesRoot && root.Length == 0)
                 return PathCheckResult.Deferred;
-            text = Regex.Replace(text, "%SmartZipDir%", root.Replace("$", "$$"), RegexOptions.IgnoreCase);
+            text = Regex.Replace(text, "%(?:ArcFlowDir|SmartZipDir)%", root.Replace("$", "$$"), RegexOptions.IgnoreCase);
             string unknownVariable;
             text = ExpandPathVariables(text, out unknownVariable);
             if (unknownVariable != null)
@@ -659,8 +659,9 @@ namespace SmartZip.Settings
         {
             if (DirectoryExistsForCheck(path))
                 return Invalid("密码库位置必须是文件，不能是文件夹。");
-            if (string.Equals(Path.GetFileName(path), "SmartZip.ini", StringComparison.OrdinalIgnoreCase))
-                return Invalid("密码库不能使用 SmartZip.ini 文件本身。");
+            if (string.Equals(Path.GetFileName(path), "ArcFlow.ini", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(Path.GetFileName(path), "SmartZip.ini", StringComparison.OrdinalIgnoreCase))
+                return Invalid("密码库不能使用 ArcFlow.ini 文件本身。");
             if (FileExistsForCheck(path))
             {
                 try

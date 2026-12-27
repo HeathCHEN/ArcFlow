@@ -5,7 +5,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Media;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     internal enum AppearanceMode
     {
@@ -127,7 +127,7 @@ namespace SmartZip.Settings
             new Entry("StageUnknown", "#A0A4A8", "#7C7C7C")
         };
 
-        private static readonly string ClockFile = Environment.GetEnvironmentVariable("SMARTZIP_CLOCK_FILE");
+        private static readonly string ClockFile = Environment.GetEnvironmentVariable("ARCFLOW_CLOCK_FILE");
 
         internal static AppearanceMode Mode { get; private set; }
 
@@ -173,7 +173,7 @@ namespace SmartZip.Settings
             get { return ShouldUseDark(Mode, Now()); }
         }
 
-        // 测试可注入时钟：SMARTZIP_CLOCK_FILE 每行一个本地时间（如 2026-12-11T06:59:00）。
+        // 测试可注入时钟：ARCFLOW_CLOCK_FILE 每行一个本地时间（如 2026-12-11T06:59:00）。
         // 生产环境没有该变量时使用本机时钟；不会改系统时间。
         internal static DateTime Now()
         {

@@ -10,7 +10,7 @@ using System.Windows.Shell;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     // 一个套了自定义标题栏、可以铺满 Mica 的窗口骨架。正文放在 Body 里。
     internal sealed class ThemedWindowFrame

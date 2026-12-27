@@ -48,13 +48,13 @@ namespace ArcFlow.Core.Config
             new Entry("autoUpdate", "1"), new Entry("parallel", "0"), new Entry("copyTo", "0"),
             new Entry("copyToDir", ""), new Entry("delAfterCopy", "0"), new Entry("copyCancelCleanup", "1"),
             new Entry("winrarFallback", "1"), new Entry("winrarDir", ""), new Entry("bsdtarFallback", "1"),
-            new Entry("bsdtarExe", "%SmartZipDir%\\tar.exe"), new Entry("logMax", "100"),
+            new Entry("bsdtarExe", "%ArcFlowDir%\\tar.exe"), new Entry("logMax", "100"),
             new Entry("previewCache", "1"), new Entry("previewCacheMaxMB", "200"), new Entry("previewCacheMaxDays", "30"),
             new Entry("previewCacheMaxFiles", "200"), new Entry("previewAutoProbe", "1"), new Entry("previewMaxNested", "30"),
             new Entry("previewMaxProbeCandidates", "60"), new Entry("previewMaxEmbeddedProbes", "12"),
             new Entry("previewMaxProbeMB", "10240"), new Entry("previewPasswordBudgetSec", "15"),
             new Entry("previewPageSize", "250"), new Entry("previewMaxTreeCacheNodes", "4000"),
-            new Entry("mojibakeFix", "1"), new Entry("mojibakeExe", "%SmartZipDir%\\日文乱码处理软件.exe"),
+            new Entry("mojibakeFix", "1"), new Entry("mojibakeExe", "%ArcFlowDir%\\日文乱码处理软件.exe"),
             new Entry("watchEnabled", "0"), new Entry("watchAuto", "0"), new Entry("watchNotifyEnabled", "1"),
             new Entry("watchNotifyStartup", "1"), new Entry("watchNotifyExtractStart", "1"), new Entry("watchNotifyExtractDone", "1"),
             new Entry("watchShowChain", "0"), new Entry("watchInProgressMark", "1"), new Entry("watchSilent", "1"),
@@ -65,7 +65,7 @@ namespace ArcFlow.Core.Config
             new Entry("openZipName", "", "menu"), new Entry("unZipName", "", "menu"),
             new Entry("unZipToName", "解压到…", "menu"), new Entry("unZipHereName", "解压到当前位置", "menu"),
             new Entry("checkZipName", "检查压缩包", "menu"), new Entry("previewName", "解压前预览", "menu"),
-            new Entry("unZipCPName", "", "menu"), new Entry("panelName", "打开SmartZip控制面板", "menu"),
+            new Entry("unZipCPName", "", "menu"), new Entry("panelName", "打开ArcFlow控制面板", "menu"),
             new Entry("addZipName", "", "menu"), new Entry("add", "", "7z"), new Entry("openAdd", "", "7z"),
             new Entry("lastPass", "", "temp"), new Entry("version", "0", "temp")
         };
@@ -127,8 +127,8 @@ namespace ArcFlow.Core.Config
 
         private static void WriteNew(IniDocument doc, ConfigOptions options)
         {
-            doc.Set("set", "zipDir", "%SmartZipDir%\\7-zip");
-            doc.Set("set", "icon", options.IsCompiled ? "%SmartZipDir%\\SmartZip.exe" : "%SmartZipDir%\\ico.ico");
+            doc.Set("set", "zipDir", "%ArcFlowDir%\\7-zip");
+            doc.Set("set", "icon", options.IsCompiled ? "%ArcFlowDir%\\ArcFlow.exe" : "%ArcFlowDir%\\ico.ico");
             Set(doc, "nesting", "1");
             Set(doc, "nestingMuilt", "0");
             Set(doc, "partSkip", "1");
@@ -164,7 +164,7 @@ namespace ArcFlow.Core.Config
             Set(doc, "winrarFallback", "1");
             Set(doc, "winrarDir", "");
             Set(doc, "bsdtarFallback", "1");
-            Set(doc, "bsdtarExe", "%SmartZipDir%\\tar.exe");
+            Set(doc, "bsdtarExe", "%ArcFlowDir%\\tar.exe");
             Set(doc, "logMax", "100");
             Set(doc, "previewCache", "1");
             Set(doc, "previewCacheMaxMB", "200");
@@ -209,7 +209,7 @@ namespace ArcFlow.Core.Config
             doc.Set("menu", "unZipHereName", "解压到当前位置");
             doc.Set("menu", "checkZipName", "检查压缩包");
             doc.Set("menu", "unZipCPName", "手动指定代码页解压");
-            doc.Set("menu", "panelName", "打开SmartZip控制面板");
+            doc.Set("menu", "panelName", "打开ArcFlow控制面板");
             doc.Set("menu", "addZipName", "压缩");
             WriteList(doc, "ext", new[] { "zip", "rar", "7z", "001", "cab", "bz2", "gz", "gzip", "tar" });
             WriteList(doc, "extExp", new[] { "^\\d+$", "zi", "7", "z" });
@@ -288,13 +288,13 @@ namespace ArcFlow.Core.Config
             {
                 new[] { "openZipName", "用7-Zip打开" }, new[] { "unZipName", "智能解压" },
                 new[] { "checkZipName", "检查压缩包" }, new[] { "unZipCPName", "手动指定代码页解压" },
-                new[] { "addZipName", "压缩" }, new[] { "panelName", "打开SmartZip控制面板" }
+                new[] { "addZipName", "压缩" }, new[] { "panelName", "打开ArcFlow控制面板" }
             })
                 if (Read(doc, "menu", pair[0]) == "")
                     Set(doc, pair[0], pair[1]);
             var mi = Read(doc, "set", "mojibakeExe");
-            var mi2 = PathUtil.ToSmartZipPath(mi, options.AppDir);
-            var m = Regex.Match(mi2, "^%SmartZipDir%\\\\([^\\\\]+)\\.exe$", RegexOptions.IgnoreCase);
+            var mi2 = PathUtil.ToAppPath(mi, options.AppDir);
+            var m = Regex.Match(mi2, "^%ArcFlowDir%\\\\([^\\\\]+)\\.exe$", RegexOptions.IgnoreCase);
             if (m.Success && (m.Groups[1].Value.Contains("?") || (m.Groups[1].Value.Contains("��") && !File.Exists(PathUtil.RelativePath(mi2, options.AppDir)))))
                 Set(doc, "mojibakeExe", "");
             else if (mi2 != mi)

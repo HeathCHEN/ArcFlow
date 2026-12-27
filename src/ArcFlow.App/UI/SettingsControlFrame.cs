@@ -1,6 +1,6 @@
 using System.Windows;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     // 共享按钮模板 ControlFrame 默认会画一条底部描边（WinUI 控件下边缘）。填充式按钮
     // （主操作/快速访问/已置顶）原先靠 BorderBrush 不是 ControlStroke 来避开它；改成

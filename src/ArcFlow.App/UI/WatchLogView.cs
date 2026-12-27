@@ -12,7 +12,7 @@ using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     /// <summary>
     /// Embedded watch-history view shown at the bottom of the download-watch settings page.

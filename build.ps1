@@ -16,12 +16,11 @@ $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Re
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
 $appDir = Join-Path $root 'src\ArcFlow.App'
 $settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'
-$settingsAssemblyExe = Join-Path $artifacts 'SmartZip.Settings.exe'
 $uiFiles = @(Get-ChildItem -LiteralPath (Join-Path $appDir 'UI') -Filter '*.cs' -File | ForEach-Object FullName)
 $settingsArgs = @(
-    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsAssemblyExe",
+    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsExe",
     "/win32icon:$(Join-Path $appDir 'Resources\ico.ico')",
-    "/resource:$(Join-Path $appDir 'Resources\ico.ico'),SmartZip.ico",
+    "/resource:$(Join-Path $appDir 'Resources\ico.ico'),ArcFlow.ico",
     "/resource:$(Join-Path $appDir 'UI\SettingsStyles.xaml'),SettingsStyles.xaml",
     "/resource:$(Join-Path $appDir 'UI\SettingsControls.xaml'),SettingsControls.xaml",
     "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.txt'),ReleaseNotes.txt",
@@ -36,8 +35,6 @@ $settingsArgs = @(
 ) + $uiFiles
 & $csc @settingsArgs
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.App build failed' }
-Copy-Item -LiteralPath $settingsAssemblyExe -Destination $settingsExe -Force
-Remove-Item -LiteralPath $settingsAssemblyExe -Force -ErrorAction SilentlyContinue
 $testExe = Join-Path $artifacts 'ArcFlow.Tests.exe'
 $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\ArcFlow.Tests') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 & $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$testExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @testFiles

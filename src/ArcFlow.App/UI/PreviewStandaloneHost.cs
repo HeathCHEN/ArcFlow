@@ -7,7 +7,7 @@ using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
 using ArcFlow.Core.Passwords;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     /// <summary>
     /// ArcFlow 独立预览窗口的基础宿主：用 C# Core 读取压缩包目录并发送树/条目/状态消息。

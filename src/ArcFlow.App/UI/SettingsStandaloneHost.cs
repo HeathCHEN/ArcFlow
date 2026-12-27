@@ -7,9 +7,10 @@ using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Tasks;
+using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
 
-namespace SmartZip.Settings
+namespace ArcFlow.Settings
 {
     /// <summary>
     /// ArcFlow 独立设置窗口的本地宿主：把原 AHK SettingsPanel 的基础字段读写/状态消息迁到 C#，
@@ -30,7 +31,7 @@ namespace SmartZip.Settings
         public SettingsStandaloneHost(string appDir, Action<string[]> send)
         {
             this.appDir = appDir;
-            this.iniPath = Path.Combine(appDir, "SmartZip.ini");
+            this.iniPath = PathUtil.ConfigPath(appDir);
             this.send = send;
         }
 
@@ -54,9 +55,12 @@ namespace SmartZip.Settings
             {
                 if (entry.Key == "lastPass" || entry.Key == "version") continue;
                 var value = snapshot.Get(entry.Key);
+                value = value.Replace("%SmartZipDir%", "%ArcFlowDir%")
+                    .Replace("SmartZip.ini", "ArcFlow.ini").Replace("SmartZip.log", "ArcFlow.log")
+                    .Replace("SmartZip.exe", "ArcFlow.exe").Replace("SmartZip-Agent.md", "ArcFlow-Agent.md");
                 if (entry.Key == "panelName" && value == "打开SmartZip控制面板") value = "打开ArcFlow控制面板";
-                if (entry.Key == "icon" && string.Equals(value, "%SmartZipDir%\\SmartZip.exe", StringComparison.OrdinalIgnoreCase))
-                    value = "%SmartZipDir%\\ArcFlow.exe";
+                if (entry.Key == "icon" && string.Equals(value, "%ArcFlowDir%\\SmartZip.exe", StringComparison.OrdinalIgnoreCase))
+                    value = "%ArcFlowDir%\\ArcFlow.exe";
                 Emit("setting", entry.Key, value);
             }
             var text = snapshot.ToText();
@@ -83,14 +87,14 @@ namespace SmartZip.Settings
         {
             taskRows.Clear();
             var msg = new List<string> { "tasks", (++taskGeneration).ToString() };
-            var logPath = Path.Combine(appDir, "SmartZip.log");
+            var logPath = PathUtil.LogPath(appDir);
             var entries = new List<TaskLogEntry>();
             try
             {
                 if (File.Exists(logPath))
                 {
                     var text = File.ReadAllText(logPath, System.Text.Encoding.UTF8);
-                    foreach (var block in text.Split(new[] { TaskLogWriter.Divider }, StringSplitOptions.RemoveEmptyEntries))
+                    foreach (var block in TaskLogWriter.SplitBlocks(text))
                     {
                         var entry = TaskLog.Parse(block);
                         if (entry != null) entries.Add(entry);
@@ -324,7 +328,7 @@ namespace SmartZip.Settings
                         Emit("notice", "已清理 " + new PreviewCacheService().Clear() + " 个预览缓存文件。");
                         break;
                     case "clear-log":
-                        try { File.Delete(Path.Combine(appDir, "SmartZip.log")); } catch { }
+                        try { File.Delete(PathUtil.LogPath(appDir)); } catch { }
                         RenderTasks();
                         Emit("status", "已清空任务日志。");
                         break;
@@ -684,14 +688,14 @@ namespace SmartZip.Settings
             var ext = (Path.GetExtension(path) ?? "").TrimStart('.').ToLowerInvariant();
             if (ext != "ini") throw new InvalidOperationException("请选择 .ini 配置文件。");
             if (importing && string.Equals(Path.GetFullPath(path), Path.GetFullPath(iniPath), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("请选择程序当前使用的 SmartZip.ini 以外的文件。");
+                throw new InvalidOperationException("请选择程序当前使用的 ArcFlow.ini 以外的文件。");
             if (importing)
             {
                 if (!File.Exists(path)) throw new InvalidOperationException("找不到要导入的配置文件。");
                 var importedText = File.ReadAllText(path, System.Text.Encoding.UTF8);
                 var doc = IniDocument.FromText(path, importedText);
                 if (!doc.Has("set", "zipDir"))
-                    throw new InvalidOperationException("这个文件缺少 ArcFlow 的配置项。请选择 SmartZip.ini 或导出的配置备份。");
+                    throw new InvalidOperationException("这个文件缺少 ArcFlow 的配置项。请选择 ArcFlow.ini 或导出的配置备份。");
                 PasswordVault.Parse(importedText);
                 var backupName = "ArcFlow-导入前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
                     + Process.GetCurrentProcess().Id + ".ini";
@@ -858,7 +862,7 @@ namespace SmartZip.Settings
 
         private void HandleOpen(string key)
         {
-            if (key == "log") OpenFile(Path.Combine(appDir, "SmartZip.log"));
+            if (key == "log") OpenFile(PathUtil.LogPath(appDir));
             else if (key == "feedback") OpenDirectory(appDir);
             else OpenDirectory(appDir);
         }
