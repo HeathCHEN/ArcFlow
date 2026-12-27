@@ -54,6 +54,7 @@ namespace ArcFlow.Tests
             TestCliDetect();
             TestCliPlan();
             TestCliExtract();
+            TestCliCheck();
             TestZipProbe();
             TestPasswordLibrary();
             TestPasswordFilesAndMetadata();
@@ -801,6 +802,55 @@ namespace ArcFlow.Tests
             r = RunCli("detect", "--result=" + partialResult, Path.Combine(splitDir, "part.part1.rar"));
             Check("cli detect partial exit", r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && r.Out.Contains("\"complete\":false") && r.Out.Contains("\"missing\":[\"part.part3.rar\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliCheck()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (!File.Exists(z7))
+            {
+                Check("cli check skipped (7-Zip missing)", true);
+                return;
+            }
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "appcheck");
+            Directory.CreateDirectory(appDir);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var fx = Path.Combine(FixtureDir, "fixtures");
+
+            var res = Path.Combine(tmpDir, "t1.json");
+            var r = RunProcess(exe, appDir, "t", "--notify=off", "--result=" + res, Path.Combine(fx, "sample.zip"));
+            var sampleEsc = Path.Combine(fx, "sample.zip").Replace("\\", "\\\\");
+            Check("cli t ok", r.Exit == 0 && r.Out == "{\"version\":1,\"command\":\"t\",\"status\":\"ok\",\"tasks\":[{\"status\":\"ok\",\"sources\":[\"" + sampleEsc + "\"],\"outputs\":[],\"localOutputs\":[],\"copies\":[],\"errors\":[],\"skips\":[],\"checks\":[{\"path\":\"" + sampleEsc + "\",\"name\":\"sample.zip\",\"ok\":true,\"reason\":\"\",\"warning\":\"\",\"volumes\":1,\"size\":158}]}]}\n" && File.ReadAllText(res, Encoding.UTF8) == r.Out, "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+
+            var aes = Path.Combine(fx, "secret-aes.zip");
+            r = RunProcess(exe, appDir, "t", "--notify=off", Path.Combine(fx, "secret-aes.zip"));
+            Check("cli t encrypted no password", r.Exit == 1 && r.Out.Contains("\"ok\":false,\"reason\":\"压缩包已加密，密码库中没有可用密码\"") && r.Out.Contains("\"errors\":[{\"path\":\"" + aes.Replace("\\", "\\\\") + "\",\"message\":\"压缩包已加密，密码库中没有可用密码\"}]"), "exit=" + r.Exit + " out=" + r.Out);
+            r = RunProcess(exe, appDir, "t", "--notify=off", "--password=ArcFlowPass!", Path.Combine(fx, "secret-aes.zip"));
+            Check("cli t encrypted correct password", r.Exit == 0 && r.Out.Contains("\"ok\":true") && r.Out.Contains("\"errors\":[]"), "exit=" + r.Exit + " out=" + r.Out);
+            r = RunProcess(exe, appDir, "t", "--notify=off", "--password=wrong", Path.Combine(fx, "secret-aes.zip"));
+            Check("cli t encrypted wrong password", r.Exit == 1 && r.Out.Contains("\"ok\":false,\"reason\":\"压缩包已加密，密码库中没有可用密码\""), "exit=" + r.Exit + " out=" + r.Out);
+
+            var missDir = Path.Combine(tmpDir, "miss-check");
+            Directory.CreateDirectory(missDir);
+            File.Copy(Path.Combine(fx, "split", "part.part1.rar"), Path.Combine(missDir, "part.part1.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part2.rar"), Path.Combine(missDir, "part.part2.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part4.rar"), Path.Combine(missDir, "part.part4.rar"));
+            r = RunProcess(exe, appDir, "t", "--notify=off", Path.Combine(missDir, "part.part1.rar"));
+            Check("cli t missing split", r.Exit == 1 && r.Out.Contains("\"ok\":false,\"reason\":\"缺少分卷：part.part3.rar\"") && r.Out.Contains("\"volumes\":3"), "exit=" + r.Exit + " out=" + r.Out);
+
+            r = RunProcess(exe, appDir, "t", "--mojibake=off", Path.Combine(fx, "sample.zip"));
+            Check("cli t invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--mojibake=off"));
+            r = RunProcess(exe, appDir, "t", Path.Combine(tmpDir, "missing.zip"));
+            Check("cli t missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            r = RunProcess(exe, appDir, "t", "--result=" + Path.Combine(tmpDir, "tmiss.json"), Path.Combine(tmpDir, "missing.zip"));
+            Check("cli t missing input with result", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            r = RunProcess(exe, appDir, "t");
+            Check("cli t no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

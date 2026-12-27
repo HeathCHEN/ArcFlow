@@ -7,8 +7,10 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
+using ArcFlow.Core.Verification;
 
 namespace ArcFlow.Cli
 {
@@ -78,6 +80,8 @@ namespace ArcFlow.Cli
                 return RunExtract(rest);
             if (command == "plan")
                 return RunPlan(rest);
+            if (command == "t")
+                return RunCheck(rest);
             if (command == "info")
                 return RunInfo(rest);
             WriteStderr("SmartZip: ArcFlow CLI 尚未迁移命令：" + command + "\n");
@@ -340,6 +344,129 @@ namespace ArcFlow.Cli
                     if (writeCode != 0) return writeCode;
                 }
                 return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
+        }
+
+        private static int RunCheck(List<string> args)
+        {
+            var resultPath = "";
+            var password = "";
+            var paths = new List<string>();
+            var i = 0;
+            while (i < args.Count && args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[i++];
+                if (arg == "--") break;
+                var m = Regex.Match(arg, "^--([a-z-]+)=([^\"\\x00-\\x1F]+)$");
+                if (!m.Success || (m.Groups[1].Value != "result" && m.Groups[1].Value != "notify" && m.Groups[1].Value != "password"))
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                var key = m.Groups[1].Value;
+                var value = m.Groups[2].Value;
+                if (key == "notify")
+                {
+                    value = value.ToLowerInvariant();
+                    if (value != "on" && value != "off")
+                    {
+                        WriteStderr("SmartZip: --notify 可选值：on|off\n");
+                        return 2;
+                    }
+                }
+                else if (key == "result")
+                {
+                    var parent = Path.GetDirectoryName(value) ?? "";
+                    var ext = Path.GetExtension(value).TrimStart('.');
+                    if (!IsTaskPath(value) || ext != "json" || !Directory.Exists(parent) || File.Exists(value))
+                    {
+                        WriteStderr("SmartZip: --result 需要尚不存在的 .json 绝对路径，且父目录须已存在。\n");
+                        return 2;
+                    }
+                    resultPath = value;
+                }
+                else if (key == "password") password = value;
+            }
+            for (var k = i; k < args.Count; k++) paths.Add(args[k]);
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg))
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var selected = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg) || Directory.Exists(arg)) selected.Add(Path.GetFullPath(arg));
+                else if (resultPath != "")
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (selected.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var zipDir = config.ResolvePath("zipDir");
+                var sevenZip = Path.Combine(zipDir, "7z.exe");
+                var passwords = PasswordSession.Create(config, password, null);
+                var service = new ArchiveCheckService(config, passwords, sevenZip, null);
+                var targets = new List<KeyValuePair<string, string>>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in selected)
+                {
+                    var vol = ArchiveDetect.Volumes(file);
+                    var first = vol.First;
+                    if (!seen.Add(first)) continue;
+                    targets.Add(new KeyValuePair<string, string>(first, file));
+                }
+                var checks = new List<string>();
+                var errors = new List<string>();
+                var okCount = 0;
+                foreach (var item in targets)
+                {
+                    var result = service.Check(item.Key);
+                    var sb = new StringBuilder();
+                    sb.Append("{\"path\":").Append(ArchiveDetect.JsonString(result.Path))
+                      .Append(",\"name\":").Append(ArchiveDetect.JsonString(result.Name))
+                      .Append(",\"ok\":").Append(result.Ok ? "true" : "false")
+                      .Append(",\"reason\":").Append(ArchiveDetect.JsonString(result.Reason))
+                      .Append(",\"warning\":").Append(ArchiveDetect.JsonString(result.Warning))
+                      .Append(",\"volumes\":").Append(result.Volumes)
+                      .Append(",\"size\":").Append(result.Size).Append("}");
+                    checks.Add(sb.ToString());
+                    if (result.Ok) okCount++;
+                    else errors.Add("{\"path\":" + ArchiveDetect.JsonString(result.Path) + ",\"message\":" + ArchiveDetect.JsonString(result.Reason) + "}");
+                }
+                var taskStatus = okCount == checks.Count ? "ok" : "failed";
+                var status = taskStatus;
+                var task = "{\"status\":" + ArchiveDetect.JsonString(taskStatus)
+                    + ",\"sources\":" + JsonStringArray(selected)
+                    + ",\"outputs\":[],\"localOutputs\":[],\"copies\":[],\"errors\":[" + string.Join(",", errors.ToArray())
+                    + "],\"skips\":[],\"checks\":[" + string.Join(",", checks.ToArray()) + "]}";
+                var report = "{\"version\":1,\"command\":\"t\",\"status\":" + ArchiveDetect.JsonString(status)
+                    + ",\"tasks\":[" + task + "]}";
+                WriteStdout(report + "\n");
+                if (resultPath != "")
+                {
+                    var writeCode = FileIo.WriteResultFileAtomic(resultPath, report);
+                    if (writeCode != 0) return writeCode;
+                }
+                return status == "ok" ? 0 : 1;
             }
             catch (Exception ex)
             {
