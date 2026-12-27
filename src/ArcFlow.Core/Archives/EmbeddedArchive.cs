@@ -337,7 +337,7 @@ namespace ArcFlow.Core.Archives
             }
         }
 
-        private static EmbeddedConfirmInfo Confirm(FileStream f, long size, long offset, string type, ZipEocdCache zipCache = null)
+        internal static EmbeddedConfirmInfo Confirm(FileStream f, long size, long offset, string type, ZipEocdCache zipCache = null)
         {
             switch (type)
             {
@@ -1277,7 +1277,7 @@ namespace ArcFlow.Core.Archives
             catch { return false; }
         }
 
-        private static byte[] ReadAt(FileStream f, long pos, int count)
+        internal static byte[] ReadAt(FileStream f, long pos, int count)
         {
             if (count < 1) return new byte[0];
             var buf = new byte[count];
@@ -1295,7 +1295,7 @@ namespace ArcFlow.Core.Archives
             return trimmed;
         }
 
-        private static bool Matches(byte[] buf, int off, byte[] bytes)
+        internal static bool Matches(byte[] buf, int off, byte[] bytes)
         {
             if (off < 0 || off + bytes.Length > buf.Length) return false;
             for (var i = 0; i < bytes.Length; i++)
@@ -1350,3 +1350,4 @@ namespace ArcFlow.Core.Archives
         }
     }
 }
+

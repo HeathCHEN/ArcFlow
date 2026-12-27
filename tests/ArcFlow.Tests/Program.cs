@@ -42,6 +42,7 @@ namespace ArcFlow.Tests
             TestIniDocument();
             TestEmbeddedArchive();
             TestEmbeddedSplitAndTail();
+            TestArchiveDetectCore();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -246,6 +247,92 @@ namespace ArcFlow.Tests
             rp = EmbeddedArchive.Probe(textZ01);
             Check("small non-pk z01 not rejected", !rp.Found && rp.Failure == "no-candidate");
             try { Directory.Delete(zdir, true); } catch { }
+        }
+
+        private static void TestArchiveDetectCore()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var zip = Path.Combine(fx, "sample.zip");
+            var seven = Path.Combine(fx, "sample.7z");
+            var rar5 = Path.Combine(fx, "sample-rar5.rar");
+            var rar5hp = Path.Combine(fx, "sample-rar5-hp.rar");
+            var rar5r32 = Path.Combine(fx, "sample-rar5.r32");
+            var polyZip = Path.Combine(fx, "polyglot.zip.mp4");
+            var poly7z = Path.Combine(fx, "polyglot.7z.bin");
+
+            Eq("magic zip", "ZIP", ArchiveDetect.MagicFormat(zip));
+            Eq("magic 7z", "7z", ArchiveDetect.MagicFormat(seven));
+            Eq("magic rar5", "RAR5", ArchiveDetect.MagicFormat(rar5));
+            Eq("magic rar5 hp", "RAR5", ArchiveDetect.MagicFormat(rar5hp));
+            Eq("magic rar5 r32", "RAR5", ArchiveDetect.MagicFormat(rar5r32));
+            Eq("magic polyglot zip", "ZIP", ArchiveDetect.MagicFormat(polyZip));
+            Eq("magic polyglot 7z bin", "", ArchiveDetect.MagicFormat(poly7z));
+
+            var d = Path.GetDirectoryName(TempPath("x"));
+            Func<string, byte[], string> mk = (name, bytes) =>
+            {
+                var p = Path.Combine(d, name);
+                File.WriteAllBytes(p, bytes);
+                return p;
+            };
+            Eq("magic zstd", "zstd", ArchiveDetect.MagicFormat(mk("a.zst", new byte[] { 0x28, 0xB5, 0x2F, 0xFD })));
+            Eq("magic lz4", "lz4", ArchiveDetect.MagicFormat(mk("a.lz4", new byte[] { 0x04, 0x22, 0x4D, 0x18 })));
+            Eq("magic xz", "xz", ArchiveDetect.MagicFormat(mk("a.xz", new byte[] { 0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00 })));
+            Eq("magic gzip", "gzip", ArchiveDetect.MagicFormat(mk("a.gz", new byte[] { 0x1F, 0x8B, 0x08 })));
+            Eq("magic bzip2", "bzip2", ArchiveDetect.MagicFormat(mk("a.bz2", new byte[] { 0x42, 0x5A, 0x68, 0x39 })));
+            Eq("magic cab", "CAB", ArchiveDetect.MagicFormat(mk("a.cab", new byte[] { 0x4D, 0x53, 0x43, 0x46 })));
+            var tarBytes = new byte[512];
+            Encoding.ASCII.GetBytes("ustar").CopyTo(tarBytes, 257);
+            Eq("magic tar", "tar", ArchiveDetect.MagicFormat(mk("a.tar", tarBytes)));
+            var isoBytes = new byte[32774];
+            Encoding.ASCII.GetBytes("CD001").CopyTo(isoBytes, 32769);
+            Eq("magic iso", "ISO", ArchiveDetect.MagicFormat(mk("a.iso", isoBytes)));
+            Eq("magic brotli ext", "brotli", ArchiveDetect.MagicFormat(mk("a.br", new byte[] { 1, 2, 3 })));
+
+            Eq("expected ext zip", "ZIP", ArchiveDetect.ExpectedFormatForExt("apk"));
+            Eq("expected ext rar", "RAR", ArchiveDetect.ExpectedFormatForExt("rar"));
+            Eq("expected ext tgz", "gzip", ArchiveDetect.ExpectedFormatForExt("tgz"));
+            Eq("expected ext tbz2", "bzip2", ArchiveDetect.ExpectedFormatForExt("tbz2"));
+            Eq("expected ext zst", "zstd", ArchiveDetect.ExpectedFormatForExt("zst"));
+            Eq("expected ext br", "brotli", ArchiveDetect.ExpectedFormatForExt("br"));
+            Eq("expected ext unknown", "", ArchiveDetect.ExpectedFormatForExt("xyz"));
+            Check("format matches rar family", ArchiveDetect.FormatMatches("RAR", "RAR5") && ArchiveDetect.FormatMatches("RAR", "RAR4"));
+            Check("format matches zip", ArchiveDetect.FormatMatches("ZIP", "ZIP") && !ArchiveDetect.FormatMatches("ZIP", "7z"));
+            Check("format matches empty", ArchiveDetect.FormatMatches("", "7z") && ArchiveDetect.FormatMatches("ZIP", ""));
+
+            var ie = ArchiveDetect.ProbeEmbeddedInfo(zip);
+            Check("embedded info native", !ie.Found && ie.Native && ie.Format == "ZIP" && ie.Offset == 0 && ie.End == new FileInfo(zip).Length && ie.EndKnown && ie.Failure == "none" && ie.Reason == "文件本身是完整压缩包（偏移 0），未单独扫描内嵌包");
+            ie = ArchiveDetect.ProbeEmbeddedInfo(polyZip);
+            Check("embedded info polyglot zip", ie.Found && !ie.Native && ie.Format == "ZIP" && ie.Offset == 4096 && ie.End == new FileInfo(polyZip).Length && ie.Failure == "none" && ie.Reason == "发现内嵌/隐藏压缩包 ZIP（偏移 4096，结束 " + new FileInfo(polyZip).Length + "）");
+            ie = ArchiveDetect.ProbeEmbeddedInfo(poly7z);
+            Check("embedded info polyglot 7z", ie.Found && ie.Format == "7z" && ie.Offset == 100 && ie.End == new FileInfo(poly7z).Length && ie.Candidates == 1);
+            var junk = mk("junk.bin", Encoding.ASCII.GetBytes("plain text, no archive here at all"));
+            ie = ArchiveDetect.ProbeEmbeddedInfo(junk);
+            Check("embedded info no candidate", !ie.Found && ie.Failure == "no-candidate" && ie.Reason == "未发现内嵌压缩包");
+
+            // Synthetic PE with ZIP overlay + 7-Zip SFX marker.
+            var zipBytes = File.ReadAllBytes(zip);
+            const int overlay = 1024;
+            var peBytes = new byte[overlay + zipBytes.Length];
+            peBytes[0] = (byte)'M'; peBytes[1] = (byte)'Z';
+            BitConverter.GetBytes((uint)64).CopyTo(peBytes, 0x3C);
+            peBytes[64] = (byte)'P'; peBytes[65] = (byte)'E';
+            BitConverter.GetBytes((ushort)1).CopyTo(peBytes, 64 + 6);
+            BitConverter.GetBytes((ushort)224).CopyTo(peBytes, 64 + 20);
+            BitConverter.GetBytes((ushort)0x10B).CopyTo(peBytes, 64 + 24);
+            BitConverter.GetBytes((uint)0x200).CopyTo(peBytes, 64 + 24 + 224 + 16);
+            BitConverter.GetBytes((uint)0x200).CopyTo(peBytes, 64 + 24 + 224 + 20);
+            Encoding.ASCII.GetBytes("7-Zip SFX").CopyTo(peBytes, 0x100);
+            Array.Copy(zipBytes, 0, peBytes, overlay, zipBytes.Length);
+            var sfxPath = mk("sample-sfx.exe", peBytes);
+            Check("pe detection", ArchiveDetect.IsPeFile(sfxPath) && !ArchiveDetect.IsPeFile(zip));
+            var layout = ArchiveDetect.PeLayout(sfxPath);
+            Check("pe layout overlay", layout != null && layout.Size == peBytes.Length && layout.Overlay == overlay && layout.EndLimit == peBytes.Length);
+            Check("sfx candidate", ArchiveDetect.SfxCandidate(sfxPath) != null);
+            var sfx = ArchiveDetect.SfxInfo(sfxPath);
+            Check("sfx info", sfx != null && sfx.Found && sfx.Format == "ZIP" && sfx.Offset == overlay && sfx.End == peBytes.Length && sfx.EndKnown && !sfx.Encrypted && sfx.Sfx && sfx.SfxStub == "7-Zip SFX");
+            Check("sfx archive file", ArchiveDetect.IsArchiveFile(sfxPath) && !ArchiveDetect.IsArchiveFile(junk));
+            try { Directory.Delete(d, true); } catch { }
         }
 
         private static void TestConfigFreshParity()
