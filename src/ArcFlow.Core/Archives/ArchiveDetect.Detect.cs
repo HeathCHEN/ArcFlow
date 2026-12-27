@@ -94,6 +94,7 @@ namespace ArcFlow.Core.Archives
         public string Path = "";
         public bool Folder;
         public long Size;
+        public string Time = "";
         public bool Encrypted;
     }
 
@@ -430,7 +431,7 @@ namespace ArcFlow.Core.Archives
             return item;
         }
 
-        private static DetectListingData ReadDetectListing(string sevenZipExe, string target, PasswordSession passwords)
+        internal static DetectListingData ReadDetectListing(string sevenZipExe, string target, PasswordSession passwords)
         {
             var data = new DetectListingData();
             if (string.IsNullOrEmpty(sevenZipExe) || !File.Exists(sevenZipExe))
@@ -505,6 +506,10 @@ namespace ArcFlow.Core.Archives
                 else if (current != null && line.StartsWith("Encrypted = ", StringComparison.Ordinal))
                 {
                     current.Encrypted = line.Substring(12).Trim() == "+";
+                }
+                else if (current != null && line.StartsWith("Modified = ", StringComparison.Ordinal))
+                {
+                    current.Time = line.Substring(11).Trim();
                 }
             }
             if (current != null && current.Path != "") data.Entries.Add(current);

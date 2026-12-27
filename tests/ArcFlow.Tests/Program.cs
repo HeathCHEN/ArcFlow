@@ -58,6 +58,7 @@ namespace ArcFlow.Tests
             TestCliPlan();
             TestCliExtract();
             TestCliCompress();
+            TestCliList();
             TestCliCopy();
             TestCliCheck();
             TestZipProbe();
@@ -963,6 +964,50 @@ namespace ArcFlow.Tests
             Check("a missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
             r = RunProcess(exe, srcDir, "a", "--output=" + outDir, Path.Combine(tmpDir, "missing.txt"));
             Check("a missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliList()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (!File.Exists(z7))
+            {
+                Check("cli list skipped (7-Zip missing)", true);
+                return;
+            }
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "applist");
+            Directory.CreateDirectory(appDir);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var sample = Path.Combine(fx, "sample.zip");
+            var sampleEsc = sample.Replace("\\", "\\\\");
+            var r = RunProcess(exe, appDir, "list", sample);
+            var expected = "{\"version\":1,\"command\":\"list\",\"status\":\"ok\",\"tasks\":[{\"status\":\"ok\",\"sources\":[\"" + sampleEsc + "\"],\"outputs\":[],\"localOutputs\":[],\"copies\":[],\"errors\":[],\"skips\":[],\"listing\":{\"archive\":\"" + sampleEsc + "\",\"readable\":true,\"encrypted\":false,\"locked\":false,\"incomplete\":false,\"files\":1,\"folders\":0,\"bytes\":14,\"totalEntries\":1,\"returnedEntries\":1,\"truncated\":false,\"entries\":[{\"path\":\"a.txt\",\"folder\":false,\"size\":14,\"time\":\"2026-12-28 01:03:11\",\"encrypted\":false}]}}]}\n";
+            Check("cli list sample exact", r.Exit == 0 && r.Out == expected && r.Err == "", "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            r = RunProcess(exe, appDir, "list", Path.Combine(fx, "secret-aes.zip"));
+            Check("cli list encrypted", r.Exit == 0 && r.Out.Contains("\"encrypted\":true,\"locked\":false") && r.Out.Contains("\"path\":\"secret.txt\"") && r.Out.Contains("\"encrypted\":true}]"), "out=" + r.Out);
+            r = RunProcess(exe, appDir, "list", Path.Combine(fx, "nested.zip"));
+            Check("cli list nested", r.Exit == 0 && r.Out.Contains("\"bytes\":164") && r.Out.Contains("\"path\":\"inner.zip\""));
+            r = RunProcess(exe, appDir, "list", "--limit=1", Path.Combine(fx, "multi.zip"));
+            Check("cli list limit truncates", r.Exit == 0 && r.Out.Contains("\"totalEntries\":2,\"returnedEntries\":1,\"truncated\":true") && r.Out.Contains("\"entries\":[{\"path\":\"a.txt\""), "out=" + r.Out);
+            var missDir = Path.Combine(tmpDir, "miss-list");
+            Directory.CreateDirectory(missDir);
+            File.Copy(Path.Combine(fx, "split", "part.part1.rar"), Path.Combine(missDir, "part.part1.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part2.rar"), Path.Combine(missDir, "part.part2.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part4.rar"), Path.Combine(missDir, "part.part4.rar"));
+            var missFirst = Path.Combine(missDir, "part.part1.rar");
+            r = RunProcess(exe, appDir, "list", missFirst);
+            Check("cli list missing split", r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"") && r.Out.Contains("\"errors\":[{\"path\":\"" + missFirst.Replace("\\", "\\\\") + "\",\"message\":\"缺少分卷：part.part3.rar\"}]") && !r.Out.Contains("\"listing\""), "exit=" + r.Exit + " out=" + r.Out);
+            r = RunProcess(exe, appDir, "list", "--limit=1000001", sample);
+            Check("cli list invalid limit", r.Exit == 2 && r.Err.Contains("SmartZip: --limit 需要 0 到 1000000 的整数（0 表示不限制）。"));
+            r = RunProcess(exe, appDir, "list", "--bad=x", sample);
+            Check("cli list invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"));
+            r = RunProcess(exe, appDir, "list", Path.Combine(tmpDir, "missing.zip"));
+            Check("cli list missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
