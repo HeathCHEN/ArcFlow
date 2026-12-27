@@ -7,6 +7,7 @@ using System.Text;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Tests
@@ -51,6 +52,7 @@ namespace ArcFlow.Tests
             TestZipProbe();
             TestPasswordLibrary();
             TestPasswordVault();
+            TestPipelineEngine();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -627,6 +629,113 @@ namespace ArcFlow.Tests
             tampered[tampered.Length - 1] ^= 0xFF;
             var tamperedVault = new VaultData { Mode = vault.Mode, Salt = vault.Salt, Id = vault.Id, Data = tampered };
             Check("vault tampered rejected", ThrowsMessage(() => PasswordVault.Open(tamperedVault, cred), "解锁密码不正确，或加密文件已损坏。"));
+        }
+
+        private sealed class TestFrame : PipelineFrame
+        {
+            public string Name = "";
+            public TestFrame(string name) { Name = name; }
+        }
+
+        private sealed class TestCtx
+        {
+            public List<string> Log = new List<string>();
+        }
+
+        private sealed class TestObserver : IPipelineObserver
+        {
+            public List<string> Events = new List<string>();
+            public Dictionary<string, List<string>> StepsByFrame = new Dictionary<string, List<string>>();
+            public void Event(string eventName, PipelineFrame frame, PipelineStepMarker step)
+            {
+                var f = frame as TestFrame;
+                Events.Add(eventName + (f != null ? ":" + f.Name : "") + (step != null ? ":" + step.Id : ""));
+            }
+            public void Steps(PipelineFrame frame, IList<string> stepIds)
+            {
+                var f = frame as TestFrame;
+                if (f != null) StepsByFrame[f.Name] = new List<string>(stepIds);
+            }
+        }
+
+        private static void TestPipelineEngine()
+        {
+            var pipe = new Pipeline<TestCtx, TestFrame>("test");
+            pipe.Add("late", 20, (c, f) => c.Log.Add(f.Name + ":late-down"), (c, f) => c.Log.Add(f.Name + ":late-up"));
+            pipe.Add("early1", 10, (c, f) => c.Log.Add(f.Name + ":early1-down"), (c, f) => c.Log.Add(f.Name + ":early1-up"));
+            pipe.Add("early2", 10, (c, f) => c.Log.Add(f.Name + ":early2-down"), (c, f) => c.Log.Add(f.Name + ":early2-up"));
+            pipe.Add("guard", 1, null, (c, f) => c.Log.Add(f.Name + ":guard-up"));
+            pipe.Add("gated", 5, (c, f) => c.Log.Add(f.Name + ":gated-down"), (c, f) => c.Log.Add(f.Name + ":gated-up"),
+                (c, f) => f.Name != "child2");
+
+            var root = new TestFrame("root");
+            var child1 = new TestFrame("child1");
+            var child2 = new TestFrame("child2");
+            root.Children.Add(child1);
+            root.Children.Add(child2);
+            var ctx = new TestCtx();
+            var obs = new TestObserver();
+            pipe.Run(ctx, root, obs);
+            var expected = new List<string>
+            {
+                "root:guard-up? no", // placeholder removed below
+            };
+            expected.Clear();
+            expected.AddRange(new[]
+            {
+                "root:guard-noop", // guard down is null; only up logged later
+            });
+            expected.Clear();
+            expected.Add("root:gated-down");
+            expected.Add("root:early1-down");
+            expected.Add("root:early2-down");
+            expected.Add("root:late-down");
+            expected.Add("child1:gated-down");
+            expected.Add("child1:early1-down");
+            expected.Add("child1:early2-down");
+            expected.Add("child1:late-down");
+            expected.Add("child1:late-up");
+            expected.Add("child1:early2-up");
+            expected.Add("child1:early1-up");
+            expected.Add("child1:gated-up");
+            expected.Add("child1:guard-up");
+            expected.Add("child2:early1-down");
+            expected.Add("child2:early2-down");
+            expected.Add("child2:late-down");
+            expected.Add("child2:late-up");
+            expected.Add("child2:early2-up");
+            expected.Add("child2:early1-up");
+            expected.Add("child2:guard-up");
+            expected.Add("root:late-up");
+            expected.Add("root:early2-up");
+            expected.Add("root:early1-up");
+            expected.Add("root:gated-up");
+            expected.Add("root:guard-up");
+            Check("pipeline order/onion/stop-free", string.Join("|", ctx.Log.ToArray()) == string.Join("|", expected.ToArray()), string.Join("|", ctx.Log.ToArray()));
+            Check("pipeline observer steps", obs.StepsByFrame["root"].Count == 5 && obs.StepsByFrame["child2"].Count == 4 && obs.StepsByFrame["child2"][0] == "guard" && obs.StepsByFrame["root"][0] == "guard");
+            Check("pipeline observer events", obs.Events[0] == "run-start" && obs.Events[obs.Events.Count - 1] == "run-done" && obs.Events.Contains("frame-done:child1") && obs.Events.Contains("frame-done:root") && obs.Events.Contains("step-down-start:root:gated") && obs.Events.Contains("step-up-done:root:guard"));
+
+            // Stop after step2: remaining down skipped, entered ups run, children still processed.
+            var stopPipe = new Pipeline<TestCtx, TestFrame>("stop");
+            stopPipe.Add("s1", 1, (c, f) => c.Log.Add(f.Name + ":s1-down"), (c, f) => c.Log.Add(f.Name + ":s1-up"));
+            stopPipe.Add("s2", 2, (c, f) => { c.Log.Add(f.Name + ":s2-down"); f.Stop = true; }, (c, f) => c.Log.Add(f.Name + ":s2-up"));
+            stopPipe.Add("s3", 3, (c, f) => c.Log.Add(f.Name + ":s3-down"), (c, f) => c.Log.Add(f.Name + ":s3-up"));
+            var stopRoot = new TestFrame("stop-root");
+            var stopChild = new TestFrame("stop-child");
+            stopRoot.Children.Add(stopChild);
+            var stopCtx = new TestCtx();
+            stopPipe.Run(stopCtx, stopRoot);
+            var stopExpected = new[]
+            {
+                "stop-root:s1-down", "stop-root:s2-down",
+                "stop-child:s1-down", "stop-child:s2-down",
+                "stop-child:s2-up", "stop-child:s1-up",
+                "stop-root:s2-up", "stop-root:s1-up"
+            };
+            Check("pipeline stop semantics", string.Join("|", stopCtx.Log.ToArray()) == string.Join("|", stopExpected), string.Join("|", stopCtx.Log.ToArray()));
+            Check("pipeline active steps stable", string.Join(",", pipe.ActiveSteps(ctx, root).Select(s => s.Id).ToArray()) == "guard,gated,early1,early2,late");
+            var skippedFrame = new TestFrame("child2");
+            Check("pipeline when filter", string.Join(",", pipe.ActiveSteps(ctx, skippedFrame).Select(s => s.Id).ToArray()) == "guard,early1,early2,late");
         }
 
         private static void TestConfigFreshParity()
