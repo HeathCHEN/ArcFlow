@@ -15,6 +15,7 @@ using ArcFlow.Core.Preview;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
+using Microsoft.Win32;
 
 namespace ArcFlow.Tests
 {
@@ -72,6 +73,7 @@ namespace ArcFlow.Tests
             TestPreviewCache();
             TestWatchStateStore();
             TestWatchVolumes();
+            TestWatchOwnership();
             TestPreviewProbePolicy();
             TestMojibake();
             TestTaskLog();
@@ -1699,6 +1701,67 @@ namespace ArcFlow.Tests
             Check("watch volume fingerprint changes", WatchVolumes.VolumeGroupFingerprint(f, "RAR5") != fp1);
             Check("watch volume fingerprint fallback member", WatchVolumes.VolumeGroupFingerprint(Path.Combine(tmpDir, "missing.rar"), "RAR5", new[] { f }) == "rar5|9|" + WatchVolumes.VolumeFileCrc(f));
             Check("watch volume fingerprint missing", WatchVolumes.VolumeGroupFingerprint(Path.Combine(tmpDir, "missing.rar"), "RAR5") == "");
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestWatchOwnership()
+        {
+            var parts = WatchOwnership.VersionParts("4.16.0");
+            Check("watch version parts", parts.Count == 4 && parts[0] == 4 && parts[1] == 16 && parts[2] == 0 && parts[3] == 0);
+            var parts2 = WatchOwnership.VersionParts(" 5.2b ");
+            Check("watch version parts partial", parts2[0] == 5 && parts2[1] == 2 && parts2[2] == 0);
+            Check("watch compare version", WatchOwnership.CompareVersion("4.16.0", 100, "4.15.9", 999) > 0 && WatchOwnership.CompareVersion("4.16.0", 100, "4.16.0", 174) < 0 && WatchOwnership.CompareVersion("4.16.0", 174, "4.16", 0) == 0 && WatchOwnership.CompareVersion("4.16.0", 174, "4.16.1", 0) < 0);
+            Eq("watch owner text null", "未知", WatchOwnership.OwnerText(null));
+            var owner = new WatchOwnerInfo { Version = "4.16.0", Build = 174, Pid = 1234 };
+            Eq("watch owner text full", "4.16.0 (build 174) PID 1234", WatchOwnership.OwnerText(owner));
+            Eq("watch owner text version", "4.16.0 PID 1234", WatchOwnership.OwnerText(new WatchOwnerInfo { Version = "4.16.0", Pid = 1234 }));
+            Eq("watch mutex name", "Local\\SmartZip.Watch", WatchOwnership.MutexName);
+            Eq("watch arbiter mutex name", "Local\\SmartZip.Watch.Arbiter", WatchOwnership.ArbiterMutexName);
+            Check("watch watcher process", WatchOwnership.IsWatcherProcess(Process.GetCurrentProcess().Id) && !WatchOwnership.IsWatcherProcess(0) && !WatchOwnership.IsWatcherProcess(999999));
+
+            // Backup/restore owner registry value so real user data is untouched.
+            object oldValue = null;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(WatchOwnership.OwnerRegKey))
+                    if (key != null) oldValue = key.GetValue("Owner");
+            }
+            catch { }
+            try
+            {
+                WatchOwnership.ClearOwner();
+                Check("watch owner write", WatchOwnership.WriteOwner("9.9.9", 42));
+                var read = WatchOwnership.ReadOwner();
+                Check("watch owner read", read != null && read.Version == "9.9.9" && read.Build == 42 && read.Pid == Process.GetCurrentProcess().Id && !read.Legacy && read.Exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase), read == null ? "null" : read.Version + "|" + read.Pid);
+                WatchOwnership.ClearOwner(Process.GetCurrentProcess().Id + 1);
+                Check("watch owner clear expected pid mismatch", WatchOwnership.ReadOwner() != null);
+                WatchOwnership.ClearOwner(Process.GetCurrentProcess().Id);
+                Check("watch owner clear matching", WatchOwnership.ReadOwner() == null);
+            }
+            finally
+            {
+                try
+                {
+                    using (var key = Registry.CurrentUser.CreateSubKey(WatchOwnership.OwnerRegKey))
+                    {
+                        if (oldValue != null) key.SetValue("Owner", oldValue, RegistryValueKind.String);
+                        else key.DeleteValue("Owner", false);
+                    }
+                }
+                catch { }
+            }
+
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var globalDir = Path.Combine(tmpDir, "globalwatch");
+            Directory.CreateDirectory(globalDir);
+            File.WriteAllText(Path.Combine(globalDir, "watch.pid"), Process.GetCurrentProcess().Id.ToString());
+            var legacy = WatchOwnership.LegacyOwner(globalDir);
+            Check("watch legacy owner", legacy != null && legacy.Pid == Process.GetCurrentProcess().Id && legacy.Legacy);
+            WatchOwnership.ClearGlobalPid(globalDir, Process.GetCurrentProcess().Id + 1);
+            Check("watch clear global pid mismatch", File.Exists(Path.Combine(globalDir, "watch.pid")));
+            WatchOwnership.ClearGlobalPid(globalDir, Process.GetCurrentProcess().Id);
+            Check("watch clear global pid", !File.Exists(Path.Combine(globalDir, "watch.pid")));
+            Check("watch global data dir", WatchOwnership.GlobalDataDir().EndsWith("\\SmartZip", StringComparison.OrdinalIgnoreCase));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
