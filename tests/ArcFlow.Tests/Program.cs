@@ -23,10 +23,24 @@ namespace ArcFlow.Tests
             Check(name, EqualityComparer<T>.Default.Equals(expected, actual), "expected=[" + expected + "] actual=[" + actual + "]");
         }
 
+        private static string FixtureDir
+        {
+            get { return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tests")); }
+        }
+
+        private static string TempPath(string name)
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "arcflow-tests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, name);
+        }
+
         private static int Main()
         {
             TestPathUtil();
             TestIniDocument();
+            TestConfigFreshParity();
+            TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
             return failures == 0 ? 0 : 1;
         }
@@ -50,13 +64,6 @@ namespace ArcFlow.Tests
             Eq("relative abs", @"D:\x\a.txt", PathUtil.RelativePath("D:\\x\\a.txt", appDir));
             Eq("relative empty", "", PathUtil.RelativePath(" \t\u3000", appDir));
             Environment.SetEnvironmentVariable("ARCFLOW_TEST_ENV", null);
-        }
-
-        private static string TempPath(string name)
-        {
-            var dir = Path.Combine(Path.GetTempPath(), "arcflow-tests-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
-            return Path.Combine(dir, name);
         }
 
         private static void TestIniDocument()
@@ -84,23 +91,82 @@ namespace ArcFlow.Tests
             doc2.Save();
             var doc3 = IniDocument.Load(path);
             Check("ini delete key", !doc3.Has("set", "newKey"));
-            // Encoding compatibility: UTF-16 and UTF-8 BOM input.
             var utf16 = TempPath("utf16.ini");
             File.WriteAllBytes(utf16, Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("[set]\r\na=中文\r\n")).ToArray());
             Eq("ini read utf16", "中文", IniDocument.Load(utf16).Get("set", "a"));
             var bom = TempPath("bom.ini");
             File.WriteAllBytes(bom, Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("[set]\r\na=值\r\n")).ToArray());
             Eq("ini read utf8 bom", "值", IniDocument.Load(bom).Get("set", "a"));
-            // No file -> empty document.
             var missing = TempPath("none.ini");
             File.Delete(missing);
             var empty = IniDocument.Load(missing);
             Eq("ini missing default", "d", empty.Get("set", "x", "d"));
-            // Cleanup temp folders.
             foreach (var p in new[] { path, utf16, bom })
             {
                 try { Directory.Delete(Path.GetDirectoryName(p), true); } catch { }
             }
         }
+
+        private static List<string> SemanticLines(string path, bool skipPasswordSections)
+        {
+            var lines = new List<string>();
+            var section = "";
+            foreach (var line in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                if (line.Length == 0) continue;
+                if (line.StartsWith("[", StringComparison.Ordinal) && line.EndsWith("]", StringComparison.Ordinal))
+                {
+                    section = line.Substring(1, line.Length - 2);
+                    if (skipPasswordSections && (section == "password" || section.StartsWith("password", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    lines.Add(line);
+                    continue;
+                }
+                if (skipPasswordSections && (section == "password" || section.StartsWith("password", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                lines.Add(line);
+            }
+            return lines;
+        }
+
+        private static void CompareFiles(string name, string expectedPath, string actualPath, bool skipPassword)
+        {
+            var expected = SemanticLines(expectedPath, skipPassword);
+            var actual = SemanticLines(actualPath, skipPassword);
+            var firstDiff = -1;
+            var n = Math.Max(expected.Count, actual.Count);
+            for (var i = 0; i < n; i++)
+            {
+                var e = i < expected.Count ? expected[i] : "<EOF>";
+                var a = i < actual.Count ? actual[i] : "<EOF>";
+                if (e != a) { firstDiff = i; break; }
+            }
+            Check(name, firstDiff < 0, firstDiff < 0 ? "" : ("line " + firstDiff + " expected=[" + (firstDiff < expected.Count ? expected[firstDiff] : "<EOF>") + "] actual=[" + (firstDiff < actual.Count ? actual[firstDiff] : "<EOF>") + "]"));
+        }
+
+        private static void TestConfigFreshParity()
+        {
+            var path = TempPath("fresh.ini");
+            File.Delete(path);
+            ConfigBootstrapper.LoadOrCreate(path, new ConfigOptions(@"C:\Apps\ArcFlow", true, 174));
+            CompareFiles("config fresh parity with SmartZip 4.16", Path.Combine(FixtureDir, "SmartZip416-fresh.ini"), path, true);
+            try { Directory.Delete(Path.GetDirectoryName(path), true); } catch { }
+        }
+
+        private static void TestConfigLegacyMigrationParity()
+        {
+            var path = TempPath("legacy.ini");
+            File.Copy(Path.Combine(FixtureDir, "SmartZip416-legacy-input.ini"), path, true);
+            ConfigBootstrapper.LoadOrCreate(path, new ConfigOptions(@"C:\Apps\ArcFlow", true, 174));
+            CompareFiles("config legacy migration parity with SmartZip 4.16", Path.Combine(FixtureDir, "SmartZip416-legacy-expected.ini"), path, true);
+            var doc = IniDocument.Load(path);
+            Eq("legacy custom key preserved", "keepme", doc.Get("set", "customKey"));
+            Eq("legacy renameExt cleared", "", doc.Get("renameExt", "1"));
+            Eq("legacy passFiles migrated", @"C:\Vaults\pass.txt", doc.Get("passFiles", "1"));
+            Eq("legacy watchDirs migrated", @"C:\WatchDir", doc.Get("watchDirs", "1"));
+            Eq("legacy version updated", "174", doc.Get("temp", "version"));
+            try { Directory.Delete(Path.GetDirectoryName(path), true); } catch { }
+        }
     }
 }
+
