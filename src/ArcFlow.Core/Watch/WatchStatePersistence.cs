@@ -297,6 +297,93 @@ namespace ArcFlow.Core.Watch
             return info;
         }
 
+        public static string ModeName(bool silent, bool english = false)
+        {
+            if (english) return silent ? "Silent background" : "Show extraction flow";
+            return silent ? "静默后台" : "展示解压流程";
+        }
+
+        public static string ModeStatusText(bool silent, bool english = false)
+        {
+            if (english) return silent ? "Silent background extraction (no progress/result windows)" : "Show extraction flow normally";
+            return silent ? "静默解压（不显示进度/结果窗口）" : "按正常流程展示解压流程";
+        }
+
+        public static string StatusText(bool english, bool enabled, bool watchAuto, int interval, bool silent, bool running,
+            WatchOwnerInfo owner, WatchModeData modeInfo, string currentVersion, int currentBuild,
+            IEnumerable<string> watchDirs, WatchProgressInfo progress = null)
+        {
+            var dirs = watchDirs != null ? new List<string>(watchDirs) : new List<string>();
+            if (!enabled)
+                return english
+                    ? "Disabled. Enable and save to watch in the background on Windows sign-in."
+                    : "未启用。开启并保存后，登录 Windows 时会自动在后台监视。";
+            if (dirs.Count == 0)
+                return english ? "Enabled, but no folders have been added." : "已启用，但还没有添加要监视的文件夹。";
+            var valid = new List<string>();
+            var missing = new List<string>();
+            foreach (var dir in dirs)
+            {
+                if (Directory.Exists(dir)) valid.Add(dir);
+                else missing.Add(dir);
+            }
+            if (valid.Count == 0)
+                return (english ? "Enabled, but watched folders do not exist: " : "已启用，但监视文件夹不存在：")
+                    + JoinWatchDirs(missing);
+            if (owner != null && !string.IsNullOrEmpty(owner.Version)
+                && WatchOwnership.CompareVersion(currentVersion, currentBuild, owner.Version, owner.Build) < 0)
+            {
+                return english
+                    ? "Running: download watch is provided by newer SmartZip " + owner.Version + "; this version does not start a duplicate watcher."
+                    : "运行中：由较新的 SmartZip " + owner.Version + " 提供下载监视；本版本不重复启动。";
+            }
+            if (!running)
+                return english
+                    ? "Enabled, but the watcher is not running. It will start after saving settings or signing in again."
+                    : "已启用，但监视进程未运行。保存设置或重新登录后会启动。";
+            var mode = modeInfo != null ? modeInfo.Mode : "";
+            var degraded = modeInfo != null ? modeInfo.Degraded : new List<string>();
+            var modeStatus = ModeStatusText(silent, english);
+            var autoText = english
+                ? (watchAuto ? "Auto-extract: " + modeStatus : "Prompt when found; after confirmation: " + modeStatus)
+                : (watchAuto ? "自动解压：" + modeStatus : "发现后提示；确认后：" + modeStatus);
+            var detail = english ? "check every " + interval + " s; " + autoText : "每 " + interval + " 秒检查；" + autoText;
+            var modeLabel = "";
+            if (mode == "realtime")
+            {
+                if (english)
+                {
+                    modeLabel = "Real-time watch: ";
+                    detail = "directory changes trigger immediately, full fallback scan every " + interval + " s; " + autoText;
+                }
+                else
+                {
+                    modeLabel = "实时监视：";
+                    detail = "目录变更立即触发，每 " + interval + " 秒兜底扫描；" + autoText;
+                }
+            }
+            else if (mode == "polling")
+            {
+                modeLabel = english ? "Fallback polling (network path or event notifications unavailable): "
+                    : "降级轮询（网络路径或事件通知不可用）：";
+            }
+            else if (mode == "mixed")
+            {
+                modeLabel = english ? "Real-time watch + fallback polling" : "实时监视 + 降级轮询";
+                if (degraded.Count > 0)
+                    modeLabel += english ? " (fallback: " + JoinWatchDirs(degraded) + ")" : "（降级：" + JoinWatchDirs(degraded) + "）";
+                modeLabel += english ? ": " : "：";
+            }
+            var text = english
+                ? "Running: " + modeLabel + JoinWatchDirs(valid) + " (" + detail + ")"
+                : "运行中：" + modeLabel + JoinWatchDirs(valid) + "（" + detail + "）";
+            if (missing.Count > 0)
+                text += (english ? "; ignoring missing folders: " : "；忽略不存在的文件夹：") + JoinWatchDirs(missing);
+            var progressText = ProgressText(progress, english);
+            if (progressText != "") text += (english ? "; " : "；") + progressText;
+            return text;
+        }
+
         public static string ProgressText(WatchProgressInfo info, bool english = false)
         {
             if (info == null || !info.Active) return "";

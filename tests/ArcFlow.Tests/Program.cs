@@ -1827,6 +1827,23 @@ namespace ArcFlow.Tests
             Check("watch prune state", removed == 3 && loaded.Items.Count == 2 && loaded.Outputs.Count == 1 && loaded.Items.ContainsKey(WatchStateStore.PathKey(item2Path)) && loaded.Outputs.ContainsKey(WatchStateStore.PathKey(outPath)), "removed=" + removed + " items=" + loaded.Items.Count + " outputs=" + loaded.Outputs.Count);
             Check("watch path unavailable root", store.PathUnavailable(Path.Combine(tmpDir, "x"), new List<KeyValuePair<string, bool>> { new KeyValuePair<string, bool>(WatchStateStore.PathKey(tmpDir), false) }) && !store.PathUnavailable(Path.Combine(tmpDir, "x"), new List<KeyValuePair<string, bool>> { new KeyValuePair<string, bool>(WatchStateStore.PathKey(tmpDir), true) }));
 
+            Check("watch mode name text", WatchStateStore.ModeName(true, false) == "静默后台" && WatchStateStore.ModeName(false, false) == "展示解压流程" && WatchStateStore.ModeName(true, true) == "Silent background" && WatchStateStore.ModeStatusText(true, false) == "静默解压（不显示进度/结果窗口）" && WatchStateStore.ModeStatusText(false, true) == "Show extraction flow normally");
+            var existA = Path.Combine(tmpDir, "existing");
+            Directory.CreateDirectory(existA);
+            var missingB = Path.Combine(tmpDir, "missing-dir");
+            Eq("watch status disabled", "未启用。开启并保存后，登录 Windows 时会自动在后台监视。", WatchStateStore.StatusText(false, false, true, 15, true, false, null, null, "4.16.0", 174, new string[0]));
+            Eq("watch status disabled en", "Disabled. Enable and save to watch in the background on Windows sign-in.", WatchStateStore.StatusText(true, false, true, 15, true, false, null, null, "4.16.0", 174, new string[0]));
+            Eq("watch status no dirs", "已启用，但还没有添加要监视的文件夹。", WatchStateStore.StatusText(false, true, true, 15, true, false, null, null, "4.16.0", 174, new string[0]));
+            Eq("watch status missing dirs", "已启用，但监视文件夹不存在：" + missingB, WatchStateStore.StatusText(false, true, true, 15, true, false, null, null, "4.16.0", 174, new[] { missingB }));
+            Eq("watch status not running", "已启用，但监视进程未运行。保存设置或重新登录后会启动。", WatchStateStore.StatusText(false, true, true, 15, true, false, null, null, "4.16.0", 174, new[] { existA }));
+            Eq("watch status newer owner", "运行中：由较新的 SmartZip 9.0.0 提供下载监视；本版本不重复启动。", WatchStateStore.StatusText(false, true, true, 15, true, false, new WatchOwnerInfo { Version = "9.0.0", Build = 1 }, null, "4.16.0", 174, new[] { existA }));
+            var modeReal = new WatchModeData { Mode = "realtime" };
+            Eq("watch status running realtime zh", "运行中：实时监视：" + existA + "（目录变更立即触发，每 15 秒兜底扫描；自动解压：静默解压（不显示进度/结果窗口））", WatchStateStore.StatusText(false, true, true, 15, true, true, null, modeReal, "4.16.0", 174, new[] { existA }));
+            var modeMixed = new WatchModeData { Mode = "mixed", Degraded = new List<string> { @"\\nas\share" } };
+            Eq("watch status running mixed en", "Running: Real-time watch + fallback polling (fallback: \\\\nas\\share): " + existA + " (check every 15 s; Prompt when found; after confirmation: Show extraction flow normally); ignoring missing folders: " + missingB + "; Extracting x.zip (layer 1; chain a → b)", WatchStateStore.StatusText(true, true, false, 15, false, true, null, modeMixed, "4.16.0", 174, new[] { existA, missingB }, new WatchProgressInfo { Active = true, Current = "x.zip", Layer = 1, Chain = new List<string> { "a", "b" } }));
+            var modePoll = new WatchModeData { Mode = "polling" };
+            Eq("watch status running polling zh", "运行中：降级轮询（网络路径或事件通知不可用）：" + existA + "（每 15 秒检查；自动解压：按正常流程展示解压流程）", WatchStateStore.StatusText(false, true, true, 15, false, true, null, modePoll, "4.16.0", 174, new[] { existA }));
+
             store.WriteProgress(true, "", "源.zip", "嵌套.zip", 2, new[] { "a", "b|c" });
             var prog = store.ProgressInfo();
             Check("watch progress roundtrip", prog.Active && prog.Current == "嵌套.zip" && prog.Source == "源.zip" && prog.Layer == 2 && prog.Chain.Count == 2 && prog.Chain[1] == "b|c" && prog.Updated != "", prog.Current + "|" + string.Join(",", prog.Chain.ToArray()));
