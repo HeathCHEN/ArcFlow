@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using ArcFlow.Core.Cache;
+using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Tasks;
@@ -442,7 +443,7 @@ namespace ArcFlow.Settings
                         Emit("notice", "右键菜单注册尚未迁移到 ArcFlow 设置宿主。");
                         break;
                     case "drop":
-                        Emit("status", "拖入文件处理尚未迁移到 ArcFlow 设置宿主。");
+                        HandleDrop(data);
                         break;
                     case "password-list":
                         SendPasswordList(false);
@@ -980,7 +981,9 @@ namespace ArcFlow.Settings
         {
             var index = 3;
             var watchChanged = false;
+            var cacheChanged = false;
             var watchKeys = new[] { "watchEnabled", "watchAuto", "watchSilent", "watchRecursive", "watchInterval", "watchStable" };
+            var cacheKeys = new[] { "previewCacheMaxMB", "previewCacheMaxDays", "previewCacheMaxFiles" };
             if (data.Length < 3) return false;
             int fieldCount;
             int.TryParse(data[2], out fieldCount);
@@ -992,6 +995,7 @@ namespace ArcFlow.Settings
                     var key = data[index++];
                     var value = data[index++];
                     if (Array.IndexOf(watchKeys, key) >= 0) watchChanged = true;
+                    if (Array.IndexOf(cacheKeys, key) >= 0) cacheChanged = true;
                     var entry = ConfigSchema.Find(key);
                     if (entry == null) continue;
                     doc.Set(entry.Section, entry.Key, value ?? "");
@@ -1015,6 +1019,16 @@ namespace ArcFlow.Settings
                     }
                 }
             });
+            if (cacheChanged)
+            {
+                try
+                {
+                    var snap = LoadSnapshot();
+                    var cache = new PreviewCacheService();
+                    cache.Trim(snap.GetInt("previewCacheMaxMB"), snap.GetInt("previewCacheMaxDays"), snap.GetInt("previewCacheMaxFiles"));
+                }
+                catch { }
+            }
             return watchChanged;
         }
 
@@ -1036,8 +1050,60 @@ namespace ArcFlow.Settings
         private void HandleOpen(string key)
         {
             if (key == "log") OpenFile(PathUtil.LogPath(appDir));
-            else if (key == "feedback") OpenDirectory(appDir);
+            else if (key == "ini") OpenFile(iniPath);
+            else if (key == "debug") OpenFile(Path.Combine(appDir, "log.txt"));
+            else if (key == "command") OpenFile(Path.Combine(appDir, "cmdLog.txt"));
+            else if (key == "github") OpenUrl("https://github.com/HeathCHEN/SmartZip");
+            else if (key == "feedback") OpenUrl("https://github.com/HeathCHEN/SmartZip/issues/new/choose");
             else OpenDirectory(appDir);
+        }
+
+        private void OpenUrl(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+        }
+
+        private void HandleDrop(string[] data)
+        {
+            try
+            {
+                var paths = new List<string>();
+                for (var i = 1; i < data.Length; i++)
+                    if (!string.IsNullOrEmpty(data[i])) paths.Add(data[i]);
+                if (paths.Count == 0)
+                {
+                    Emit("status", "缺少输入路径。");
+                    return;
+                }
+                var exe = Path.Combine(appDir, "ArcFlow.exe");
+                if (!File.Exists(exe))
+                {
+                    Emit("status", "找不到 ArcFlow.exe，无法处理拖入文件。");
+                    return;
+                }
+                var args = "x --notify=off --open-folder=off " + string.Join(" ", paths.Select(p => PathUtil.QuoteArg(p)).ToArray());
+                var process = Process.Start(new ProcessStartInfo(exe, args)
+                {
+                    WorkingDirectory = appDir, UseShellExecute = false, CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+                Emit("status", "处理中…");
+                if (process != null)
+                {
+                    process.EnableRaisingEvents = true;
+                    process.Exited += (sender, e) =>
+                    {
+                        var code = 0;
+                        try { code = process.ExitCode; } catch { }
+                        Emit("status", code == 0 ? "处理完成" : "处理失败");
+                    };
+                }
+            }
+            catch (Exception ex)
+            {
+                Emit("status", "处理失败");
+                Emit("error", ex.Message);
+            }
         }
 
         private void OpenDirectory(string dir)
