@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Util;
 
@@ -21,6 +22,7 @@ namespace ArcFlow.Core.Extraction
         public string Password = "";
         public string SevenZipExe = "";
         public string SevenZipGExe = "";
+        public VaultCredential Credential;
         public Func<bool> Cancel;
     }
 
@@ -71,6 +73,7 @@ namespace ArcFlow.Core.Extraction
         public readonly ConfigSnapshot Config;
         public readonly ExtractionResult Result;
         public readonly SevenZipRunner Runner = new SevenZipRunner();
+        public PasswordSession Passwords;
 
         public ExtractionTaskContext(ExtractionRequest request)
         {
@@ -421,6 +424,7 @@ namespace ArcFlow.Core.Extraction
         {
             if (request == null) throw new ArgumentNullException("request");
             var ctx = new ExtractionTaskContext(request);
+            ctx.Passwords = PasswordSession.Create(request.Config, request.Password, request.Credential);
             try
             {
                 if (!File.Exists(request.SourcePath))
@@ -505,16 +509,71 @@ namespace ArcFlow.Core.Extraction
             ctx.AddStep("压缩包: ." + detect.Extension + " 偏移 0（从 0 起算）");
         }
 
+        private static string ResolveSevenZip(ExtractionTaskContext ctx)
+        {
+            if (!string.IsNullOrEmpty(ctx.Request.SevenZipExe)) return ctx.Request.SevenZipExe;
+            var zipDir = ctx.Config.ResolvePath("zipDir");
+            return Path.Combine(zipDir, "7z.exe");
+        }
+
+        private static bool ArchiveNeedsPassword(ExtractionTaskContext ctx, ExtractionFrameContext frame, string exe)
+        {
+            try
+            {
+                if (ZipProbe.ParseZipEncryption(frame.Archive) != null) return true;
+                var split = EmbeddedArchive.SplitVolumeInfo(frame.Archive);
+                if (split != null && split.HeaderEncrypted) return true;
+                string stdout, stderr;
+                var list = ctx.Runner.RunCapture(exe, "l -slt -bsp1 " + PathUtil.QuoteArg(frame.Archive), true, out stdout, out stderr, null, ctx.Request.Cancel);
+                var combined = (stdout ?? "") + "\n" + (stderr ?? "");
+                if (combined.IndexOf("Encrypted = +", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                if (Regex.IsMatch(combined, "(?i)wrong password|enter password|cannot open encrypted|encrypted archive"))
+                    return true;
+            }
+            catch { }
+            return false;
+        }
+
         private static void ExtractDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             if (frame.Stop) return;
-            var exe = ctx.Request.SevenZipExe;
-            if (string.IsNullOrEmpty(exe))
+            var exe = ResolveSevenZip(ctx);
+            if (!File.Exists(exe))
             {
-                var zipDir = ctx.Config.ResolvePath("zipDir");
-                exe = Path.Combine(zipDir, "7z.exe");
+                frame.Stop = true;
+                frame.FailReason = "无法启动 7-Zip：找不到 " + exe;
+                ctx.AddFailure(frame.Archive, frame.FailReason);
+                return;
             }
             ctx.AddStep("7-Zip 探测: " + frame.DisplayPath);
+            var needsPassword = ArchiveNeedsPassword(ctx, frame, exe);
+            var passwordToUse = "";
+            if (needsPassword)
+            {
+                ctx.AddStep("密码候选: " + ctx.Passwords.CandidateCount + " 个");
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var cand in ctx.Passwords.Candidates)
+                {
+                    if (string.IsNullOrEmpty(cand) || !seen.Add(cand)) continue;
+                    // 7z t 校验密码，不写出产物，避免错误密码污染临时目录。
+                    var test = ctx.Runner.Run(exe, "t -y " + PathUtil.QuoteArg("-p" + cand) + " " + PathUtil.QuoteArg(frame.Archive), true, null, ctx.Request.Cancel);
+                    if (test.Started && test.ExitCode == 0)
+                    {
+                        passwordToUse = cand;
+                        ctx.Passwords.Used.Add(cand);
+                        break;
+                    }
+                }
+                if (passwordToUse == "")
+                {
+                    frame.Stop = true;
+                    frame.FailReason = "密码错误或压缩包已加密";
+                    ctx.AddFailure(frame.Archive, frame.FailReason);
+                    ctx.AddStep("[2] 解压 <--> " + frame.DisplayPath);
+                    return;
+                }
+                ctx.AddStep("密码匹配: 7-Zip");
+            }
             var args = "-aou -o" + PathUtil.QuoteArg(frame.TmpDir);
             if (frame.DetectedFormat == "RAR5")
             {
@@ -526,21 +585,22 @@ namespace ArcFlow.Core.Extraction
                 var ext = Path.GetExtension(frame.DisplayPath).TrimStart('.').ToLowerInvariant();
                 if (ext != "rar" && ext != "exe") args += " -tRar";
             }
-            if (!string.IsNullOrEmpty(ctx.Request.Password))
-                args += " " + PathUtil.QuoteArg("-p" + ctx.Request.Password);
+            if (passwordToUse != "")
+                args += " " + PathUtil.QuoteArg("-p" + passwordToUse);
             var run = ctx.Runner.Run(exe, "x " + PathUtil.QuoteArg(frame.Archive) + " " + args, true, null, ctx.Request.Cancel);
             frame.ExitCode = run.ExitCode;
             ctx.Result.ExitCode = run.ExitCode;
             if (!run.Started || run.ExitCode != 0)
             {
                 frame.Stop = true;
-                frame.FailReason = run.Error != "" ? "无法启动 7-Zip：" + run.Error : "解压失败（7-Zip 返回值 " + run.ExitCode + "）";
+                frame.FailReason = run.Error != "" ? "无法启动 7-Zip：" + run.Error
+                    : (needsPassword ? "密码错误或压缩包已加密" : "解压失败（7-Zip 返回值 " + run.ExitCode + "）");
                 ctx.AddFailure(frame.Archive, frame.FailReason);
                 ctx.AddStep("[" + run.ExitCode + "] 解压 <--> " + frame.DisplayPath);
                 return;
             }
             frame.ExtractSucceeded = true;
-            frame.ExtractedPassword = ctx.Request.Password;
+            frame.ExtractedPassword = passwordToUse;
             ctx.AddStep("[0] 解压 <--> " + frame.DisplayPath);
         }
 

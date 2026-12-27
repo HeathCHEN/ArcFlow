@@ -89,6 +89,11 @@ namespace ArcFlow.Core.Config
         {
             return PasswordLibrary.HasVaultSection(doc.ToText());
         }
+
+        public string ToText()
+        {
+            return doc.ToText();
+        }
     }
 
     /// <summary>配置文件所有者：持有可变 IniDocument，写回经配置文件互斥锁；任务用 Snapshot。</summary>

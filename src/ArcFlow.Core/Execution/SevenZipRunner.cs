@@ -77,7 +77,10 @@ namespace ArcFlow.Core.Execution
                     FileName = exePath,
                     Arguments = args ?? "",
                     UseShellExecute = false,
-                    CreateNoWindow = hidden
+                    CreateNoWindow = hidden,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
                 };
                 if (hidden)
                 {
@@ -90,8 +93,11 @@ namespace ArcFlow.Core.Execution
                         result.Error = "无法启动 7-Zip";
                         return result;
                     }
+                    try { p.StandardInput.Close(); } catch { }
                     result.Started = true;
                     if (job != null) job.Assign(p);
+                    var outTask = p.StandardOutput.ReadToEndAsync();
+                    var errTask = p.StandardError.ReadToEndAsync();
                     while (!p.WaitForExit(150))
                     {
                         if (cancel != null && cancel())
@@ -104,6 +110,64 @@ namespace ArcFlow.Core.Execution
                         }
                     }
                     result.ExitCode = p.ExitCode;
+                    try { var ignored = outTask.Result; } catch { }
+                    try { var ignored = errTask.Result; } catch { }
+                }
+            }
+            catch (Exception ex)
+            {
+                result.Error = ex.Message;
+                result.ExitCode = -1;
+            }
+            return result;
+        }
+
+        public SevenZipRunResult RunCapture(string exePath, string args, bool hidden, out string stdout, out string stderr, JobObject job = null, Func<bool> cancel = null)
+        {
+            stdout = "";
+            stderr = "";
+            var result = new SevenZipRunResult();
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = args ?? "",
+                    UseShellExecute = false,
+                    CreateNoWindow = hidden,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = System.Text.Encoding.Default,
+                    StandardErrorEncoding = System.Text.Encoding.Default
+                };
+                if (hidden) psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (var p = new Process { StartInfo = psi })
+                {
+                    if (!p.Start())
+                    {
+                        result.Error = "无法启动 7-Zip";
+                        return result;
+                    }
+                    try { p.StandardInput.Close(); } catch { }
+                    result.Started = true;
+                    if (job != null) job.Assign(p);
+                    var outTask = p.StandardOutput.ReadToEndAsync();
+                    var errTask = p.StandardError.ReadToEndAsync();
+                    while (!p.WaitForExit(150))
+                    {
+                        if (cancel != null && cancel())
+                        {
+                            result.Cancelled = true;
+                            try { if (!p.HasExited) p.Kill(); } catch { }
+                            try { p.WaitForExit(2000); } catch { }
+                            result.ExitCode = -1;
+                            break;
+                        }
+                    }
+                    if (!result.Cancelled) result.ExitCode = p.ExitCode;
+                    try { stdout = outTask.Result ?? ""; } catch { }
+                    try { stderr = errTask.Result ?? ""; } catch { }
                 }
             }
             catch (Exception ex)

@@ -508,7 +508,24 @@ namespace ArcFlow.Tests
             var out6b = Path.Combine(tmpDir, "out6b");
             Directory.CreateDirectory(out6b);
             r = RunProcess(exe, appDir, "x", "--output=" + out6b, "--notify=off", "--open-folder=off", "--password=wrong", "--result=" + Path.Combine(tmpDir, "r6b.json"), Path.Combine(fx, "secret-aes.zip"));
-            Check("x encrypted wrong password fails", r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"") && r.Out.Contains("\"errors\":["), "exit=" + r.Exit + " out=" + r.Out);
+            Check("x encrypted wrong password fails", r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"") && r.Out.Contains("\"message\":\"密码错误或压缩包已加密\""), "exit=" + r.Exit + " out=" + r.Out);
+
+            // Automatic password library lookup (ini [password]) for AES and ZipCrypto.
+            var appDir2 = Path.Combine(tmpDir, "app2");
+            Directory.CreateDirectory(appDir2);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir2, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir2, "ArcFlow.Core.dll"));
+            var ini2Path = Path.Combine(appDir2, "SmartZip.ini");
+            File.WriteAllText(ini2Path, "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n\r\n[password]\r\n1=ArcFlowPass!\r\n2=another\r\n", new UTF8Encoding(false));
+            var exe2 = Path.Combine(appDir2, "ArcFlow.exe");
+            var out7 = Path.Combine(tmpDir, "out7");
+            Directory.CreateDirectory(out7);
+            r = RunProcess(exe2, appDir2, "x", "--output=" + out7, "--notify=off", "--open-folder=off", "--result=" + Path.Combine(tmpDir, "r7.json"), Path.Combine(fx, "secret-aes.zip"));
+            Check("x reads password from ini library", r.Exit == 0 && File.Exists(Path.Combine(out7, "secret.txt")) && File.ReadAllText(Path.Combine(out7, "secret.txt")).Contains("ArcFlow secret content"), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            var out8 = Path.Combine(tmpDir, "out8");
+            Directory.CreateDirectory(out8);
+            r = RunProcess(exe2, appDir2, "x", "--output=" + out8, "--notify=off", "--open-folder=off", "--result=" + Path.Combine(tmpDir, "r8.json"), Path.Combine(fx, "secret-zipcrypto.zip"));
+            Check("x reads zipcrypto password from ini library", r.Exit == 0 && File.Exists(Path.Combine(out8, "secret.txt")), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
 
             // CLI validation errors.
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
