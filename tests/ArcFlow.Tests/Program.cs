@@ -63,6 +63,7 @@ namespace ArcFlow.Tests
             TestConfigFreshParity();
             TestConfigServiceAndSnapshot();
             TestProbeCache();
+            TestPreviewCache();
             TestTaskLog();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -1260,6 +1261,81 @@ namespace ArcFlow.Tests
             File.WriteAllText(freshFile, "v1");
             store.Cleanup();
             Check("probe cache cleanup", !File.Exists(oldFile) && File.Exists(freshFile));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestPreviewCache()
+        {
+            Eq("preview sha256 abc", "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD", PreviewCacheService.Sha256Hex(Encoding.ASCII.GetBytes("abc")));
+            Eq("preview sha256 empty", "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855", PreviewCacheService.TextSha256(""));
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var cacheDir = Path.Combine(tmpDir, "PreviewCache");
+            Directory.CreateDirectory(cacheDir);
+            var store = new PreviewCacheService(cacheDir);
+            var f1 = Path.Combine(tmpDir, "a.bin");
+            File.WriteAllBytes(f1, new byte[] { 1, 2, 3 });
+            File.SetLastWriteTime(f1, new DateTime(2026, 1, 2, 3, 4, 5));
+            var h1 = PreviewCacheService.FileSampleHash(f1);
+            Check("preview sample hash", Regex.IsMatch(h1, "^[0-9A-F]{64}$"), h1);
+            Eq("preview sample hash deterministic", h1, PreviewCacheService.FileSampleHash(f1));
+            File.WriteAllBytes(f1, new byte[] { 1, 2, 4 });
+            File.SetLastWriteTime(f1, new DateTime(2026, 1, 2, 3, 4, 5));
+            Check("preview sample hash changes content", PreviewCacheService.FileSampleHash(f1) != h1);
+            File.WriteAllBytes(f1, new byte[] { 1, 2, 3 });
+            File.SetLastWriteTime(f1, new DateTime(2026, 1, 2, 3, 4, 6));
+            Check("preview sample hash changes mtime", PreviewCacheService.FileSampleHash(f1) != h1);
+            var empty = Path.Combine(tmpDir, "empty.bin");
+            File.WriteAllBytes(empty, new byte[0]);
+            Eq("preview sample hash empty file", "", PreviewCacheService.FileSampleHash(empty));
+            var missing = Path.Combine(tmpDir, "no-such.bin");
+            Eq("preview sample hash missing", "", PreviewCacheService.FileSampleHash(missing));
+
+            var splitDir = Path.Combine(tmpDir, "split");
+            Directory.CreateDirectory(splitDir);
+            var fxSplit = Path.Combine(FixtureDir, "fixtures", "split");
+            foreach (var file in Directory.GetFiles(fxSplit))
+                File.Copy(file, Path.Combine(splitDir, Path.GetFileName(file)));
+            var part1 = Path.Combine(splitDir, "part.part1.rar");
+            var gh1 = PreviewCacheService.FileHash(part1);
+            Check("preview split group hash", Regex.IsMatch(gh1, "^[0-9A-F]{64}$"), gh1);
+            Eq("preview split group hash deterministic", gh1, PreviewCacheService.FileHash(part1));
+            var part4 = Path.Combine(splitDir, "part.part4.rar");
+            File.SetLastWriteTime(part4, DateTime.Now.AddMinutes(5));
+            var gh2 = PreviewCacheService.FileHash(part1);
+            Check("preview split group hash changes side volume", gh2 != gh1);
+            File.Delete(Path.Combine(splitDir, "part.part3.rar"));
+            var gh3 = PreviewCacheService.FileHash(part1);
+            Check("preview split group hash changes missing volume", gh3 != gh2 && gh3 != gh1);
+
+            var cacheFile = store.CacheFile(f1);
+            Check("preview cache file path", Regex.IsMatch(Path.GetFileName(cacheFile), "^preview_[0-9A-F]{8}\\.cache$") && cacheFile.StartsWith(cacheDir + "\\", StringComparison.OrdinalIgnoreCase));
+            Eq("preview cache file deterministic", cacheFile, store.CacheFile(f1));
+            Check("preview cache file keyExtra changes", store.CacheFile(f1, "extra") != cacheFile);
+            Eq("preview cache file missing", "", store.CacheFile(missing));
+
+            var curPid = Process.GetCurrentProcess().Id;
+            Check("preview temp residual", PreviewCacheService.TempResidual("preview_1.cache.tmp.999999") && !PreviewCacheService.TempResidual("preview_1.cache.tmp." + curPid) && !PreviewCacheService.TempResidual("preview_1.cache"));
+            var tmpCurrent = Path.Combine(cacheDir, "preview_1.cache.tmp." + curPid);
+            var tmpOther = Path.Combine(cacheDir, "preview_2.cache.tmp.999999");
+            File.WriteAllText(tmpCurrent, "x");
+            File.WriteAllText(tmpOther, "x");
+            Check("preview cleanup temp skip current", store.CleanupTemp(false) == 1 && File.Exists(tmpCurrent) && !File.Exists(tmpOther));
+            File.WriteAllText(tmpOther, "x");
+            Check("preview cleanup temp include current", store.CleanupTemp(true) == 2 && !File.Exists(tmpCurrent) && !File.Exists(tmpOther));
+
+            // Trim by maxFiles and clear.
+            var c1 = Path.Combine(cacheDir, "preview_11111111.cache");
+            var c2 = Path.Combine(cacheDir, "preview_22222222.cache");
+            var c3 = Path.Combine(cacheDir, "preview_33333333.cache");
+            File.WriteAllText(c1, "1"); File.SetLastWriteTime(c1, DateTime.Now.AddDays(-3));
+            File.WriteAllText(c2, "22"); File.SetLastWriteTime(c2, DateTime.Now.AddDays(-2));
+            File.WriteAllText(c3, "333"); File.SetLastWriteTime(c3, DateTime.Now.AddDays(-1));
+            store.Trim(0, 0, 2);
+            Check("preview cache trim maxFiles", !File.Exists(c1) && File.Exists(c2) && File.Exists(c3));
+            store.Trim(0, 0, 0);
+            Check("preview cache trim disabled limits keep", File.Exists(c2) && File.Exists(c3));
+            var cleared = store.Clear();
+            Check("preview cache clear", cleared >= 2 && !File.Exists(c2) && !File.Exists(c3));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
