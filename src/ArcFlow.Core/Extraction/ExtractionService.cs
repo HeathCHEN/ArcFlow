@@ -32,6 +32,9 @@ namespace ArcFlow.Core.Extraction
         public bool CopyCancelCleanup = true;
         public bool DelSource;
         public bool DelWhenHasPass;
+        public bool RulesOn = true;
+        public List<string> Excludes = new List<string>();
+        public Dictionary<string, string> RenameExt = new Dictionary<string, string>(StringComparer.Ordinal);
         public List<string> LogOptions = new List<string>();
         public Func<bool> Cancel;
     }
@@ -204,7 +207,8 @@ namespace ArcFlow.Core.Extraction
 
         public void PrepareOutputPlan(ExtractionFrameContext frame)
         {
-            ApplyDeleteExp(frame.TmpDir, Config.GetList("deleteExp"));
+            if (Request.RulesOn)
+                ApplyDeleteExp(frame.TmpDir, Config.GetList("deleteExp"));
             CleanEmptyFolders(frame.TmpDir);
             var top = Directory.GetFileSystemEntries(frame.TmpDir);
             Array.Sort(top, StringComparer.OrdinalIgnoreCase);
@@ -527,12 +531,23 @@ namespace ArcFlow.Core.Extraction
         private Dictionary<string, string> GetRenameMap(string section)
         {
             var map = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var item in Config.GetList(section))
+            if (Request.RulesOn)
             {
-                var key = Regex.Replace(item, "<--->.*", "");
-                var value = Regex.Replace(item, ".+<--->", "");
-                if (map.ContainsKey(key)) continue;
-                map[key] = value;
+                foreach (var item in Config.GetList(section))
+                {
+                    var key = Regex.Replace(item, "<--->.*", "");
+                    var value = Regex.Replace(item, ".+<--->", "");
+                    if (map.ContainsKey(key)) continue;
+                    map[key] = value;
+                }
+            }
+            if (section == "renameExt" && Request.RenameExt != null)
+            {
+                foreach (var kv in Request.RenameExt)
+                {
+                    if (string.IsNullOrEmpty(kv.Key)) continue;
+                    map[kv.Key.ToLowerInvariant()] = (kv.Value ?? "").ToLowerInvariant();
+                }
             }
             return map;
         }
@@ -986,6 +1001,9 @@ namespace ArcFlow.Core.Extraction
             }
             if (passwordToUse != "")
                 args += " " + PathUtil.QuoteArg("-p" + passwordToUse);
+            if (ctx.Request.Excludes != null)
+                foreach (var exclude in ctx.Request.Excludes)
+                    if (!string.IsNullOrEmpty(exclude)) args += " " + exclude;
             var run = ctx.Runner.Run(exe, "x " + PathUtil.QuoteArg(frame.Archive) + " " + args, true, null, ctx.Request.Cancel);
             frame.ExitCode = run.ExitCode;
             ctx.Result.ExitCode = run.ExitCode;

@@ -263,6 +263,10 @@ namespace ArcFlow.Cli
             public string CopyToDir = "";
             public string CopySource = "";
             public string SourceMode = "";
+            public string AsExt = "";
+            public bool RulesOn = true;
+            public List<string> Excludes = new List<string>();
+            public Dictionary<string, string> RenameExt = new Dictionary<string, string>(StringComparer.Ordinal);
             public List<string> LogOptions = new List<string>();
         }
 
@@ -945,6 +949,45 @@ namespace ArcFlow.Cli
                         return 2;
                     }
                 }
+                else if (key == "as-ext" || key == "exclude-ext")
+                {
+                    var extPattern = "[a-zA-Z0-9_+\\-]{1,24}";
+                    var normalized = value.TrimStart('.').ToLowerInvariant();
+                    var valid = key == "as-ext"
+                        ? Regex.IsMatch(normalized, "^" + extPattern + "(?:\\." + extPattern + ")?$")
+                        : Regex.IsMatch(normalized, "^" + extPattern + "$");
+                    if (!valid)
+                    {
+                        WriteStderr("SmartZip: 无效的扩展名：" + normalized + "\n");
+                        return 2;
+                    }
+                    if (key == "exclude-ext") opts.Excludes.Add("-x!*." + normalized);
+                    else opts.AsExt = normalized;
+                }
+                else if (key == "rename-ext")
+                {
+                    var extPattern = "[a-zA-Z0-9_+\\-]{1,24}";
+                    var rm = Regex.Match(value, "^\\.?(" + extPattern + "):\\.?(" + extPattern + ")$");
+                    if (!rm.Success)
+                    {
+                        WriteStderr("SmartZip: --rename-ext 用法：旧后缀:新后缀。\n");
+                        return 2;
+                    }
+                    opts.RenameExt[rm.Groups[1].Value.ToLowerInvariant()] = rm.Groups[2].Value.ToLowerInvariant();
+                }
+                else if (key == "exclude-name")
+                {
+                    if (Regex.IsMatch(value, "[*?<>:/\\\\|]"))
+                    {
+                        WriteStderr("SmartZip: --exclude-name 需要文件名中的普通文字。\n");
+                        return 2;
+                    }
+                    opts.Excludes.Add("-x!*" + value + "*");
+                }
+                else if (key == "rules")
+                {
+                    opts.RulesOn = value == "on";
+                }
                 else if (key == "parallel")
                 {
                     int par;
@@ -1064,6 +1107,8 @@ namespace ArcFlow.Cli
                         DeleteIntermediate = deleteIntermediate,
                         CopyTo = copyTo, CopyToDir = copyToDir, DelAfterCopy = delAfterCopy,
                         DelSource = delSource, DelWhenHasPass = delWhenHasPass,
+                        RulesOn = opts.RulesOn, Excludes = new List<string>(opts.Excludes),
+                        RenameExt = new Dictionary<string, string>(opts.RenameExt),
                         LogOptions = new List<string>(opts.LogOptions)
                     });
                     try

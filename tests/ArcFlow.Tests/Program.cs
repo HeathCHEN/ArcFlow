@@ -702,6 +702,38 @@ namespace ArcFlow.Tests
             var left26 = Directory.GetFileSystemEntries(out26).Select(Path.GetFileName).OrderBy(x => x).ToArray();
             Check("x deleteExp cleanup", r.Exit == 0 && left26.Length == 1 && left26[0] == "keep.txt" && File.Exists(Path.Combine(out26, "keep.txt")), "exit=" + r.Exit + " files=" + string.Join(",", left26) + " out=" + r.Out);
 
+            // CLI exclude/rename/rules options.
+            var appDir7 = Path.Combine(tmpDir, "app7");
+            Directory.CreateDirectory(appDir7);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir7, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir7, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir7, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var exe7 = Path.Combine(appDir7, "ArcFlow.exe");
+            var out27 = Path.Combine(tmpDir, "out27");
+            Directory.CreateDirectory(out27);
+            r = RunProcess(exe7, appDir7, "x", "--output=" + out27, "--notify=off", "--open-folder=off", "--exclude-name=junk", "--rename-ext=txt:md", Path.Combine(fx, "cleanup.zip"));
+            var files27 = Directory.GetFiles(out27, "*", SearchOption.AllDirectories).Select(x => x.Substring(out27.Length).TrimStart('\\')).OrderBy(x => x).ToArray();
+            Check("x exclude-name and rename-ext", r.Exit == 0 && files27.SequenceEqual(new[] { "keep.md", @"sub\drop.log" }), "exit=" + r.Exit + " files=" + string.Join(",", files27) + " out=" + r.Out);
+            var out28 = Path.Combine(tmpDir, "out28");
+            Directory.CreateDirectory(out28);
+            r = RunProcess(exe7, appDir7, "x", "--output=" + out28, "--notify=off", "--open-folder=off", "--exclude-ext=tmp", Path.Combine(fx, "cleanup.zip"));
+            var files28 = Directory.GetFiles(out28, "*", SearchOption.AllDirectories).Select(x => x.Substring(out28.Length).TrimStart('\\')).OrderBy(x => x).ToArray();
+            Check("x exclude-ext", r.Exit == 0 && files28.SequenceEqual(new[] { "keep.txt", @"sub\drop.log" }), "exit=" + r.Exit + " files=" + string.Join(",", files28));
+            var out29 = Path.Combine(tmpDir, "out29");
+            Directory.CreateDirectory(out29);
+            r = RunProcess(exe6, appDir6, "x", "--output=" + out29, "--notify=off", "--open-folder=off", "--rules=off", "--rename-ext=txt:md", Path.Combine(fx, "cleanup.zip"));
+            var files29 = Directory.GetFiles(out29, "*", SearchOption.AllDirectories).Select(x => x.Substring(out29.Length).TrimStart('\\')).OrderBy(x => x).ToArray();
+            Check("x rules off skips config deleteExp but keeps cli rename", r.Exit == 0 && files29.SequenceEqual(new[] { "junk.tmp", "keep.md", @"sub\drop.log" }), "exit=" + r.Exit + " files=" + string.Join(",", files29));
+
+            r = RunProcess(exe7, appDir7, "x", "--as-ext=.bad.ext.extra", Path.Combine(fx, "cleanup.zip"));
+            Check("x invalid as-ext", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的扩展名：bad.ext.extra"));
+            r = RunProcess(exe7, appDir7, "x", "--exclude-ext=a/b", Path.Combine(fx, "cleanup.zip"));
+            Check("x invalid exclude-ext", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的扩展名：a/b"));
+            r = RunProcess(exe7, appDir7, "x", "--rename-ext=bad", Path.Combine(fx, "cleanup.zip"));
+            Check("x invalid rename-ext", r.Exit == 2 && r.Err.Contains("SmartZip: --rename-ext 用法：旧后缀:新后缀。"));
+            r = RunProcess(exe7, appDir7, "x", "--exclude-name=a*b", Path.Combine(fx, "cleanup.zip"));
+            Check("x invalid exclude-name", r.Exit == 2 && r.Err.Contains("SmartZip: --exclude-name 需要文件名中的普通文字。"));
+
             // Task log writing and logMax trimming.
             var appDir5 = Path.Combine(tmpDir, "app5");
             Directory.CreateDirectory(appDir5);
