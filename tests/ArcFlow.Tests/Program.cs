@@ -12,6 +12,7 @@ using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
+using ArcFlow.Core.Watch;
 
 namespace ArcFlow.Tests
 {
@@ -64,6 +65,7 @@ namespace ArcFlow.Tests
             TestConfigServiceAndSnapshot();
             TestProbeCache();
             TestPreviewCache();
+            TestWatchStateStore();
             TestTaskLog();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -1336,6 +1338,80 @@ namespace ArcFlow.Tests
             Check("preview cache trim disabled limits keep", File.Exists(c2) && File.Exists(c3));
             var cleared = store.Clear();
             Check("preview cache clear", cleared >= 2 && !File.Exists(c2) && !File.Exists(c3));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestWatchStateStore()
+        {
+            Eq("watch normalize slash", @"C:\a\b.txt", WatchStateStore.NormalizePath("C:/a//b.txt"));
+            Eq("watch normalize trailing", @"C:\a\b", WatchStateStore.NormalizePath("C:\\a\\b\\"));
+            Eq("watch normalize drive root", @"C:\", WatchStateStore.NormalizePath("C:"));
+            Eq("watch normalize unc", @"\\nas\share\a.txt", WatchStateStore.NormalizePath(@"\\nas\\share///a.txt"));
+            Eq("watch normalize trim", @"D:\x\y", WatchStateStore.NormalizePath("\u3000 D:/x/y \u00A0"));
+            Eq("watch normalize empty", "", WatchStateStore.NormalizePath(" \u3000 "));
+            Eq("watch path key", @"c:\a\b.txt", WatchStateStore.PathKey(@"C:\A\B.TXT\"));
+            Check("watch path under", WatchStateStore.PathIsUnder(@"c:\a\b", @"c:\a") && WatchStateStore.PathIsUnder(@"c:\a", @"c:\a") && !WatchStateStore.PathIsUnder(@"c:\ab", @"c:\a") && WatchStateStore.PathIsUnder(@"c:\a\b", @"c:\a\"));
+            Check("watch inprogress suffix", WatchStateStore.IsInProgressPath("a.zip.解压中") && !WatchStateStore.IsInProgressPath(".解压中") && WatchStateStore.StripInProgressSuffix("a.zip.解压中") == "a.zip" && WatchStateStore.StripInProgressSuffix("a.zip") == "a.zip");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var recSrc = Path.Combine(tmpDir, "recover");
+            Directory.CreateDirectory(recSrc);
+            var baseFile = Path.Combine(recSrc, "a.zip.解压中");
+            File.WriteAllText(baseFile, "x");
+            Eq("watch unique recover path", Path.Combine(recSrc, "a_1.zip"), WatchStateStore.UniqueRecoverPath(Path.Combine(recSrc, "a.zip")));
+            var store = new WatchStateStore(Path.Combine(tmpDir, "watchdata"), new[] { Path.Combine(tmpDir, "dl"), Path.Combine(tmpDir, "dl", "sub") });
+            Directory.CreateDirectory(Path.Combine(tmpDir, "dl", "sub"));
+            Eq("watch source dir longest", Path.Combine(tmpDir, "dl", "sub"), store.SourceDir(Path.Combine(tmpDir, "dl", "sub", "a.zip")));
+            Eq("watch source dir parent", Path.Combine(tmpDir, "other"), store.SourceDir(Path.Combine(tmpDir, "other", "b.zip")));
+            Check("watch network path", WatchStateStore.IsNetworkPath(@"\\server\share") && WatchStateStore.IsNetworkPath("//server/share"));
+
+            var line = WatchStateStore.RecordLine("2026-01-02 03:04:05", @"C:\dl\a.zip", "a.zip", @"C:\dl", "已解压", "", @"C:\out\a.txt", "静默后台", "outer|inner");
+            var rec = WatchStateStore.ParseRecordLine(line);
+            Check("watch record line", rec != null && rec.Time == "2026-01-02 03:04:05" && rec.Path == @"C:\dl\a.zip" && rec.Name == "a.zip" && rec.SourceDir == @"C:\dl" && rec.Result == "已解压" && rec.Output == @"C:\out\a.txt" && rec.Mode == "静默后台" && rec.Chain == "outer|inner");
+            var lineNoOptional = WatchStateStore.RecordLine("t", "p", "n", "d", "跳过", "reason");
+            var recNo = WatchStateStore.ParseRecordLine(lineNoOptional);
+            Check("watch record optional columns", recNo != null && recNo.Mode == "" && recNo.Chain == "" && recNo.Reason == "reason" && lineNoOptional.Split('\t').Length == 8);
+            Check("watch record percent decode", WatchStateStore.ParseRecordLine(WatchStateStore.RecordLine("t", @"C:\a%0D", "n", "d", "r", "a\tb\nc", "o")).Path == @"C:\a%0D" && WatchStateStore.ParseRecordLine(WatchStateStore.RecordLine("t", "p", "n", "d", "r", "a\tb\nc", "o")).Reason == "a\tb\nc");
+
+            store.AppendRecord("2026-01-01 00:00:01", @"C:\dl\a.zip", "a.zip", @"C:\dl", "已解压", "", @"C:\out\a.txt", "静默后台");
+            store.AppendRecord("2026-01-01 00:00:02", @"C:\dl\b.zip", "b.zip", @"C:\dl", "跳过", "已有解压任务");
+            var recText = File.ReadAllText(store.RecordsPath, Encoding.UTF8);
+            Check("watch records append", recText.StartsWith("version\t1\n") && recText.Contains("record\t2026-01-01 00:00:01\t") && recText.Contains("已有解压任务"), recText);
+            store.Log("watch hello");
+            Check("watch log line", File.Exists(store.LogPath) && File.ReadAllText(store.LogPath, Encoding.UTF8).Contains("] watch hello"));
+            store.WritePid();
+            Eq("watch pid", Process.GetCurrentProcess().Id, store.ReadPid());
+            File.WriteAllText(store.ModePath, "mode=realtime\nrealtime=1\npolling=0\ndegraded=dir1%25|dir2\n", Encoding.UTF8);
+            var mode = store.ModeInfo();
+            Check("watch mode info", mode.Mode == "realtime" && mode.Realtime == 1 && mode.Polling == 0 && mode.Degraded.Count == 2 && mode.Degraded[0] == "dir1%" && mode.Degraded[1] == "dir2");
+
+            // Trim keeps the newest 1000 records and preserves header.
+            var trimStore = new WatchStateStore(Path.Combine(tmpDir, "trimwatch"));
+            var sb = new StringBuilder();
+            sb.Append("version\t1\n");
+            for (var i = 1; i <= 1005; i++)
+                sb.Append(WatchStateStore.RecordLine("t" + i, "p" + i, "n" + i, "d", "已解压")).Append("\n");
+            Directory.CreateDirectory(trimStore.DataDir);
+            File.WriteAllText(trimStore.RecordsPath, sb.ToString(), Encoding.UTF8);
+            trimStore.TrimRecords();
+            var trimLines = File.ReadAllLines(trimStore.RecordsPath, Encoding.UTF8).Where(l => l.Length > 0).ToArray();
+            Check("watch trim records", trimLines.Length == 1001 && trimLines[0] == "version\t1" && trimLines[1].Contains("\tt6\t") && trimLines[trimLines.Length - 1].Contains("n1005"), "len=" + trimLines.Length + " first=" + trimLines[1]);
+
+            // Legacy watch.log migration.
+            var legacyStore = new WatchStateStore(Path.Combine(tmpDir, "legacywatch"), new[] { Path.Combine(tmpDir, "dl") });
+            Directory.CreateDirectory(legacyStore.DataDir);
+            File.WriteAllText(legacyStore.LogPath,
+                "[2026-01-01 00:00:01] 开始自动解压: C:\\dl\\a.zip\n"
+                + "[2026-01-01 00:00:02] 自动解压完成: C:\\dl\\a.zip\n"
+                + "[2026-01-01 00:00:03] 跳过加密压缩包: C:\\dl\\b.zip\n"
+                + "[2026-01-01 00:00:04] 自动解压失败: C:\\dl\\c.zip / 密码错误\n"
+                + "[2026-01-01 00:00:05] 分卷还没到齐: C:\\dl\\d.zip\n"
+                + "[2026-01-01 00:00:06] 开始自动解压: C:\\dl\\e.zip\n",
+                new UTF8Encoding(false));
+            legacyStore.EnsureRecordsMigrated();
+            var migrated = File.ReadAllLines(legacyStore.RecordsPath, Encoding.UTF8).Where(l => l.StartsWith("record\t")).Select(WatchStateStore.ParseRecordLine).ToList();
+            Check("watch legacy migration", migrated.Count == 5 && migrated[0].Result == "已解压" && migrated[0].Path == @"C:\dl\a.zip" && migrated[1].Result == "跳过" && migrated[2].Reason == "密码错误" && migrated[3].Result == "等待" && migrated[4].Result == "处理中" && migrated[4].Path == @"C:\dl\e.zip", "count=" + migrated.Count);
+            WatchStateStore.ShellNotifyCreated(Path.Combine(tmpDir, "dl"), false);
+            WatchStateStore.ShellNotifyDeleted(Path.Combine(tmpDir, "dl"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
