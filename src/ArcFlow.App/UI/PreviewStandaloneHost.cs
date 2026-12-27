@@ -24,6 +24,8 @@ namespace ArcFlow.Settings
             public string ArchivePath = "";
             public long Size;
             public string Time = "";
+            public string ParentId = "0";
+            public bool ChildrenSent;
             public List<Node> Children = new List<Node>();
         }
 
@@ -101,24 +103,10 @@ namespace ArcFlow.Settings
             return v.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + " TB";
         }
 
-        private Node FindOrCreateFolder(Node parent, string name, string entryPath)
+        private List<Node> BuildListingNodes(ArchiveListing listing, string archivePath, string parentId)
         {
-            var list = parent == null ? rootChildren : parent.Children;
-            var existing = list.FirstOrDefault(n => n.Type == "folder" && string.Equals(n.EntryPath, entryPath, StringComparison.OrdinalIgnoreCase));
-            if (existing != null) return existing;
-            var folder = new Node
-            {
-                Id = (++nextId).ToString(), Type = "folder", Header = name + "\\",
-                EntryPath = entryPath, ArchivePath = currentArchive, Time = ""
-            };
-            list.Add(folder);
-            nodes[folder.Id] = folder;
-            return folder;
-        }
-
-        private void BuildTree(ArchiveListing listing)
-        {
-            rootChildren.Clear();
+            var result = new List<Node>();
+            var folders = new Dictionary<string, Node>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in listing.Entries)
             {
                 var raw = (entry.Path ?? "").Replace('/', '\\').TrimEnd('\\');
@@ -133,7 +121,20 @@ namespace ArcFlow.Settings
                     prefix = prefix == "" ? part : prefix + "\\" + part;
                     if (!isLast || entry.Folder)
                     {
-                        parent = FindOrCreateFolder(parent, part, prefix);
+                        Node folder;
+                        if (!folders.TryGetValue(prefix, out folder))
+                        {
+                            folder = new Node
+                            {
+                                Id = (++nextId).ToString(), Type = "folder", Header = part + "\\",
+                                EntryPath = prefix, ArchivePath = archivePath, Time = "",
+                                ParentId = parent != null ? parent.Id : parentId
+                            };
+                            (parent == null ? result : parent.Children).Add(folder);
+                            folders[prefix] = folder;
+                            nodes[folder.Id] = folder;
+                        }
+                        parent = folder;
                         continue;
                     }
                     var ext = Path.GetExtension(part).TrimStart('.').ToLowerInvariant();
@@ -141,12 +142,20 @@ namespace ArcFlow.Settings
                     var leaf = new Node
                     {
                         Id = (++nextId).ToString(), Type = type, Header = part,
-                        EntryPath = raw, ArchivePath = currentArchive, Size = entry.Size, Time = entry.Time ?? ""
+                        EntryPath = raw, ArchivePath = archivePath, Size = entry.Size, Time = entry.Time ?? "",
+                        ParentId = parent != null ? parent.Id : parentId
                     };
-                    (parent == null ? rootChildren : parent.Children).Add(leaf);
+                    (parent == null ? result : parent.Children).Add(leaf);
                     nodes[leaf.Id] = leaf;
                 }
             }
+            return result;
+        }
+
+        private void BuildTree(ArchiveListing listing)
+        {
+            rootChildren.Clear();
+            rootChildren.AddRange(BuildListingNodes(listing, currentArchive, "0"));
         }
 
         private void EmitItems(string parentId, List<Node> children)
@@ -347,6 +356,62 @@ namespace ArcFlow.Settings
             return "\"" + value.Replace("\"", "\\\"") + "\"";
         }
 
+        private void ExpandArchiveNode(string id)
+        {
+            Node old;
+            if (string.IsNullOrEmpty(id) || !nodes.TryGetValue(id, out old) || old.Type != "archive")
+            {
+                Emit("status", "未能展开内层压缩包。");
+                return;
+            }
+            try
+            {
+                var temp = Path.Combine(Path.GetTempPath(), "ArcFlow-preview-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + Environment.TickCount);
+                Directory.CreateDirectory(temp);
+                string error;
+                if (!TryExtractEntries(old.ArchivePath, new[] { old.EntryPath }, temp, out error))
+                {
+                    Emit("status", "未能展开内层压缩包。");
+                    return;
+                }
+                var extracted = Path.Combine(temp, old.EntryPath.Replace('/', '\\'));
+                if (!File.Exists(extracted))
+                {
+                    var files = Directory.Exists(temp) ? Directory.GetFiles(temp, "*", SearchOption.AllDirectories) : new string[0];
+                    extracted = files.FirstOrDefault(f => ArchiveExtensions.IsArchiveExt(Path.GetExtension(f).TrimStart('.').ToLowerInvariant()))
+                        ?? files.FirstOrDefault();
+                }
+                if (string.IsNullOrEmpty(extracted) || !File.Exists(extracted))
+                {
+                    Emit("status", "未能展开内层压缩包。");
+                    return;
+                }
+                var sevenZip = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
+                var read = ArchiveListService.List(extracted, PasswordSession.Create(config, "", null), sevenZip, 0);
+                if (read.Listing == null || !read.Listing.Readable || read.Listing.Locked)
+                {
+                    Emit("status", "未能展开内层压缩包。");
+                    return;
+                }
+                var newId = (++nextId).ToString();
+                var replacement = new Node
+                {
+                    Id = newId, Type = "nested", Header = old.Header, EntryPath = old.EntryPath,
+                    ArchivePath = old.ArchivePath, Size = old.Size, Time = old.Time, ParentId = old.ParentId
+                };
+                replacement.Children = BuildListingNodes(read.Listing, extracted, newId);
+                nodes.Remove(id);
+                nodes[newId] = replacement;
+                Emit("update", old.ParentId, id, newId, "nested", replacement.Header, replacement.EntryPath,
+                    replacement.ArchivePath, replacement.Size.ToString(), replacement.Time ?? "", "");
+                Emit("status", "已展开内层压缩包。");
+            }
+            catch
+            {
+                Emit("status", "未能展开内层压缩包。");
+            }
+        }
+
         public void HandleUiMessage(string[] data)
         {
             if (data == null || data.Length == 0) return;
@@ -362,10 +427,16 @@ namespace ArcFlow.Settings
                     case "expand":
                         {
                             Node parent;
-                            if (data.Length > 1 && nodes.TryGetValue(data[1], out parent))
+                            if (data.Length > 1 && nodes.TryGetValue(data[1], out parent) && !parent.ChildrenSent)
+                            {
+                                parent.ChildrenSent = true;
                                 EmitItems(parent.Id, parent.Children);
+                            }
                             break;
                         }
+                    case "expand-node":
+                        ExpandArchiveNode(data.Length > 1 ? data[1] : "");
+                        break;
                     case "ask-password":
                         Emit("password", "0", "1", "0", "此压缩包需要密码；预览页手动密码解锁尚在迁移。");
                         break;
@@ -392,7 +463,7 @@ namespace ArcFlow.Settings
                         break;
                     case "preview-inner":
                     case "more":
-                        Emit("status", "内层压缩包预览尚未迁移；可展开目录或勾选条目解压。");
+                        Emit("status", "请展开内层压缩包条目以查看内容；可勾选条目解压。");
                         break;
                     default:
                         break;

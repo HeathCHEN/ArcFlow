@@ -136,8 +136,7 @@ namespace ArcFlow.Settings
             });
             host = new PreviewStandaloneHost(archives, appDir, snapshot, values =>
             {
-                if (preview.Window.Dispatcher.CheckAccess()) preview.Receive(values);
-                else preview.Window.Dispatcher.BeginInvoke(new Action(() => preview.Receive(values)));
+                preview.Window.Dispatcher.BeginInvoke(new Action(() => preview.Receive(values)));
             });
             Localization.Attach(preview.Window);
             host.SelectArchive(1);

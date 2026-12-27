@@ -165,6 +165,48 @@ try {
         if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
     }
 
+    # 预览内层压缩包冒烟：nested.zip -> inner.zip -> deep.txt。
+    $nestedZipFixture = Join-Path $root 'tests\fixtures\nested.zip'
+    if (Test-Path -LiteralPath $nestedZipFixture) {
+        $nestedZip = Join-Path $tmp 'nested.zip'
+        Copy-Item -LiteralPath $nestedZipFixture -Destination $nestedZip -Force
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $nestedZip) -WorkingDirectory $tmp -PassThru
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $preview.Refresh()
+            if ($preview.HasExited) { throw '嵌套预览窗口提前退出' }
+            if ($preview.MainWindowHandle -ne 0) { break }
+        }
+        Start-Sleep -Milliseconds 500
+        $previewWin = [System.Windows.Automation.AutomationElement]::FromHandle($preview.MainWindowHandle)
+        $innerCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'inner.zip')
+        $innerItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $innerCond)
+        if (!$innerItem) { throw '嵌套预览未显示 inner.zip' }
+        $innerItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 400
+        $innerBtnCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, '预览内层')))
+        $innerBtn = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $innerBtnCond)
+        if (!$innerBtn -or !$innerBtn.Current.IsEnabled) { throw '预览内层按钮不可用' }
+        $innerBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $deepItem = $null
+        for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 200
+            $deepCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, 'deep.txt')
+            $deepItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $deepCond)
+            if ($deepItem) { break }
+        }
+        if (!$deepItem) { throw '预览内层未显示 deep.txt' }
+        $preview.CloseMainWindow() | Out-Null
+        if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
+    }
+
     # 重置设置冒烟：从常规页触发并确认对话框，验证备份和重置生效。
     $p = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList '--standalone' -WorkingDirectory $tmp -PassThru
     for ($i = 0; $i -lt 40; $i++) {
