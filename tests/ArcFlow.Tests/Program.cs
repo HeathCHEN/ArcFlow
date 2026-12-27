@@ -4,7 +4,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
+using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
@@ -56,6 +58,7 @@ namespace ArcFlow.Tests
             TestPipelineEngine();
             TestConfigFreshParity();
             TestConfigServiceAndSnapshot();
+            TestProbeCache();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
             return failures == 0 ? 0 : 1;
@@ -845,6 +848,74 @@ namespace ArcFlow.Tests
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
+        private static void TestProbeCache()
+        {
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var cacheDir = Path.Combine(tmpDir, "Probe");
+            Directory.CreateDirectory(cacheDir);
+            var key = ProbeCacheStore.Hash64("test-key");
+            var h = ProbeCacheStore.Hash64("abc");
+            Check("probe cache hash format", Regex.IsMatch(h, "^[0-9a-f]{16}$") && h == ProbeCacheStore.Hash64("abc") && h != ProbeCacheStore.Hash64("abd"), h);
+            var target = Path.Combine(tmpDir, "sample.bin");
+            File.WriteAllBytes(target, new byte[] { 1, 2, 3 });
+            var ak1 = ProbeCacheStore.ArchiveKey(target);
+            File.SetLastWriteTime(target, DateTime.Now.AddMinutes(-5));
+            Check("probe cache archive key", Regex.IsMatch(ak1, "^[0-9a-f]{16}$"));
+
+            var store = new ProbeCacheStore(cacheDir, 0);
+            var cache = store.Open(key, 5);
+            Check("probe cache exact open", cache.Mode == "exact" && cache.Capacity == 5 && cache.Count == 0 && cache.Dirty);
+            ProbeCacheStore.Add(cache, h);
+            ProbeCacheStore.Add(cache, h);
+            Check("probe cache exact add/has", cache.Count == 1 && ProbeCacheStore.Has(cache, h));
+            Check("probe cache flush", ProbeCacheStore.Flush(cache) && File.Exists(store.FileFor(key)));
+            var reopened = new ProbeCacheStore(cacheDir, 0).Open(key, 5);
+            Check("probe cache exact read", reopened.Mode == "exact" && reopened.Count == 1 && ProbeCacheStore.Has(reopened, h));
+
+            var bloom = store.Open(key, 20000);
+            Check("probe cache exact->bloom", bloom.Mode == "bloom" && bloom.Capacity == 30000 && bloom.BitCount % 8 == 0 && bloom.BitCount >= 1024 && ProbeCacheStore.Has(bloom, h) && bloom.Count == 1, bloom.Mode + "/" + bloom.Capacity + "/" + bloom.Count);
+            var h2 = ProbeCacheStore.Hash64("new-password");
+            ProbeCacheStore.Add(bloom, h2);
+            ProbeCacheStore.Add(bloom, h2);
+            Check("probe cache bloom add", bloom.Count == 2 && ProbeCacheStore.Has(bloom, h2) && ProbeCacheStore.Has(bloom, h));
+            Check("probe cache bloom flush", ProbeCacheStore.Flush(bloom));
+            var bloomText = File.ReadAllText(store.FileFor(key), Encoding.UTF8);
+            Check("probe cache bloom header", bloomText.StartsWith("v1\nkey=" + key + "\nmode=bloom\ncapacity=30000\ncount=2\nm=") && bloomText.Contains("\ndata\n"));
+            var bloomRead = new ProbeCacheStore(cacheDir, 0).Open(key, 20000);
+            Check("probe cache bloom read", bloomRead.Mode == "bloom" && bloomRead.Count == 2 && bloomRead.BitCount == bloom.BitCount && ProbeCacheStore.Has(bloomRead, h) && ProbeCacheStore.Has(bloomRead, h2));
+
+            var reset = store.Open(key, 50000);
+            Check("probe cache bloom capacity reset", reset.Mode == "bloom" && reset.Count == 0 && reset.Capacity == 75000 && !ProbeCacheStore.Has(reset, h));
+            var thresholdExact = store.Open(ProbeCacheStore.Hash64("threshold-exact"), 10000);
+            var thresholdBloom = store.Open(ProbeCacheStore.Hash64("threshold-bloom"), 10001);
+            Check("probe cache threshold", thresholdExact.Mode == "exact" && thresholdBloom.Mode == "bloom");
+
+            var badKey = ProbeCacheStore.Hash64("bad");
+            File.WriteAllText(store.FileFor(badKey), "garbage");
+            var bad = store.Open(badKey, 3);
+            Check("probe cache bad resets", bad.Mode == "exact" && bad.Capacity == 3 && bad.Dirty && bad.Count == 0);
+
+            var corruptBloomKey = ProbeCacheStore.Hash64("bad-bloom");
+            File.WriteAllText(store.FileFor(corruptBloomKey), "v1\nkey=" + corruptBloomKey + "\nmode=bloom\ncapacity=20000\ncount=1\nm=7\ndata\nAAAA\n");
+            var corruptBloom = store.Open(corruptBloomKey, 20000);
+            Check("probe cache corrupt bloom resets", corruptBloom.Mode == "bloom" && corruptBloom.Count == 0 && corruptBloom.Capacity == 30000);
+
+            var del = store.Open(ProbeCacheStore.Hash64("delete"), 2);
+            ProbeCacheStore.Add(del, h); ProbeCacheStore.Flush(del);
+            ProbeCacheStore.Delete(del);
+            Check("probe cache delete", !File.Exists(store.FileFor(del.Key)));
+
+            // Cleanup old cache files.
+            var oldFile = Path.Combine(cacheDir, "old.txt");
+            File.WriteAllText(oldFile, "v1");
+            File.SetLastWriteTime(oldFile, DateTime.Now.AddDays(-40));
+            var freshFile = Path.Combine(cacheDir, "fresh.txt");
+            File.WriteAllText(freshFile, "v1");
+            store.Cleanup();
+            Check("probe cache cleanup", !File.Exists(oldFile) && File.Exists(freshFile));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
         private static void TestConfigFreshParity()
         {
             var path = TempPath("fresh.ini");
@@ -870,4 +941,5 @@ namespace ArcFlow.Tests
         }
     }
 }
+
 
