@@ -77,6 +77,7 @@ namespace ArcFlow.Tests
             TestPasswordLibraryStore();
             TestWatchStatePersistence();
             TestWatchServiceCore();
+            TestWatchServiceHost();
             TestPreviewProbePolicy();
             TestMojibake();
             TestTaskLog();
@@ -1975,6 +1976,65 @@ namespace ArcFlow.Tests
             r = service.ScanOnce(t0.AddSeconds(40));
             Check("watch recovers in-progress residue", r.Recovered.Contains(Path.Combine(wd, "recover.zip")) && File.Exists(Path.Combine(wd, "recover.zip")) && !File.Exists(residue));
             try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestWatchServiceHost()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (!File.Exists(z7))
+            {
+                Check("watch host skipped (7-Zip missing)", true);
+                return;
+            }
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "app");
+            var wd = Path.Combine(tmpDir, "watch");
+            var outDir = Path.Combine(tmpDir, "out");
+            var dataDir = Path.Combine(tmpDir, "data");
+            Directory.CreateDirectory(appDir);
+            Directory.CreateDirectory(wd);
+            Directory.CreateDirectory(outDir);
+            var iniPath = Path.Combine(appDir, "SmartZip.ini");
+            File.WriteAllText(iniPath,
+                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\nwatchInterval=3\r\nwatchStable=3\r\ntargetDir=" + outDir + "\r\n"
+                + "[watchDirs]\r\n1=" + wd + "\r\n",
+                new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174)).Snapshot();
+            File.Copy(Path.Combine(fx, "sample.zip"), Path.Combine(wd, "sample.zip"));
+            var mutex = "Local\\ArcFlow.Watch.Test." + Guid.NewGuid().ToString("N");
+            var host = new WatchServiceHost(config, dataDir, z7, mutex, false);
+            try
+            {
+                Check("watch host start", host.Start());
+                Check("watch host pid and mode", File.Exists(host.Store.PidPath) && host.Store.ReadPid() == Process.GetCurrentProcess().Id && File.Exists(host.Store.ModePath) && File.ReadAllText(host.Store.ModePath, Encoding.UTF8).Contains("mode=realtime") && File.ReadAllText(host.Store.LogPath, Encoding.UTF8).Contains("目录监视已启动"), File.Exists(host.Store.ModePath) ? File.ReadAllText(host.Store.ModePath, Encoding.UTF8) : "no mode");
+                var second = new WatchServiceHost(config, dataDir, z7, mutex, false);
+                Check("watch host single instance", !second.Start());
+                second.Stop();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var done = false;
+                while (sw.ElapsedMilliseconds < 12000)
+                {
+                    if (File.Exists(Path.Combine(outDir, "a.txt")) && File.Exists(host.Store.RecordsPath)
+                        && File.ReadAllText(host.Store.RecordsPath, Encoding.UTF8).Contains("\t已解压\t"))
+                    { done = true; break; }
+                    System.Threading.Thread.Sleep(100);
+                }
+                Check("watch host loop extracts", done && host.IsRunning, "elapsed=" + sw.ElapsedMilliseconds);
+                host.Stop();
+                Check("watch host stop cleanup", !host.IsRunning && !File.Exists(host.Store.PidPath) && File.ReadAllText(host.Store.LogPath, Encoding.UTF8).Contains("目录监视已停止"));
+                var third = new WatchServiceHost(config, dataDir, z7, mutex, false);
+                var thirdStarted = third.Start();
+                third.Stop();
+                third.Dispose();
+                Check("watch host releases mutex", thirdStarted);
+            }
+            finally
+            {
+                host.Stop();
+                host.Dispose();
+                try { Directory.Delete(tmpDir, true); } catch { }
+            }
         }
 
         private static void TestPreviewProbePolicy()
