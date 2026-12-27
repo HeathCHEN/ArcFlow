@@ -584,6 +584,26 @@ namespace ArcFlow.Tests
             r = RunProcess(exe3, appDir3, "x", "--output=" + out16, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + Path.Combine(tmpDir, "r16.json"), Path.Combine(fx, "multi.zip"));
             Check("x rename keeps wrapper folder", r.Exit == 0 && Directory.Exists(Path.Combine(out16, "multi")) && File.Exists(Path.Combine(out16, "multi", "R.md")) && !Directory.Exists(Path.Combine(out16, "X")), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(out16, "*", SearchOption.AllDirectories)));
 
+            // Copy to folder, optional delete local copies, and silent archive-like skip.
+            var out17 = Path.Combine(tmpDir, "out17");
+            var copy17 = Path.Combine(tmpDir, "copy17");
+            Directory.CreateDirectory(out17);
+            Directory.CreateDirectory(copy17);
+            r = RunProcess(exe, appDir, "x", "--output=" + out17, "--notify=off", "--open-folder=off", "--copy-to=" + copy17, "--result=" + Path.Combine(tmpDir, "r17.json"), Path.Combine(fx, "multi.zip"));
+            Check("x copy to folder", r.Exit == 0 && File.Exists(Path.Combine(copy17, "a.txt")) && File.Exists(Path.Combine(copy17, "b.txt")) && File.Exists(Path.Combine(out17, "a.txt")) && r.Out.Contains("\"copies\":[{\"source\":") && r.Out.Contains("\"path\":\"" + Path.Combine(copy17, "a.txt").Replace("\\", "\\\\") + "\"}") && r.Out.Contains("\"outputs\":[\"" + Path.Combine(copy17, "a.txt").Replace("\\", "\\\\") + "\"") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out17, "a.txt").Replace("\\", "\\\\") + "\""), "exit=" + r.Exit + " out=" + r.Out);
+            var out18 = Path.Combine(tmpDir, "out18");
+            var copy18 = Path.Combine(tmpDir, "copy18");
+            Directory.CreateDirectory(out18);
+            Directory.CreateDirectory(copy18);
+            r = RunProcess(exe, appDir, "x", "--output=" + out18, "--notify=off", "--open-folder=off", "--copy-to=" + copy18, "--copy-source=delete", "--result=" + Path.Combine(tmpDir, "r18.json"), Path.Combine(fx, "sample.zip"));
+            Check("x copy delete source", r.Exit == 0 && File.Exists(Path.Combine(copy18, "a.txt")) && !File.Exists(Path.Combine(out18, "a.txt")) && r.Out.Contains("\"localOutputs\":[]") && r.Out.Contains("\"outputs\":[\"" + Path.Combine(copy18, "a.txt").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
+            var out19 = Path.Combine(tmpDir, "out19");
+            var copy19 = Path.Combine(tmpDir, "copy19");
+            Directory.CreateDirectory(out19);
+            Directory.CreateDirectory(copy19);
+            r = RunProcess(exe, appDir, "x", "--output=" + out19, "--notify=off", "--open-folder=off", "--nested=off", "--copy-to=" + copy19, "--result=" + Path.Combine(tmpDir, "r19.json"), Path.Combine(fx, "nested.zip"));
+            Check("x copy skips archive-like", r.Exit == 0 && File.Exists(Path.Combine(out19, "inner.zip")) && !File.Exists(Path.Combine(copy19, "inner.zip")) && r.Out.Contains("\"copies\":[]") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out19, "inner.zip").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
+
             // CLI validation errors.
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
             Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));

@@ -247,6 +247,9 @@ namespace ArcFlow.Cli
             public bool FolderOn;
             public bool FolderSet;
             public string Nested = "";
+            public bool CopyToSet;
+            public string CopyToDir = "";
+            public string CopySource = "";
         }
 
         private static int RunExtract(List<string> args)
@@ -311,6 +314,12 @@ namespace ArcFlow.Cli
                         WriteStderr("SmartZip: --copy-to 需要绝对文件夹路径。\n");
                         return 2;
                     }
+                    opts.CopyToSet = true;
+                    opts.CopyToDir = value;
+                }
+                else if (key == "copy-source")
+                {
+                    opts.CopySource = value;
                 }
                 else if (key == "result")
                 {
@@ -421,6 +430,16 @@ namespace ArcFlow.Cli
                     nestingMuilt = opts.Nested == "top" || opts.Nested == "all";
                 }
                 var deleteIntermediate = config.GetBool("delIntermediate", true);
+                var copyTo = config.GetBool("copyTo", false);
+                var copyToDir = config.ResolvePath("copyToDir");
+                var delAfterCopy = config.GetBool("delAfterCopy", false);
+                if (opts.CopyToSet)
+                {
+                    if (opts.CopyToDir == "off") copyTo = false;
+                    else { copyTo = true; copyToDir = opts.CopyToDir; }
+                }
+                if (opts.CopySource != "")
+                    delAfterCopy = opts.CopySource == "delete";
                 var zipDir = config.ResolvePath("zipDir");
                 var sevenZip = Path.Combine(zipDir, "7z.exe");
                 var tasks = new List<string>();
@@ -434,7 +453,8 @@ namespace ArcFlow.Cli
                         Config = config, SourcePath = source, OutputDir = outputDir,
                         Layout = layout, FolderName = opts.FolderName, Password = opts.Password,
                         SevenZipExe = sevenZip, Nesting = nesting, NestingMuilt = nestingMuilt,
-                        DeleteIntermediate = deleteIntermediate
+                        DeleteIntermediate = deleteIntermediate,
+                        CopyTo = copyTo, CopyToDir = copyToDir, DelAfterCopy = delAfterCopy
                     });
                     var taskStatus = result.Success ? "ok" : "failed";
                     if (taskStatus == "ok") okCount++;
@@ -478,7 +498,14 @@ namespace ArcFlow.Cli
               .Append(",\"sources\":").Append(JsonStringArray(result.Sources))
               .Append(",\"outputs\":").Append(JsonStringArray(result.Outputs))
               .Append(",\"localOutputs\":").Append(JsonStringArray(result.LocalOutputs))
-              .Append(",\"copies\":[],\"errors\":[");
+              .Append(",\"copies\":[");
+            for (var ci = 0; ci < result.Copies.Count; ci++)
+            {
+                if (ci > 0) sb.Append(",");
+                sb.Append("{\"source\":").Append(ArchiveDetect.JsonString(result.Copies[ci].Source))
+                  .Append(",\"path\":").Append(ArchiveDetect.JsonString(result.Copies[ci].Path)).Append("}");
+            }
+            sb.Append("],\"errors\":[");
             for (var i = 0; i < result.Errors.Count; i++)
             {
                 if (i > 0) sb.Append(",");

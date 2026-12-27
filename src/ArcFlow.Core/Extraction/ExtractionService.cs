@@ -26,7 +26,17 @@ namespace ArcFlow.Core.Extraction
         public bool Nesting;
         public bool NestingMuilt;
         public bool DeleteIntermediate = true;
+        public bool CopyTo;
+        public string CopyToDir = "";
+        public bool DelAfterCopy;
+        public bool CopyCancelCleanup = true;
         public Func<bool> Cancel;
+    }
+
+    public sealed class CopyRecord
+    {
+        public string Source = "";
+        public string Path = "";
     }
 
     public sealed class ExtractionIssue
@@ -42,6 +52,7 @@ namespace ArcFlow.Core.Extraction
         public List<string> Outputs = new List<string>();
         public List<string> LocalOutputs = new List<string>();
         public List<ExtractionIssue> Errors = new List<ExtractionIssue>();
+        public List<CopyRecord> Copies = new List<CopyRecord>();
         public List<string> Steps = new List<string>();
         public List<string> Sources = new List<string>();
         public string TempRoot = "";
@@ -556,6 +567,153 @@ namespace ArcFlow.Core.Extraction
             return RenameFinalOutputItem(path, renameExt, renameName, renameExp);
         }
 
+        private static bool IsReparsePoint(string path)
+        {
+            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+            catch { return false; }
+        }
+
+        private bool IsArchiveLikeOutput(string path)
+        {
+            if (Directory.Exists(path)) return false;
+            var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+            if (ArchiveExtensions.IsArchiveExt(ext, Config.GetList("ext"))) return true;
+            return ArchiveDetect.IsArchiveFile(path);
+        }
+
+        public void CopyOutputsToTarget()
+        {
+            if (!Request.CopyTo) return;
+            if (string.IsNullOrEmpty(Request.CopyToDir))
+            {
+                if (Result.Outputs.Count > 0) AddFailure("", "已启用复制到文件夹，但目标文件夹为空");
+                return;
+            }
+            var destRoot = Request.CopyToDir;
+            if (!Regex.IsMatch(destRoot, "(?i)^[a-z]:\\\\$")) destRoot = destRoot.TrimEnd('\\');
+            var localOutputs = new List<string>(Result.Outputs);
+            var pending = new List<string>();
+            foreach (var src in Result.Outputs)
+            {
+                if (!File.Exists(src) && !Directory.Exists(src)) continue;
+                if (Directory.Exists(src) && (destRoot.TrimEnd('\\') + "\\").StartsWith(src.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    AddFailure(src, "复制目标文件夹位于源文件夹内部，已跳过复制");
+                    continue;
+                }
+                pending.Add(src);
+            }
+            if (pending.Count == 0) return;
+            var filtered = new List<string>();
+            foreach (var src in pending)
+            {
+                if (IsReparsePoint(src)) AddFailure(src, "复制源包含重解析点，已跳过");
+                else filtered.Add(src);
+            }
+            pending = filtered;
+            if (pending.Count == 0) return;
+            var allArchiveLike = true;
+            foreach (var src in pending) if (!IsArchiveLikeOutput(src)) { allArchiveLike = false; break; }
+            if (allArchiveLike && pending.Count > 0)
+            {
+                AddStep("复制确认: 静默模式，结果仍以压缩包为主，已跳过复制");
+                return;
+            }
+            if (!Directory.Exists(destRoot))
+            {
+                try { Directory.CreateDirectory(destRoot); }
+                catch (Exception ex)
+                {
+                    AddStep("复制失败: 无法创建 " + destRoot);
+                    AddFailure(destRoot, "无法创建复制目标文件夹：" + ex.Message);
+                    return;
+                }
+            }
+            var copyFailed = false;
+            var copiedMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var src in pending)
+            {
+                var name = Path.GetFileName(src);
+                if (name == "") continue;
+                var isDir = Directory.Exists(src);
+                var dest = Path.Combine(destRoot, name);
+                if (File.Exists(dest) || Directory.Exists(dest)) dest = PathDupl(dest, isDir);
+                try
+                {
+                    if (isDir)
+                    {
+                        Directory.CreateDirectory(dest);
+                        foreach (var dir in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
+                        {
+                            if (IsReparsePoint(dir)) continue;
+                            var rel = dir.Substring(src.Length).TrimStart('\\');
+                            Directory.CreateDirectory(Path.Combine(dest, rel));
+                        }
+                        foreach (var file in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+                        {
+                            if (IsReparsePoint(file)) continue;
+                            var rel = file.Substring(src.Length).TrimStart('\\');
+                            var target = Path.Combine(dest, rel);
+                            var parent = Path.GetDirectoryName(target);
+                            if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                            File.Copy(file, target, true);
+                        }
+                    }
+                    else
+                    {
+                        var parent = Path.GetDirectoryName(dest);
+                        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                        File.Copy(src, dest, false);
+                    }
+                    AddStep("复制: " + dest);
+                    Result.Copies.Add(new CopyRecord { Source = src, Path = dest });
+                    copiedMap[src] = dest;
+                }
+                catch (Exception ex)
+                {
+                    copyFailed = true;
+                    AddStep("复制失败: " + dest + "（" + ex.Message + "）");
+                    AddFailure(src, "复制到指定文件夹失败：" + ex.Message);
+                }
+            }
+            var newOutputs = new List<string>();
+            foreach (var local in localOutputs)
+            {
+                string target;
+                if (copiedMap.TryGetValue(local, out target) && (File.Exists(target) || Directory.Exists(target)))
+                {
+                    if (!newOutputs.Contains(target)) newOutputs.Add(target);
+                }
+                else if (File.Exists(local) || Directory.Exists(local))
+                    newOutputs.Add(local);
+            }
+            Result.Outputs = newOutputs;
+            Result.LocalOutputs = localOutputs;
+            if (Request.DelAfterCopy && !copyFailed)
+            {
+                foreach (var rec in Result.Copies)
+                {
+                    try
+                    {
+                        if (File.Exists(rec.Source))
+                        {
+                            AddStep("复制后删除: " + rec.Source);
+                            File.Delete(rec.Source);
+                        }
+                        else if (Directory.Exists(rec.Source))
+                        {
+                            AddStep("复制后删除: " + rec.Source);
+                            Directory.Delete(rec.Source, true);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        AddFailure(rec.Source, "复制后删除解压产物失败：" + ex.Message);
+                    }
+                }
+            }
+        }
+
         public void FinalizeOutputRenames()
         {
             var renameExt = GetRenameMap("renameExt");
@@ -661,6 +819,7 @@ namespace ArcFlow.Core.Extraction
             p.Add("layout-smart", 30, LayoutSmartDown, null, (c, f) => f.Layout != "direct" && (f.IsNested || !(f.Layout != "smart" || f.FolderName != "")));
             p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => c.Request.Nesting || c.Request.NestingMuilt);
             p.Add("output-final-rename", 44, null, OutputFinalRenameUp, (c, f) => !f.IsNested);
+            p.Add("copy-outputs", 40, null, CopyOutputsUp, (c, f) => !f.IsNested && c.Request.CopyTo);
             return p;
         }
 
@@ -823,6 +982,11 @@ namespace ArcFlow.Core.Extraction
         private static void OutputFinalRenameUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.FinalizeOutputRenames();
+        }
+
+        private static void CopyOutputsUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            ctx.CopyOutputsToTarget();
         }
 
         private static void NestedMarkDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
