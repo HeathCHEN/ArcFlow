@@ -196,6 +196,33 @@ try {
         if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
     }
 
+    # 内嵌压缩包预览：zip 内的 polyglot.zip.mp4 应探测出内藏 ZIP 并显示 a.txt。
+    $embedFixture = Join-Path $root 'tests\fixtures\embedded-in-zip.zip'
+    if (Test-Path -LiteralPath $embedFixture) {
+        $embedZip = Join-Path $tmp 'embedded-in-zip.zip'
+        Copy-Item -LiteralPath $embedFixture -Destination $embedZip -Force
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $embedZip) -WorkingDirectory $tmp -PassThru
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $preview.Refresh()
+            if ($preview.HasExited) { throw '内嵌预览窗口提前退出' }
+            if ($preview.MainWindowHandle -ne 0) { break }
+        }
+        Start-Sleep -Milliseconds 700
+        $previewWin = [System.Windows.Automation.AutomationElement]::FromHandle($preview.MainWindowHandle)
+        $embedItem = $null
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $embedCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')
+            $embedItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $embedCond)
+            if ($embedItem) { break }
+        }
+        if (!$embedItem) { throw '内嵌预览未显示探测出的 a.txt' }
+        $preview.CloseMainWindow() | Out-Null
+        if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
+    }
+
     # 加密压缩包预览：应显示锁定状态和输入密码入口。
     $hpFixture = Join-Path $root 'tests\fixtures\sample-rar5-hp.rar'
     if (Test-Path -LiteralPath $hpFixture) {

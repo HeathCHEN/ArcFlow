@@ -6,6 +6,7 @@ using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
 using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Preview;
 
 namespace ArcFlow.Settings
 {
@@ -110,21 +111,97 @@ namespace ArcFlow.Settings
         }
 
         private int autoExpanded;
+        private int embeddedProbes;
 
         private void AutoExpandList(List<Node> list, int depth, int maxNested)
         {
             if (list == null || depth > 8) return;
+            var maxProbeCandidates = config.GetInt("previewMaxProbeCandidates", 60);
+            var maxEmbedded = config.GetInt("previewMaxEmbeddedProbes", 12);
+            var maxProbeBytes = (long)config.GetInt("previewMaxProbeMB", 10240) * 1024L * 1024L;
+            var candidates = 0;
             foreach (var node in list.ToArray())
             {
                 if (autoExpanded >= maxNested) return;
-                if (node.Type != "archive" || string.IsNullOrEmpty(node.EntryPath)) continue;
-                List<Node> children;
-                if (!TryExpandNodeChildren(node, out children)) continue;
+                if (node.Type == "archive" && !string.IsNullOrEmpty(node.EntryPath))
+                {
+                    List<Node> children;
+                    if (!TryExpandNodeChildren(node, out children)) continue;
+                    autoExpanded++;
+                    node.Type = "nested";
+                    node.Children = children;
+                    AutoExpandList(children, depth + 1, maxNested);
+                    continue;
+                }
+                if (node.Type != "leaf" || string.IsNullOrEmpty(node.EntryPath) || node.Size <= 0 || node.Size > maxProbeBytes) continue;
+                if (maxProbeCandidates > 0 && candidates >= maxProbeCandidates) continue;
+                var ext = Path.GetExtension(node.EntryPath).TrimStart('.').ToLowerInvariant();
+                if (!PreviewProbePolicy.CarrierExt(ext, false)) continue;
+                if (maxEmbedded > 0 && embeddedProbes >= maxEmbedded) continue;
+                candidates++;
+                List<Node> kids;
+                if (!TryExpandEmbeddedNode(node, out kids)) continue;
+                embeddedProbes++;
                 autoExpanded++;
                 node.Type = "nested";
-                node.Children = children;
-                AutoExpandList(children, depth + 1, maxNested);
+                node.Children = kids;
+                AutoExpandList(kids, depth + 1, maxNested);
             }
+        }
+
+        private bool TryExpandEmbeddedNode(Node node, out List<Node> children)
+        {
+            children = new List<Node>();
+            try
+            {
+                var temp = Path.Combine(Path.GetTempPath(), "ArcFlow-probe-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + Environment.TickCount + "-" + (++nextId));
+                Directory.CreateDirectory(temp);
+                string error;
+                if (!TryExtractEntries(node.ArchivePath, new[] { node.EntryPath }, temp, out error)) return false;
+                var extracted = Path.Combine(temp, node.EntryPath.Replace('/', '\\'));
+                if (!File.Exists(extracted))
+                {
+                    var files = Directory.Exists(temp) ? Directory.GetFiles(temp, "*", SearchOption.AllDirectories) : new string[0];
+                    extracted = files.FirstOrDefault() ?? "";
+                }
+                if (string.IsNullOrEmpty(extracted) || !File.Exists(extracted)) return false;
+                var detected = ArchiveDetect.Detect(extracted);
+                string archivePath = extracted;
+                if (detected.Embedded != null && detected.Embedded.Found && detected.Embedded.Offset > 0
+                    && detected.Embedded.EndKnown && detected.Embedded.End > detected.Embedded.Offset)
+                {
+                    var fmt = (detected.Embedded.Format ?? "").ToUpperInvariant();
+                    var carvedExt = fmt.StartsWith("ZIP") ? ".zip" : fmt.StartsWith("RAR") ? ".rar" : fmt.StartsWith("7Z") ? ".7z" : ".bin";
+                    var carved = extracted + carvedExt;
+                    using (var input = new FileStream(extracted, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var output = new FileStream(carved, FileMode.Create, FileAccess.Write, FileShare.Read))
+                    {
+                        input.Seek(detected.Embedded.Offset, SeekOrigin.Begin);
+                        var remaining = detected.Embedded.End - detected.Embedded.Offset;
+                        var buffer = new byte[81920];
+                        while (remaining > 0)
+                        {
+                            var want = (int)Math.Min(buffer.Length, remaining);
+                            var count = input.Read(buffer, 0, want);
+                            if (count <= 0) break;
+                            output.Write(buffer, 0, count);
+                            remaining -= count;
+                        }
+                    }
+                    archivePath = carved;
+                }
+                else if (!detected.IsArchive)
+                {
+                    return false;
+                }
+                var sevenZip = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
+                var read = ArchiveListService.List(archivePath, PasswordSession.Create(config, "", null), sevenZip, 0);
+                if (read.Listing == null || !read.Listing.Readable || read.Listing.Locked) return false;
+                node.ArchivePath = archivePath;
+                children = BuildListingNodes(read.Listing, archivePath, node.Id);
+                return true;
+            }
+            catch { return false; }
         }
 
         private bool TryExpandNodeChildren(Node node, out List<Node> children)
