@@ -66,6 +66,7 @@ namespace ArcFlow.Tests
             TestProbeCache();
             TestPreviewCache();
             TestWatchStateStore();
+            TestWatchVolumes();
             TestTaskLog();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -1412,6 +1413,54 @@ namespace ArcFlow.Tests
             Check("watch legacy migration", migrated.Count == 5 && migrated[0].Result == "已解压" && migrated[0].Path == @"C:\dl\a.zip" && migrated[1].Result == "跳过" && migrated[2].Reason == "密码错误" && migrated[3].Result == "等待" && migrated[4].Result == "处理中" && migrated[4].Path == @"C:\dl\e.zip", "count=" + migrated.Count);
             WatchStateStore.ShellNotifyCreated(Path.Combine(tmpDir, "dl"), false);
             WatchStateStore.ShellNotifyDeleted(Path.Combine(tmpDir, "dl"));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestWatchVolumes()
+        {
+            Eq("watch volume pending path", @"C:\dl\a.7z.001", WatchVolumes.PendingPath(@"C:\dl\a.7z.001.解压中"));
+            Eq("watch volume pending path normalized", @"C:\dl\a.7z.001", WatchVolumes.PendingPath("C:/dl//a.7z.001"));
+            var joined = WatchVolumes.JoinList(new[] { @"C:\dl\b.zip", @"C:\dl\a.zip", @"C:\dl\a.zip", "", @"C:\dl\c.zip.解压中" });
+            var split = WatchVolumes.SplitList(joined);
+            Check("watch volume join/split", joined == "%43%3A%5Cdl%5Cb.zip|%43%3A%5Cdl%5Ca.zip|%43%3A%5Cdl%5Cc.zip" || split.Count == 3, joined + " / " + string.Join("|", split.ToArray()));
+            var joined2 = WatchVolumes.JoinList(new[] { @"C:\dl\b.zip", @"C:\dl\a.zip", @"C:\dl\a.zip", "", @"C:\dl\c.zip" });
+            var split2 = WatchVolumes.SplitList(joined2);
+            Check("watch volume split decode/dedupe", split2.Count == 3 && split2[0] == @"C:\dl\b.zip" && split2[1] == @"C:\dl\a.zip" && split2[2] == @"C:\dl\c.zip", string.Join("|", split2.ToArray()));
+
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var state = new WatchStateStore(Path.Combine(tmpDir, "watchvol"));
+            var store = new PendingVolumesStore();
+            store.Entries.Add(new PendingVolumeEntry
+            {
+                Id = "id-1", Dir = @"C:\dl", BaseName = "a", Format = "RAR5", Kind = "rar5",
+                First = @"C:\dl\a.part1.rar", Members = new List<string> { @"C:\dl\a.part1.rar", @"C:\dl\a.part2.rar" },
+                Sources = new List<string> { @"C:\dl\a.part1.rar" }, Created = "2026-01-01 00:00:00", Updated = "2026-01-01 00:00:02", Reason = "缺卷\t/\n下一行"
+            });
+            WatchVolumes.MarkDone(store, "fp-1");
+            WatchVolumes.Save(state, store);
+            var loaded = WatchVolumes.Load(state);
+            Check("watch volume save/load", loaded.Entries.Count == 1 && loaded.Entries[0].Id == "id-1" && loaded.Entries[0].Dir == @"C:\dl" && loaded.Entries[0].BaseName == "a" && loaded.Entries[0].Format == "RAR5" && loaded.Entries[0].Kind == "rar5" && loaded.Entries[0].First == @"C:\dl\a.part1.rar" && loaded.Entries[0].Members.Count == 2 && loaded.Entries[0].Members[1] == @"C:\dl\a.part2.rar" && loaded.Entries[0].Reason == "缺卷\t/\n下一行" && loaded.Entries[0].Seed == @"C:\dl\a.part1.rar" && WatchVolumes.DoneHas(loaded, "fp-1"), "entries=" + loaded.Entries.Count);
+            for (var i = 0; i < 520; i++) WatchVolumes.MarkDone(store, "fp-" + i);
+            Check("watch volume done cap", store.Done.Count == 500);
+            var paths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            WatchVolumes.PathListAdd(paths, seen, @"C:\dl\a.part1.rar");
+            WatchVolumes.PathListAdd(paths, seen, @"C:/dl//a.part1.rar");
+            WatchVolumes.PathListAdd(paths, seen, @"C:\dl\a.part2.rar.解压中");
+            Check("watch volume path list add", paths.Count == 2 && paths[0] == @"C:\dl\a.part1.rar" && paths[1] == @"C:\dl\a.part2.rar", string.Join("|", paths.ToArray()));
+
+            var f = Path.Combine(tmpDir, "crc.bin");
+            File.WriteAllText(f, "123456789");
+            Eq("watch volume file crc", "CBF43926", WatchVolumes.VolumeFileCrc(f));
+            var empty = Path.Combine(tmpDir, "crc-empty.bin");
+            File.WriteAllBytes(empty, new byte[0]);
+            Eq("watch volume file crc empty", "0", WatchVolumes.VolumeFileCrc(empty));
+            var fp1 = WatchVolumes.VolumeGroupFingerprint(f, "RAR5");
+            Check("watch volume fingerprint", fp1 == "rar5|9|CBF43926", fp1);
+            File.WriteAllText(f, "123456780");
+            Check("watch volume fingerprint changes", WatchVolumes.VolumeGroupFingerprint(f, "RAR5") != fp1);
+            Check("watch volume fingerprint fallback member", WatchVolumes.VolumeGroupFingerprint(Path.Combine(tmpDir, "missing.rar"), "RAR5", new[] { f }) == "rar5|9|" + WatchVolumes.VolumeFileCrc(f));
+            Check("watch volume fingerprint missing", WatchVolumes.VolumeGroupFingerprint(Path.Combine(tmpDir, "missing.rar"), "RAR5") == "");
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
