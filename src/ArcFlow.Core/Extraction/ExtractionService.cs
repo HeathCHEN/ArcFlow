@@ -87,6 +87,7 @@ namespace ArcFlow.Core.Extraction
         public readonly ExtractionResult Result;
         public readonly SevenZipRunner Runner = new SevenZipRunner();
         public PasswordSession Passwords;
+        public readonly HashSet<string> KeepOutputNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public ExtractionTaskContext(ExtractionRequest request)
         {
@@ -453,11 +454,129 @@ namespace ArcFlow.Core.Extraction
             }
             AddStep("移动: " + archiveFolder);
             AddOutput(archiveFolder);
+            KeepOutputNames.Add(Path.GetFullPath(archiveFolder).TrimEnd('\\'));
             frame.PrimaryOutput = outFile;
             frame.PrimaryOutputIsDir = isDir;
             frame.PrimarySingle = single;
             frame.OutputsPlanMode = "primary";
             frame.OutputsPlanItems = new List<string> { outFile };
+        }
+
+        private static bool ValidOutputName(string name)
+        {
+            return !Regex.IsMatch(name ?? "", "(?i)[<>:\"/\\\\|?*]|[ .]$|^(?:con|prn|aux|nul|conin\\$|conout\\$|com[0-9¹²³]|lpt[0-9¹²³])\\s*(?:\\.|$)");
+        }
+
+        private Dictionary<string, string> GetRenameMap(string section)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var item in Config.GetList(section))
+            {
+                var key = Regex.Replace(item, "<--->.*", "");
+                var value = Regex.Replace(item, ".+<--->", "");
+                if (map.ContainsKey(key)) continue;
+                map[key] = value;
+            }
+            return map;
+        }
+
+        private string RenameOutputName(string name, bool isDir, bool isArchive, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp)
+        {
+            if (!isDir && renameExt.Count > 0)
+            {
+                string bestTarget = null;
+                var bestLength = 0;
+                foreach (var kv in renameExt)
+                {
+                    var suffix = "." + kv.Key;
+                    if (suffix.Length <= bestLength) continue;
+                    if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+                    var target = kv.Value;
+                    if (ArchiveExtensions.IsArchiveExt(target, Config.GetList("ext")) && !isArchive) continue;
+                    bestLength = suffix.Length;
+                    bestTarget = target;
+                }
+                if (bestTarget != null)
+                    name = name.Substring(0, name.Length - bestLength) + "." + bestTarget;
+            }
+            foreach (var kv in renameName)
+                if (kv.Key != "" && name.IndexOf(kv.Key, StringComparison.Ordinal) >= 0)
+                    name = name.Replace(kv.Key, kv.Value);
+            foreach (var kv in renameExp)
+            {
+                try
+                {
+                    if (Regex.IsMatch(name, kv.Key))
+                        name = Regex.Replace(name, kv.Key, kv.Value);
+                }
+                catch { }
+            }
+            return name;
+        }
+
+        private string RenameFinalOutputItem(string path, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp)
+        {
+            if (!File.Exists(path) && !Directory.Exists(path)) return path;
+            var name = Path.GetFileName(path);
+            var dir = Path.GetDirectoryName(path) ?? "";
+            var isDir = Directory.Exists(path);
+            var newName = RenameOutputName(name, isDir, ArchiveDetect.IsArchiveFile(path), renameExt, renameName, renameExp);
+            if (newName == "" || newName == name || !ValidOutputName(newName)) return path;
+            var dest = Path.Combine(dir, newName);
+            if (string.Equals(Path.GetFullPath(dest), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) return path;
+            if (File.Exists(dest) || Directory.Exists(dest)) dest = PathDupl(dest, isDir);
+            if (string.Equals(Path.GetFullPath(dest), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) return path;
+            try
+            {
+                if (isDir) Directory.Move(path, dest);
+                else File.Move(path, dest);
+            }
+            catch { return path; }
+            AddStep("按规则改名: " + path + " -> " + dest);
+            return dest;
+        }
+
+        private string RenameFinalOutputTree(string path, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp, bool skipSelf)
+        {
+            if (!File.Exists(path) && !Directory.Exists(path)) return path;
+            if (Directory.Exists(path))
+            {
+                try
+                {
+                    var attrs = File.GetAttributes(path);
+                    if ((attrs & FileAttributes.ReparsePoint) != 0) return path;
+                }
+                catch { }
+                var items = Directory.GetFileSystemEntries(path);
+                Array.Sort(items, StringComparer.OrdinalIgnoreCase);
+                foreach (var item in items)
+                    RenameFinalOutputTree(item, renameExt, renameName, renameExp, false);
+            }
+            if (skipSelf) return path;
+            return RenameFinalOutputItem(path, renameExt, renameName, renameExp);
+        }
+
+        public void FinalizeOutputRenames()
+        {
+            var renameExt = GetRenameMap("renameExt");
+            var renameName = GetRenameMap("renameName");
+            var renameExp = GetRenameMap("renameExp");
+            if (renameExt.Count == 0 && renameName.Count == 0 && renameExp.Count == 0) return;
+            var targets = new List<string>(Result.Outputs);
+            foreach (var src in targets)
+            {
+                if (!File.Exists(src) && !Directory.Exists(src)) continue;
+                var oldPath = src;
+                var skipSelf = KeepOutputNames.Contains(Path.GetFullPath(src).TrimEnd('\\'));
+                var newPath = RenameFinalOutputTree(src, renameExt, renameName, renameExp, skipSelf);
+                if (string.Equals(Path.GetFullPath(oldPath), Path.GetFullPath(newPath), StringComparison.OrdinalIgnoreCase)) continue;
+                for (var i = 0; i < Result.Outputs.Count; i++)
+                    if (string.Equals(Path.GetFullPath(Result.Outputs[i]), Path.GetFullPath(oldPath), StringComparison.OrdinalIgnoreCase))
+                        Result.Outputs[i] = newPath;
+                for (var i = 0; i < Result.LocalOutputs.Count; i++)
+                    if (string.Equals(Path.GetFullPath(Result.LocalOutputs[i]), Path.GetFullPath(oldPath), StringComparison.OrdinalIgnoreCase))
+                        Result.LocalOutputs[i] = newPath;
+            }
         }
     }
 
@@ -482,10 +601,25 @@ namespace ArcFlow.Core.Extraction
                     ctx.Result.ExitCode = 1;
                     return ctx.Result;
                 }
+                var effectiveArchive = request.SourcePath;
+                var split = ArchiveDetect.InspectSplit(request.SourcePath);
+                if (split.IsVolume)
+                {
+                    if (!split.Complete)
+                    {
+                        var failPath = split.FirstExists && !string.IsNullOrEmpty(split.First) ? split.First : request.SourcePath;
+                        ctx.AddFailure(failPath, split.Reason != "" ? split.Reason : "分卷不齐全，停止解压");
+                        ctx.Result.ExitCode = 1;
+                        return ctx.Result;
+                    }
+                    effectiveArchive = split.FirstExists && !string.IsNullOrEmpty(split.First) ? split.First : request.SourcePath;
+                    ctx.Result.Sources.Clear();
+                    ctx.Result.Sources.Add(effectiveArchive);
+                }
                 var tmpRoot = Path.Combine(Path.GetTempPath(), "SmartZip-" + System.Diagnostics.Process.GetCurrentProcess().Id
                     + "-" + Environment.TickCount + "-" + new Random().Next(100000, 999999));
                 ctx.Result.TempRoot = tmpRoot;
-                var frame = ctx.NewFrame(request.SourcePath, request.SourcePath, tmpRoot, request.Cancel);
+                var frame = ctx.NewFrame(effectiveArchive, effectiveArchive, tmpRoot, request.Cancel);
                 frame.Layout = request.Layout ?? "smart";
                 frame.FolderName = request.FolderName ?? "";
                 frame.OutputDir = request.OutputDir;
@@ -526,6 +660,7 @@ namespace ArcFlow.Core.Extraction
             p.Add("layout-folder", 30, LayoutFolderDown, null, (c, f) => !f.IsNested && f.Layout != "direct" && (f.Layout != "smart" || f.FolderName != ""));
             p.Add("layout-smart", 30, LayoutSmartDown, null, (c, f) => f.Layout != "direct" && (f.IsNested || !(f.Layout != "smart" || f.FolderName != "")));
             p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => c.Request.Nesting || c.Request.NestingMuilt);
+            p.Add("output-final-rename", 44, null, OutputFinalRenameUp, (c, f) => !f.IsNested);
             return p;
         }
 
@@ -683,6 +818,11 @@ namespace ArcFlow.Core.Extraction
         {
             if (frame.Stop || !frame.ExtractSucceeded) return;
             ctx.PlaceSmart(frame);
+        }
+
+        private static void OutputFinalRenameUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            ctx.FinalizeOutputRenames();
         }
 
         private static void NestedMarkDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)

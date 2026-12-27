@@ -542,6 +542,48 @@ namespace ArcFlow.Tests
             r = RunProcess(exe, appDir, "x", "--output=" + out11, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + Path.Combine(tmpDir, "r11.json"), Path.Combine(fx, "nested.zip"));
             Check("x nested folder layout", r.Exit == 0 && File.Exists(Path.Combine(out11, "nested", "deep.txt")) && !File.Exists(Path.Combine(out11, "nested", "inner.zip")) && r.Out.Contains(Path.Combine(out11, "nested").Replace("\\", "\\\\")) && !r.Out.Contains("deep.txt"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFiles(out11, "*", SearchOption.AllDirectories)));
 
+            // Split volume extraction and missing-volume failure.
+            var splitFx = Path.Combine(fx, "split");
+            var out12 = Path.Combine(tmpDir, "out12");
+            Directory.CreateDirectory(out12);
+            var res12 = Path.Combine(tmpDir, "r12.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out12, "--notify=off", "--open-folder=off", "--result=" + res12, Path.Combine(splitFx, "num.7z.001"));
+            Check("x split numeric 7z", r.Exit == 0 && File.Exists(Path.Combine(out12, "data.bin")) && new FileInfo(Path.Combine(out12, "data.bin")).Length == 5000 && r.Out.Contains("num.7z.001"), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            var out13 = Path.Combine(tmpDir, "out13");
+            Directory.CreateDirectory(out13);
+            var res13 = Path.Combine(tmpDir, "r13.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out13, "--notify=off", "--open-folder=off", "--result=" + res13, Path.Combine(splitFx, "part.part2.rar"));
+            Check("x split rar5 from second part", r.Exit == 0 && File.Exists(Path.Combine(out13, "data.bin")) && new FileInfo(Path.Combine(out13, "data.bin")).Length == 5000 && r.Out.Contains("part.part1.rar") && !r.Out.Contains("\"sources\":[\"" + Path.Combine(splitFx, "part.part2.rar").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
+            var missDir = Path.Combine(tmpDir, "miss-split");
+            Directory.CreateDirectory(missDir);
+            File.Copy(Path.Combine(splitFx, "part.part1.rar"), Path.Combine(missDir, "part.part1.rar"));
+            File.Copy(Path.Combine(splitFx, "part.part2.rar"), Path.Combine(missDir, "part.part2.rar"));
+            File.Copy(Path.Combine(splitFx, "part.part4.rar"), Path.Combine(missDir, "part.part4.rar"));
+            var out14 = Path.Combine(tmpDir, "out14");
+            Directory.CreateDirectory(out14);
+            r = RunProcess(exe, appDir, "x", "--output=" + out14, "--notify=off", "--open-folder=off", "--result=" + Path.Combine(tmpDir, "r14.json"), Path.Combine(missDir, "part.part1.rar"));
+            Check("x split missing volume fails", r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"") && r.Out.Contains("分卷不齐全"), "exit=" + r.Exit + " out=" + r.Out);
+
+            // Final-output rename rules (renameExt/renameName/renameExp) and wrapper folder preservation.
+            var appDir3 = Path.Combine(tmpDir, "app3");
+            Directory.CreateDirectory(appDir3);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir3, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir3, "ArcFlow.Core.dll"));
+            var ini3Path = Path.Combine(appDir3, "SmartZip.ini");
+            File.WriteAllText(ini3Path,
+                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\n\r\n"
+                + "[renameExt]\r\n1=txt<--->md\r\n[renameName]\r\n1=a<--->renamed\r\n2=multi<--->X\r\n[renameExp]\r\n1=^renamed<--->R\r\n",
+                new UTF8Encoding(false));
+            var exe3 = Path.Combine(appDir3, "ArcFlow.exe");
+            var out15 = Path.Combine(tmpDir, "out15");
+            Directory.CreateDirectory(out15);
+            r = RunProcess(exe3, appDir3, "x", "--output=" + out15, "--notify=off", "--open-folder=off", "--result=" + Path.Combine(tmpDir, "r15.json"), Path.Combine(fx, "sample.zip"));
+            Check("x rename rules", r.Exit == 0 && File.Exists(Path.Combine(out15, "R.md")) && !File.Exists(Path.Combine(out15, "a.txt")) && r.Out.Contains("R.md") && !r.Out.Contains("a.txt"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(out15)));
+            var out16 = Path.Combine(tmpDir, "out16");
+            Directory.CreateDirectory(out16);
+            r = RunProcess(exe3, appDir3, "x", "--output=" + out16, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + Path.Combine(tmpDir, "r16.json"), Path.Combine(fx, "multi.zip"));
+            Check("x rename keeps wrapper folder", r.Exit == 0 && Directory.Exists(Path.Combine(out16, "multi")) && File.Exists(Path.Combine(out16, "multi", "R.md")) && !Directory.Exists(Path.Combine(out16, "X")), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(out16, "*", SearchOption.AllDirectories)));
+
             // CLI validation errors.
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
             Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
