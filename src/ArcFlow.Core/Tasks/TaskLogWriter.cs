@@ -13,14 +13,14 @@ namespace ArcFlow.Core.Tasks
     {
         public const string Divider = "\n===== SmartZip log =====\n";
 
-        public static TaskLogEntry BuildExtractionEntry(ExtractionResult result, string displaySource)
+        public static TaskLogEntry BuildExtractionEntry(ExtractionResult result, string displaySource, string action = "x")
         {
             var entry = new TaskLogEntry
             {
                 Time = result.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
                 File = !string.IsNullOrEmpty(displaySource) ? displaySource : (result.Sources.Count > 0 ? result.Sources[0] : ""),
                 Result = result.Success ? "成功" : "失败",
-                Action = "x",
+                Action = action ?? "x",
                 Id = result.TaskId,
                 Key = result.TaskId,
                 Timing = true,

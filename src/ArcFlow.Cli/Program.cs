@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
+using ArcFlow.Core.Compression;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Passwords;
@@ -82,6 +83,8 @@ namespace ArcFlow.Cli
                 return RunPlan(rest);
             if (command == "t")
                 return RunCheck(rest);
+            if (command == "a")
+                return RunCompress(rest);
             if (command == "info")
                 return RunInfo(rest);
             WriteStderr("SmartZip: ArcFlow CLI 尚未迁移命令：" + command + "\n");
@@ -344,6 +347,197 @@ namespace ArcFlow.Cli
                     if (writeCode != 0) return writeCode;
                 }
                 return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
+        }
+
+        private sealed class CompressCliOptions
+        {
+            public string Format = "";
+            public string Level = "";
+            public string Password = "";
+            public string EncryptHeader = "";
+            public string Method = "";
+            public string Solid = "";
+            public string Threads = "";
+            public string Volume = "";
+            public string DeleteSource = "";
+            public string CustomName = "";
+            public string OutputDir = "";
+            public string ResultPath = "";
+            public List<string> LogOptions = new List<string>();
+        }
+
+        private static int RunCompress(List<string> args)
+        {
+            var opts = new CompressCliOptions();
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            var paths = new List<string>();
+            var allowed = new Dictionary<string, string>
+            {
+                { "format", "zip|7z|tar" }, { "level", "" }, { "output", "" }, { "name", "" }, { "result", "" },
+                { "password", "" }, { "volume", "" }, { "solid", "on|off" }, { "method", "lzma2|zstd|brotli|lz4|lz5" },
+                { "threads", "" }, { "delete-source", "on|off" }, { "encrypt-header", "on|off" },
+                { "exclude-ext", "" }, { "exclude-name", "" }
+            };
+            var i = 0;
+            while (i < args.Count && args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[i++];
+                if (arg == "--") break;
+                var m = Regex.Match(arg, "^--([a-z-]+)=([^\"\\x00-\\x1F]+)$");
+                if (!m.Success || !allowed.ContainsKey(m.Groups[1].Value))
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                var key = m.Groups[1].Value;
+                var value = m.Groups[2].Value;
+                var choices = allowed[key];
+                if (choices != "")
+                {
+                    value = value.ToLowerInvariant();
+                    if (Array.IndexOf(choices.Split('|'), value) < 0)
+                    {
+                        WriteStderr("SmartZip: --" + key + " 可选值：" + choices + "\n");
+                        return 2;
+                    }
+                }
+                if (key == "output")
+                {
+                    if (!IsTaskPath(value))
+                    {
+                        WriteStderr("SmartZip: --output 需要绝对文件夹路径。\n");
+                        return 2;
+                    }
+                    if (!Directory.Exists(value))
+                    {
+                        WriteStderr("SmartZip: 输出文件夹不存在：" + value + "\n");
+                        return 2;
+                    }
+                    opts.OutputDir = value;
+                }
+                else if (key == "result")
+                {
+                    var parent = Path.GetDirectoryName(value) ?? "";
+                    var ext = Path.GetExtension(value).TrimStart('.');
+                    if (!IsTaskPath(value) || ext != "json" || !Directory.Exists(parent) || File.Exists(value))
+                    {
+                        WriteStderr("SmartZip: --result 需要尚不存在的 .json 绝对路径，且父目录须已存在。\n");
+                        return 2;
+                    }
+                    opts.ResultPath = value;
+                }
+                else if (key == "name")
+                {
+                    if (!ValidOutputName(value))
+                    {
+                        WriteStderr("SmartZip: --name 需要有效的单个文件名或文件夹名。\n");
+                        return 2;
+                    }
+                    opts.CustomName = value;
+                }
+                else if (key == "level")
+                {
+                    if (!Regex.IsMatch(value, "^[0-9]$"))
+                    {
+                        WriteStderr("SmartZip: --level 需要 0 到 9 的整数。\n");
+                        return 2;
+                    }
+                    opts.Level = value;
+                }
+                else if (key == "threads")
+                {
+                    int th;
+                    if (!Regex.IsMatch(value, "^\\d{1,2}$") || !int.TryParse(value, out th) || th > 64)
+                    {
+                        WriteStderr("SmartZip: --threads 需要 0 到 64 的整数。\n");
+                        return 2;
+                    }
+                    opts.Threads = value;
+                }
+                else if (key == "volume")
+                {
+                    if (!Regex.IsMatch(value.ToLowerInvariant(), "^\\d{1,6}[bkmg]?$"))
+                    {
+                        WriteStderr("SmartZip: --volume 需要类似 100m、1g 的大小（可用 b/k/m/g 结尾）。\n");
+                        return 2;
+                    }
+                    opts.Volume = value;
+                }
+                else if (key == "password") opts.Password = value;
+                else if (key == "format") opts.Format = value;
+                else if (key == "solid") opts.Solid = value;
+                else if (key == "method") opts.Method = value;
+                else if (key == "encrypt-header") opts.EncryptHeader = value;
+                else if (key == "delete-source") opts.DeleteSource = value;
+                values[key] = value;
+                if (key != "result" && key != "password")
+                    opts.LogOptions.Add("--" + key + "=" + value);
+            }
+            for (var k = i; k < args.Count; k++) paths.Add(args[k]);
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg))
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var sources = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg) || Directory.Exists(arg)) sources.Add(Path.GetFullPath(arg));
+                else if (opts.ResultPath != "")
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (sources.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var zipDir = config.ResolvePath("zipDir");
+                var sevenZip = Path.Combine(zipDir, "7z.exe");
+                var result = CompressionService.Compress(new CompressionRequest
+                {
+                    Config = config, Format = opts.Format, Level = opts.Level,
+                    Password = opts.Password, EncryptHeader = opts.EncryptHeader,
+                    Method = opts.Method, Solid = opts.Solid,
+                    Threads = opts.Threads, Volume = opts.Volume,
+                    DeleteSource = opts.DeleteSource,
+                    CustomName = opts.CustomName, OutputDir = opts.OutputDir,
+                    CurrentDir = Environment.CurrentDirectory, Sources = sources, SevenZipExe = sevenZip,
+                    LogOptions = new List<string>(opts.LogOptions)
+                });
+                try
+                {
+                    var displaySource = result.Sources.Count > 0 ? result.Sources[0] : sources[0];
+                    var entry = TaskLogWriter.BuildExtractionEntry(result, displaySource, "a");
+                    TaskLogWriter.AppendEntry(appDir, config.GetInt("logMax", 100), new TaskLogPaths { SevenZipExe = sevenZip }, entry);
+                }
+                catch { }
+                var status = result.Success ? "ok" : "failed";
+                var report = "{\"version\":1,\"command\":\"a\",\"status\":" + ArchiveDetect.JsonString(status)
+                    + ",\"tasks\":[" + BuildExtractTaskJson(result, status) + "]}";
+                WriteStdout(report + "\n");
+                if (opts.ResultPath != "")
+                {
+                    var writeCode = FileIo.WriteResultFileAtomic(opts.ResultPath, report);
+                    if (writeCode != 0) return writeCode;
+                }
+                return status == "ok" ? 0 : 1;
             }
             catch (Exception ex)
             {

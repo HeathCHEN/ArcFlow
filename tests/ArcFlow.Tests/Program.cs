@@ -56,6 +56,7 @@ namespace ArcFlow.Tests
             TestCliDetect();
             TestCliPlan();
             TestCliExtract();
+            TestCliCompress();
             TestCliCheck();
             TestZipProbe();
             TestPasswordLibrary();
@@ -808,6 +809,85 @@ namespace ArcFlow.Tests
             r = RunCli("detect", "--result=" + partialResult, Path.Combine(splitDir, "part.part1.rar"));
             Check("cli detect partial exit", r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && r.Out.Contains("\"complete\":false") && r.Out.Contains("\"missing\":[\"part.part3.rar\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliCompress()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (!File.Exists(z7))
+            {
+                Check("cli compress skipped (7-Zip missing)", true);
+                return;
+            }
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "appcompress");
+            Directory.CreateDirectory(appDir);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var srcDir = Path.Combine(tmpDir, "src");
+            Directory.CreateDirectory(Path.Combine(srcDir, "dir"));
+            File.WriteAllText(Path.Combine(srcDir, "a.txt"), "aaa");
+            File.WriteAllText(Path.Combine(srcDir, "b.txt"), "bbb");
+            File.WriteAllText(Path.Combine(srcDir, "dir", "c.txt"), "ccc");
+            var outDir = Path.Combine(tmpDir, "out");
+            Directory.CreateDirectory(outDir);
+
+            var res1 = Path.Combine(tmpDir, "a1.json");
+            var r = RunProcess(exe, srcDir, "a", "--format=zip", "--output=" + outDir, "--result=" + res1, Path.Combine(srcDir, "a.txt"));
+            var zipPath = Path.Combine(outDir, "a.zip");
+            Check("a single file", r.Exit == 0 && r.Err == "" && File.Exists(zipPath) && r.Out.Contains("\"status\":\"ok\"") && r.Out.Contains("\"outputs\":[\"" + zipPath.Replace("\\", "\\\\") + "\"]") && r.Out.Contains("\"localOutputs\":[\"" + zipPath.Replace("\\", "\\\\") + "\"]") && r.Out.Contains("\"copies\":[],\"errors\":[],\"skips\":[]"), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            var verify1 = Path.Combine(tmpDir, "verify1");
+            Directory.CreateDirectory(verify1);
+            r = RunProcess(exe, appDir, "x", "--output=" + verify1, "--notify=off", "--open-folder=off", zipPath);
+            Check("a single archive entries", r.Exit == 0 && File.Exists(Path.Combine(verify1, "a.txt")) && File.ReadAllText(Path.Combine(verify1, "a.txt")) == "aaa");
+
+            var res2 = Path.Combine(tmpDir, "a2.json");
+            r = RunProcess(exe, srcDir, "a", "--format=zip", "--name=custom", "--output=" + outDir, "--result=" + res2, Path.Combine(srcDir, "dir"));
+            var customPath = Path.Combine(outDir, "custom.zip");
+            Check("a folder with custom name", r.Exit == 0 && File.Exists(customPath) && r.Out.Contains("custom.zip"), "exit=" + r.Exit + " out=" + r.Out);
+            var verify2 = Path.Combine(tmpDir, "verify2");
+            Directory.CreateDirectory(verify2);
+            r = RunProcess(exe, appDir, "x", "--output=" + verify2, "--notify=off", "--open-folder=off", customPath);
+            Check("a folder archive flattened contents", r.Exit == 0 && File.Exists(Path.Combine(verify2, "c.txt")) && !Directory.Exists(Path.Combine(verify2, "dir")), "files=" + string.Join(",", Directory.GetFileSystemEntries(verify2, "*", SearchOption.AllDirectories)));
+
+            var res3 = Path.Combine(tmpDir, "a3.json");
+            r = RunProcess(exe, srcDir, "a", "--format=7z", "--output=" + outDir, "--result=" + res3, Path.Combine(srcDir, "a.txt"), Path.Combine(srcDir, "b.txt"));
+            var mixedPath = Path.Combine(outDir, "src.7z");
+            Check("a mixed files uses cwd name", r.Exit == 0 && File.Exists(mixedPath) && r.Out.Contains("src.7z"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(outDir)));
+            var verify3 = Path.Combine(tmpDir, "verify3");
+            Directory.CreateDirectory(verify3);
+            r = RunProcess(exe, appDir, "x", "--output=" + verify3, "--notify=off", "--open-folder=off", mixedPath);
+            Check("a mixed archive entries", r.Exit == 0 && File.Exists(Path.Combine(verify3, "a.txt")) && File.Exists(Path.Combine(verify3, "b.txt")));
+
+            var res4 = Path.Combine(tmpDir, "a4.json");
+            r = RunProcess(exe, srcDir, "a", "--format=zip", "--name=secret", "--password=ArcFlowPass!", "--output=" + outDir, "--result=" + res4, Path.Combine(srcDir, "a.txt"));
+            var secretPath = Path.Combine(outDir, "secret.zip");
+            Check("a encrypted zip created", r.Exit == 0 && File.Exists(secretPath), "exit=" + r.Exit + " out=" + r.Out);
+            var verify4 = Path.Combine(tmpDir, "verify4");
+            Directory.CreateDirectory(verify4);
+            r = RunProcess(exe, appDir, "x", "--output=" + verify4, "--notify=off", "--open-folder=off", "--password=ArcFlowPass!", secretPath);
+            Check("a encrypted zip roundtrip", r.Exit == 0 && File.Exists(Path.Combine(verify4, "a.txt")) && File.ReadAllText(Path.Combine(verify4, "a.txt")) == "aaa", "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+
+            var logPath = Path.Combine(appDir, "SmartZip.log");
+            var logBlocks = File.ReadAllText(logPath, Encoding.UTF8).Split(new[] { "\n===== SmartZip log =====\n" }, StringSplitOptions.RemoveEmptyEntries);
+            var aEntries = logBlocks.Select(TaskLog.Parse).Where(e => e != null && e.Action == "a").ToList();
+            Check("a task log action", aEntries.Count >= 4 && aEntries[0].File.EndsWith("a.txt") && aEntries[0].Options.Contains("--format=zip") && aEntries[aEntries.Count - 1].Options.Contains("--name=secret") && !aEntries[aEntries.Count - 1].Options.Any(o => o.StartsWith("--password=")), "count=" + aEntries.Count);
+
+            r = RunProcess(exe, srcDir, "a", "--format=rar", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
+            Check("a invalid format", r.Exit == 2 && r.Err.Contains("SmartZip: --format 可选值：zip|7z|tar"));
+            r = RunProcess(exe, srcDir, "a", "--level=10", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
+            Check("a invalid level", r.Exit == 2 && r.Err.Contains("SmartZip: --level 需要 0 到 9 的整数。"));
+            r = RunProcess(exe, srcDir, "a", "--threads=65", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
+            Check("a invalid threads", r.Exit == 2 && r.Err.Contains("SmartZip: --threads 需要 0 到 64 的整数。"));
+            r = RunProcess(exe, srcDir, "a", "--volume=bad", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
+            Check("a invalid volume", r.Exit == 2 && r.Err.Contains("SmartZip: --volume 需要类似 100m、1g 的大小"));
+            r = RunProcess(exe, srcDir, "a", "--output=" + Path.Combine(tmpDir, "no-out"), Path.Combine(srcDir, "a.txt"));
+            Check("a missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
+            r = RunProcess(exe, srcDir, "a", "--output=" + outDir, Path.Combine(tmpDir, "missing.txt"));
+            Check("a missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
