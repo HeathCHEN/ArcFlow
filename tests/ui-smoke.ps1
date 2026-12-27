@@ -207,6 +207,36 @@ try {
         if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
     }
 
+    # 加密压缩包预览：应显示锁定状态和输入密码入口。
+    $hpFixture = Join-Path $root 'tests\fixtures\sample-rar5-hp.rar'
+    if (Test-Path -LiteralPath $hpFixture) {
+        $hpZip = Join-Path $tmp 'sample-rar5-hp.rar'
+        Copy-Item -LiteralPath $hpFixture -Destination $hpZip -Force
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $hpZip) -WorkingDirectory $tmp -PassThru
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $preview.Refresh()
+            if ($preview.HasExited) { throw '加密预览窗口提前退出' }
+            if ($preview.MainWindowHandle -ne 0) { break }
+        }
+        Start-Sleep -Milliseconds 600
+        $previewWin = [System.Windows.Automation.AutomationElement]::FromHandle($preview.MainWindowHandle)
+        $lockedCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, '需要密码才能查看目录')
+        $lockedText = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $lockedCond)
+        if (!$lockedText) { throw '加密预览未显示锁定状态' }
+        $unlockCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, '输入密码预览')))
+        $unlockBtn = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $unlockCond)
+        if (!$unlockBtn) { throw '加密预览缺少输入密码入口' }
+        $preview.CloseMainWindow() | Out-Null
+        if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
+    }
+
     # 重置设置冒烟：从常规页触发并确认对话框，验证备份和重置生效。
     $p = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList '--standalone' -WorkingDirectory $tmp -PassThru
     for ($i = 0; $i -lt 40; $i++) {

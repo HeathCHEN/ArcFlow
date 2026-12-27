@@ -34,6 +34,7 @@ namespace ArcFlow.Settings
         private readonly ConfigSnapshot config;
         private readonly Action<string[]> send;
         private string currentArchive = "";
+        private int currentIndex = 1;
         private readonly Dictionary<string, Node> nodes = new Dictionary<string, Node>(StringComparer.Ordinal);
         private int nextId;
 
@@ -52,24 +53,48 @@ namespace ArcFlow.Settings
 
         public void SelectArchive(int index)
         {
+            LoadArchive(index, "");
+        }
+
+        private void LoadArchive(int index, string password)
+        {
             if (index <= 0 || index > archives.Count) return;
+            currentIndex = index;
             currentArchive = archives[index - 1];
             nodes.Clear();
             nextId = 0;
+            rootChildren.Clear();
             var snapshot = config;
             string sevenZip = Path.Combine(snapshot.ResolvePath("zipDir"), "7z.exe");
-            var passwords = PasswordSession.Create(snapshot, "", null);
+            var passwords = PasswordSession.Create(snapshot, password ?? "", null);
             var result = ArchiveListService.List(currentArchive, passwords, sevenZip, 0);
-            if (result.Listing == null || !result.Listing.Readable || result.Listing.Locked)
+            var locked = result.Listing == null || !result.Listing.Readable || result.Listing.Locked;
+            if (locked)
             {
                 var reason = result.Issues.Count > 0 ? result.Issues[0].Message : "无法读取压缩包目录";
-                Emit("state", "无法读取压缩包目录", reason, "请检查压缩包是否完整或需要密码。", "0", "0", "0");
-                Emit("tree", "", reason);
-                Emit("embedded", "0", "");
+                var encrypted = result.Issues.Any(i => !string.IsNullOrEmpty(i.Message)
+                    && (i.Message.Contains("加密") || i.Message.Contains("密码")));
+                if (encrypted)
+                {
+                    Emit("state", "压缩包已加密", "需要密码才能查看目录", "", "0", "1", "0");
+                    Emit("tree", "", "压缩包已加密，需要密码");
+                    Emit("embedded", "0", "");
+                    Emit("password", "0", "0", "0", string.IsNullOrEmpty(password)
+                        ? "此压缩包已加密；请点击「输入密码预览」输入密码。"
+                        : "密码不正确，或压缩包已损坏。");
+                }
+                else
+                {
+                    Emit("state", "无法读取压缩包目录", reason, "请检查压缩包是否完整或需要密码。", "0", "0", "0");
+                    Emit("tree", "", reason);
+                    Emit("embedded", "0", "");
+                    Emit("password", "0", "0", "0", "");
+                }
                 return;
             }
             var listing = result.Listing;
             var destination = BuildDestination(currentArchive);
+            Emit("password", "0", "0", "0", "");
             Emit("state", "共 " + listing.Files + " 个文件 / " + listing.Folders + " 个文件夹（" + FormatSize(listing.Bytes) + "）",
                 destination, "", "1", "0", "1");
             Emit("tree", destination, "");
@@ -438,10 +463,10 @@ namespace ArcFlow.Settings
                         ExpandArchiveNode(data.Length > 1 ? data[1] : "");
                         break;
                     case "ask-password":
-                        Emit("password", "0", "1", "0", "此压缩包需要密码；预览页手动密码解锁尚在迁移。");
+                        Emit("status", "请点击「输入密码预览」输入密码。");
                         break;
                     case "unlock":
-                        Emit("password", "0", "0", "0", "预览页手动密码解锁尚在迁移。");
+                        LoadArchive(currentIndex, data.Length > 1 ? data[1] : "");
                         break;
                     case "cancel-password":
                         Emit("password", "0", "0", "0", "");

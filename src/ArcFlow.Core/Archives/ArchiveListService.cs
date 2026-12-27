@@ -83,7 +83,9 @@ namespace ArcFlow.Core.Archives
                 var data = ArchiveDetect.ReadDetectListing(sevenZipExe, target, passwords);
                 if (data == null || !data.Readable)
                 {
-                    reason = data != null && !string.IsNullOrEmpty(data.Error) ? data.Error : "无法读取压缩包目录";
+                    reason = data != null && data.Locked
+                        ? "压缩包已加密，需要密码（可用 --password=... 或密码库）"
+                        : (data != null && !string.IsNullOrEmpty(data.Error) ? data.Error : "无法读取压缩包目录");
                     issuePath = target;
                     result.Issues.Add(new ArchiveListIssue { Path = issuePath, Message = reason });
                 }
