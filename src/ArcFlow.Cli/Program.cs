@@ -59,6 +59,7 @@ namespace ArcFlow.Cli
             public bool Deep;
         }
 
+        [STAThread]
         private static int Main(string[] args)
         {
             if (args.Length == 0)
@@ -68,7 +69,7 @@ namespace ArcFlow.Cli
             }
             var command = args[0];
             var rest = new List<string>();
-            var known = new HashSet<string> { "x", "xto", "xhere", "a", "o", "copy", "preview", "t", "plan", "list", "detect", "info", "watch" };
+            var known = new HashSet<string> { "x", "xc", "xto", "xhere", "a", "o", "copy", "preview", "t", "plan", "list", "detect", "info", "watch" };
             if (known.Contains(command))
             {
                 for (var i = 1; i < args.Length; i++) rest.Add(args[i]);
@@ -80,8 +81,10 @@ namespace ArcFlow.Cli
             }
             if (command == "detect")
                 return RunDetect(rest);
-            if (command == "x")
+            if (command == "x" || command == "xc")
                 return RunExtract(rest);
+            if (command == "xto")
+                return RunXto(rest);
             if (command == "plan")
                 return RunPlan(rest);
             if (command == "t")
@@ -737,6 +740,64 @@ namespace ArcFlow.Cli
                     if (writeCode != 0) return writeCode;
                 }
                 return status == "ok" ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
+        }
+
+        private static int RunXto(List<string> args)
+        {
+            var optionCount = 0;
+            while (optionCount < args.Count && args[optionCount].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[optionCount];
+                if (arg == "--") { optionCount++; break; }
+                if (!Regex.IsMatch(arg, "^--[a-z-]+=([^\"\\x00-\\x1F]+)$"))
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                optionCount++;
+            }
+            var paths = args.Skip(optionCount).ToList();
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg))
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var selected = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg) || Directory.Exists(arg)) selected.Add(Path.GetFullPath(arg));
+                else
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (selected.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                using (var dialog = new System.Windows.Forms.FolderBrowserDialog())
+                {
+                    dialog.Description = "选择解压到的文件夹";
+                    dialog.ShowNewFolderButton = true;
+                    dialog.SelectedPath = Path.GetDirectoryName(selected[0]) ?? "";
+                    if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK) return 0;
+                    var newArgs = new List<string> { "--output=" + dialog.SelectedPath };
+                    newArgs.AddRange(args);
+                    return RunExtract(newArgs);
+                }
             }
             catch (Exception ex)
             {

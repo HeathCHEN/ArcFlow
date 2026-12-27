@@ -13,6 +13,7 @@ using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Preview;
+using ArcFlow.Core.Shell;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
@@ -85,6 +86,7 @@ namespace ArcFlow.Tests
             TestFallbackExtraction();
             TestPreviewProbePolicy();
             TestMojibake();
+            TestShellMenu();
             TestTaskLog();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -1236,6 +1238,12 @@ namespace ArcFlow.Tests
             Check("cli preview missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
             r = RunCli("preview");
             Check("cli preview no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            r = RunCli("xto");
+            Check("cli xto no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            r = RunCli("xto", Path.Combine(tmpDir, "missing.zip"));
+            Check("cli xto missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            r = RunCli("xto", "--bad");
+            Check("cli xto invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -2304,6 +2312,48 @@ namespace ArcFlow.Tests
             var conflictResult = MojibakeService.ApplyPlan(conflictPlan);
             Check("mojibake apply skip existing", conflictResult.Applied == 0 && File.Exists(oldFile) && conflictResult.Steps.Count == 1 && conflictResult.Steps[0] == "跳过重命名（目标已存在）: " + Path.Combine(targetRoot, "中文.txt"));
             try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestShellMenu()
+        {
+            var tmp = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmp, "app");
+            Directory.CreateDirectory(appDir);
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.exe"), "");
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.Settings.exe"), "");
+            var rootName = "Software\\ArcFlowTest_" + Guid.NewGuid().ToString("N");
+            var classesRoot = rootName + "\\Classes";
+            try
+            {
+                var labels = ShellMenuService.DefaultLabels.ToArray();
+                var selected = new[] { true, true, true, false, true, false, false, true, false };
+                var msg = ShellMenuService.RegisterContext(appDir, labels, selected, classesRoot);
+                var state = ShellMenuService.ReadContextState(classesRoot);
+                Check("shell menu context state", msg.Contains("已更新 ArcFlow 右键子菜单") && state[0] && state[1] && state[2] && !state[3] && state[4] && !state[5] && !state[6] && state[7] && !state[8], string.Join(",", state.Select(b => b ? "1" : "0").ToArray()));
+                using (var root = Registry.CurrentUser.OpenSubKey(classesRoot + "\\*\\shell\\ArcFlow"))
+                {
+                    var icon = root != null ? Convert.ToString(root.GetValue("Icon")) : "";
+                    Check("shell menu root metadata", root != null && Convert.ToString(root.GetValue("MUIVerb")) == "ArcFlow" && icon.EndsWith("ArcFlow.Settings.exe", StringComparison.OrdinalIgnoreCase));
+                }
+                using (var cmd = Registry.CurrentUser.OpenSubKey(classesRoot + "\\*\\shell\\ArcFlow\\shell\\UnZip\\command"))
+                    Check("shell menu unzip command", cmd != null && Convert.ToString(cmd.GetValue("")).Contains("ArcFlow.exe") && Convert.ToString(cmd.GetValue("")).Contains("--notify=off"));
+                using (var cmd = Registry.CurrentUser.OpenSubKey(classesRoot + "\\*\\shell\\ArcFlow\\shell\\Panel\\command"))
+                    Check("shell menu panel command", cmd != null && Convert.ToString(cmd.GetValue("")).Contains("ArcFlow.Settings.exe") && Convert.ToString(cmd.GetValue("")).Contains("--standalone"));
+                using (var folderCmd = Registry.CurrentUser.OpenSubKey(classesRoot + "\\Directory\\shell\\ArcFlow\\shell\\OpenZip\\command"))
+                    Check("shell menu folder command", folderCmd != null && Convert.ToString(folderCmd.GetValue("")).Contains("ArcFlow.exe"));
+                using (var folderPanel = Registry.CurrentUser.OpenSubKey(classesRoot + "\\Directory\\shell\\ArcFlow\\shell\\Panel\\command"))
+                    Check("shell menu folder panel", folderPanel != null);
+                var none = new bool[ShellMenuService.Keys.Length];
+                var deleted = ShellMenuService.RegisterContext(appDir, labels, none, classesRoot);
+                var emptyState = ShellMenuService.ReadContextState(classesRoot);
+                Check("shell menu delete", deleted.Contains("已删除 ArcFlow 静态右键子菜单") && !emptyState.Any(v => v));
+                Check("shell menu labels normalize", ShellMenuService.NormalizeLabel("打开SmartZip控制面板", 4) == "打开ArcFlow控制面板" && ShellMenuService.NormalizeLabel("", 1) == "智能解压");
+            }
+            finally
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(rootName, false); } catch { }
+            }
+            try { Directory.Delete(tmp, true); } catch { }
         }
 
         private static void TestTaskLog()

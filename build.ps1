@@ -12,7 +12,7 @@ $coreFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Core') -
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Core build failed' }
 $cliExe = Join-Path $artifacts 'ArcFlow.exe'
 $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
-& $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$cliExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @cliFiles
+& $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$cliExe" /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$coreDll" @cliFiles
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
 $appDir = Join-Path $root 'src\ArcFlow.App'
 $settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'

@@ -7,6 +7,7 @@ using ArcFlow.Core.Cache;
 using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Shell;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
@@ -77,14 +78,70 @@ namespace ArcFlow.Settings
                 File.Exists(Path.Combine(appDir, "log.txt")) ? "1" : "0",
                 File.Exists(Path.Combine(appDir, "cmdLog.txt")) ? "1" : "0",
                 exe, "");
-            var labels = new List<string> { "menu-labels" };
-            foreach (var key in menuFieldKeys) labels.Add(snapshot.Get(key));
-            Emit(labels.ToArray());
-            Emit("classic-menu-status", "0");
+            var menuLabels = GetMenuLabels(snapshot);
+            var menuLabelMessage = new List<string> { "menu-labels" };
+            menuLabelMessage.AddRange(menuLabels);
+            Emit(menuLabelMessage.ToArray());
+            Emit("classic-menu-status", ShellMenuService.ClassicMenuActive() ? "1" : "0");
+            EmitMenuState(menuLabels);
             Emit("watch-status", BuildWatchStatus(snapshot));
             Emit("update-status", "unavailable", "", "ArcFlow 独立设置模式。");
             RenderTasks();
             Emit("ready");
+        }
+
+        private string[] GetMenuLabels(ConfigSnapshot snapshot)
+        {
+            var menuLabels = new string[menuFieldKeys.Length];
+            for (var i = 0; i < menuFieldKeys.Length; i++)
+                menuLabels[i] = ShellMenuService.NormalizeLabel(snapshot.Get(menuFieldKeys[i]), i);
+            return menuLabels;
+        }
+
+        private void EmitMenuState(string[] menuLabels)
+        {
+            var context = ShellMenuService.ReadContextState();
+            var contextMsg = new List<string> { "menu", "context" };
+            foreach (var value in context) contextMsg.Add(value ? "1" : "0");
+            Emit(contextMsg.ToArray());
+            var sendto = ShellMenuService.ReadSendToState(menuLabels);
+            var sendtoMsg = new List<string> { "menu", "sendto" };
+            foreach (var value in sendto) sendtoMsg.Add(value ? "1" : "0");
+            Emit(sendtoMsg.ToArray());
+        }
+
+        private void RegisterMenu(string[] data)
+        {
+            var kind = data.Length > 1 ? data[1] : "context";
+            var selected = new bool[ShellMenuService.Keys.Length];
+            for (var i = 0; i < selected.Length && i + 2 < data.Length; i++)
+                selected[i] = data[i + 2] == "1";
+            var menuLabels = GetMenuLabels(LoadSnapshot());
+            if (kind == "sendto")
+            {
+                ShellMenuService.RegisterSendTo(appDir, menuLabels, selected);
+                var any = selected.Any(v => v);
+                Emit("notice", (any ? "已注册" : "已删除") + "发送到菜单");
+            }
+            else
+            {
+                Emit("notice", ShellMenuService.RegisterContext(appDir, menuLabels, selected));
+            }
+            EmitMenuState(menuLabels);
+        }
+
+        private static void RestartExplorer()
+        {
+            try
+            {
+                foreach (var process in Process.GetProcessesByName("explorer"))
+                {
+                    try { process.Kill(); } catch { }
+                }
+                System.Threading.Thread.Sleep(600);
+                Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
+            }
+            catch { }
         }
 
         private void RenderTasks()
@@ -439,8 +496,15 @@ namespace ArcFlow.Settings
                         PruneWatchState();
                         break;
                     case "classic-menu":
+                        {
+                            var enable = data.Length > 1 && data[1] == "1";
+                            var ok = ShellMenuService.SetClassicMenu(enable);
+                            Emit("classic-menu-status", enable ? "1" : "0");
+                            if (ok) RestartExplorer();
+                            break;
+                        }
                     case "register":
-                        Emit("notice", "右键菜单注册尚未迁移到 ArcFlow 设置宿主。");
+                        RegisterMenu(data);
                         break;
                     case "drop":
                         HandleDrop(data);
