@@ -217,15 +217,25 @@ namespace SmartZip.Settings
                     case "save":
                         ApplySave(data);
                         Emit("saved");
+                        Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
                         break;
                     case "restart-settings":
                         Emit("restart-close");
+                        break;
+                    case "import-config":
+                        TransferConfiguration(true, data.Length > 1 ? data[1] : "");
+                        break;
+                    case "export-config":
+                        TransferConfiguration(false, data.Length > 1 ? data[1] : "");
+                        break;
+                    case "reset-settings":
+                        ResetAllSettings();
                         break;
                     case "open-cache":
                         OpenDirectory(new PreviewCacheService().CacheDir);
                         break;
                     case "clear-cache":
-                        Emit("status", "已清理 " + new PreviewCacheService().Clear() + " 个预览缓存文件。");
+                        Emit("notice", "已清理 " + new PreviewCacheService().Clear() + " 个预览缓存文件。");
                         break;
                     case "clear-log":
                         try { File.Delete(Path.Combine(appDir, "SmartZip.log")); } catch { }
@@ -259,9 +269,13 @@ namespace SmartZip.Settings
                         Emit("update-status", "unavailable", "", "ArcFlow 独立设置模式。");
                         break;
                     case "watch-restart":
-                    case "watch-clear":
-                    case "watch-prune":
                         Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+                        break;
+                    case "watch-clear":
+                        ClearWatchState();
+                        break;
+                    case "watch-prune":
+                        PruneWatchState();
                         break;
                     case "classic-menu":
                     case "register":
@@ -527,6 +541,172 @@ namespace SmartZip.Settings
             foreach (var value in info.Values) lines.Append(value).Append("\r\n");
             File.WriteAllText(path, lines.ToString(), new System.Text.UTF8Encoding(false));
             Emit("password-operation-complete");
+        }
+
+        private WatchStateStore CreateWatchStore(ConfigSnapshot snapshot)
+        {
+            var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
+            return new WatchStateStore(null, dirs);
+        }
+
+        private void ClearWatchState()
+        {
+            try
+            {
+                var snapshot = LoadSnapshot();
+                var store = CreateWatchStore(snapshot);
+                var state = store.LoadWatchState();
+                var changed = false;
+                foreach (var kv in state.Items.ToArray())
+                    if (kv.Value.Status != "done") { state.Items.Remove(kv.Key); changed = true; }
+                if (store.PruneWatchState(state) > 0) changed = true;
+                if (changed) store.SaveWatchState(state);
+                Emit("status", "已重置未完成记录，下次扫描会重新检查失败、跳过或提示过的文件。");
+            }
+            catch (Exception ex)
+            {
+                Emit("status", "重置监视记录失败：" + ex.Message);
+            }
+            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+        }
+
+        private void PruneWatchState()
+        {
+            try
+            {
+                var snapshot = LoadSnapshot();
+                var store = CreateWatchStore(snapshot);
+                var state = store.LoadWatchState();
+                var removed = store.PruneWatchState(state);
+                if (removed > 0) store.SaveWatchState(state);
+                if (removed > 0) Emit("status", "已清理 " + removed + " 条失效处理标记，仍存在的产物标记已保留。");
+                else Emit("status", "没有需要清理的失效处理标记。");
+            }
+            catch (Exception ex)
+            {
+                Emit("status", "清理失效处理标记失败：" + ex.Message);
+            }
+            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+        }
+
+        private void TransferConfiguration(bool importing, string path)
+        {
+            if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("请选择 .ini 配置文件。");
+            var ext = (Path.GetExtension(path) ?? "").TrimStart('.').ToLowerInvariant();
+            if (ext != "ini") throw new InvalidOperationException("请选择 .ini 配置文件。");
+            if (importing && string.Equals(Path.GetFullPath(path), Path.GetFullPath(iniPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请选择程序当前使用的 SmartZip.ini 以外的文件。");
+            if (importing)
+            {
+                if (!File.Exists(path)) throw new InvalidOperationException("找不到要导入的配置文件。");
+                var importedText = File.ReadAllText(path, System.Text.Encoding.UTF8);
+                var doc = IniDocument.FromText(path, importedText);
+                if (!doc.Has("set", "zipDir"))
+                    throw new InvalidOperationException("这个文件缺少 SmartZip 的配置项。请选择 SmartZip.ini 或导出的配置备份。");
+                PasswordVault.Parse(importedText);
+                var backupName = "SmartZip-导入前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+                    + Process.GetCurrentProcess().Id + ".ini";
+                try { File.Copy(iniPath, Path.Combine(appDir, backupName), true); } catch { }
+                File.Copy(path, iniPath, true);
+                passwordGrant = null;
+                started = false;
+                Emit("config-imported", backupName);
+            }
+            else
+            {
+                File.Copy(iniPath, path, true);
+                Emit("status", "配置已导出");
+            }
+        }
+
+        private void ResetAllSettings()
+        {
+            var backupName = "SmartZip-重置前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+                + Process.GetCurrentProcess().Id + ".ini";
+            try { File.Copy(iniPath, Path.Combine(appDir, backupName), true); }
+            catch { throw new InvalidOperationException("无法备份当前配置，未执行重置。"); }
+            var oldText = ReadIniText();
+            var oldDoc = IniDocument.FromText(iniPath, oldText);
+            var keepKeys = new[] { "vaultPath", "passDictFile", "passProbeEnabled", "passProbe",
+                "passProbeThreads", "dynamicPassSort", "autoAddPass", "autoRemovePass", "addDir2Pass" };
+            var keepSections = new[] { "password", "passwordSort", "passwordCategories", "passwordCategory",
+                "passwordMeta", "passwordVault", "passFiles" };
+            var tempPath = Path.Combine(Path.GetTempPath(), "ArcFlow-reset-" + Guid.NewGuid().ToString("N") + ".ini");
+            try
+            {
+                var service = ConfigService.Open(tempPath, new ConfigOptions(appDir, true, 174));
+                var freshText = service.Snapshot().ToText();
+                var freshDoc = IniDocument.FromText(tempPath, freshText);
+                foreach (var key in keepKeys)
+                    if (oldDoc.Has("set", key)) freshDoc.Set("set", key, oldDoc.Get("set", key));
+                if (oldDoc.Has("temp", "lastPass"))
+                    freshDoc.Set("temp", "lastPass", oldDoc.Get("temp", "lastPass"));
+                freshText = freshDoc.ToText();
+                foreach (var section in keepSections)
+                {
+                    var block = ExtractSectionBlock(oldText, section);
+                    if (block == "") continue;
+                    freshText = RemoveSection(freshText, section);
+                    freshText = freshText.TrimEnd('\r', '\n') + "\r\n\r\n" + block.TrimEnd('\r', '\n') + "\r\n";
+                }
+                ConfigFileLock.WithLock(iniPath, () => FileIoWrite(iniPath, freshText));
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+            passwordGrant = null;
+            started = false;
+            Emit("settings-reset", backupName);
+        }
+
+        private static void FileIoWrite(string path, string text)
+        {
+            var tmp = path + ".tmp." + Process.GetCurrentProcess().Id;
+            File.WriteAllText(tmp, text, new System.Text.UTF8Encoding(false));
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(tmp, path);
+        }
+
+        private static string ExtractSectionBlock(string text, string section)
+        {
+            var lines = (text ?? "").Split('\n');
+            var keep = new List<string>();
+            var active = false;
+            foreach (var raw in lines)
+            {
+                var line = raw.TrimEnd('\r');
+                var trimmed = line.Trim();
+                if (trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal))
+                {
+                    var name = trimmed.Substring(1, trimmed.Length - 2).Trim();
+                    if (active) break;
+                    if (string.Equals(name, section, StringComparison.OrdinalIgnoreCase)) active = true;
+                    continue;
+                }
+                if (active) keep.Add(line);
+            }
+            if (!active) return "";
+            return "[" + section + "]\r\n" + string.Join("\r\n", keep.ToArray());
+        }
+
+        private static string RemoveSection(string text, string section)
+        {
+            var lines = (text ?? "").Split('\n');
+            var sb = new System.Text.StringBuilder();
+            var skip = false;
+            foreach (var raw in lines)
+            {
+                var line = raw.TrimEnd('\r');
+                var trimmed = line.Trim();
+                if (trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal))
+                {
+                    var name = trimmed.Substring(1, trimmed.Length - 2).Trim();
+                    skip = string.Equals(name, section, StringComparison.OrdinalIgnoreCase);
+                }
+                if (!skip) sb.Append(line).Append("\r\n");
+            }
+            return sb.ToString();
         }
 
         private void ApplySave(string[] data)
