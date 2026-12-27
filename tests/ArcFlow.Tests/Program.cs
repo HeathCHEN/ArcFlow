@@ -650,6 +650,32 @@ namespace ArcFlow.Tests
                 Environment.SetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE", oldPerm);
             }
 
+            // Task log writing and logMax trimming.
+            var appDir5 = Path.Combine(tmpDir, "app5");
+            Directory.CreateDirectory(appDir5);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir5, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir5, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir5, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\nlogMax=2\r\n", new UTF8Encoding(false));
+            var exe5 = Path.Combine(appDir5, "ArcFlow.exe");
+            var out24 = Path.Combine(tmpDir, "out24");
+            var out25 = Path.Combine(tmpDir, "out25");
+            Directory.CreateDirectory(out24);
+            Directory.CreateDirectory(out25);
+            r = RunProcess(exe5, appDir5, "x", "--output=" + out24, "--notify=off", "--open-folder=off", "--mojibake=off", "--result=" + Path.Combine(tmpDir, "r24.json"), Path.Combine(fx, "sample.zip"));
+            Check("x log first run", r.Exit == 0);
+            r = RunProcess(exe5, appDir5, "x", "--output=" + out25, "--notify=off", "--open-folder=off", "--mojibake=off", "--result=" + Path.Combine(tmpDir, "r25.json"), Path.Combine(fx, "multi.zip"));
+            Check("x log second run", r.Exit == 0);
+            var logPath = Path.Combine(appDir5, "SmartZip.log");
+            Check("x log exists", File.Exists(logPath));
+            var logText = File.ReadAllText(logPath, Encoding.UTF8);
+            var div = "\n===== SmartZip log =====\n";
+            var blocks = logText.Split(new[] { div }, StringSplitOptions.RemoveEmptyEntries);
+            Check("x log trim by logMax", blocks.Length == 2 && logText.EndsWith(div, StringComparison.Ordinal), "count=" + blocks.Length);
+            var logEntry = TaskLog.Parse(blocks[1]);
+            Check("x log newest entry parsed", logEntry != null && logEntry.File.EndsWith("multi.zip") && logEntry.Result == "成功" && logEntry.Action == "x" && logEntry.Id.Length == 36 && logEntry.Timing && logEntry.TotalMs >= 0 && logEntry.Sources.Count == 1 && logEntry.Sources[0].EndsWith("multi.zip") && logEntry.Outputs.Count == 2 && logEntry.Steps.Count > 0 && logEntry.Options.Contains("--output=" + out25) && logEntry.Options.Contains("--notify=off") && !logEntry.Options.Any(o => o.StartsWith("--result=")), "file=" + (logEntry == null ? "null" : logEntry.File) + " opts=" + (logEntry == null ? "" : string.Join("|", logEntry.Options.ToArray())));
+            var logEntryOld = TaskLog.Parse(blocks[0]);
+            Check("x log older entry parsed", logEntryOld != null && logEntryOld.File.EndsWith("sample.zip") && logEntryOld.Result == "成功" && logEntryOld.Outputs.Count == 1);
+
             // CLI validation errors.
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
             Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));

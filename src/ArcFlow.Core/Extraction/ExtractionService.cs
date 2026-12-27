@@ -32,6 +32,7 @@ namespace ArcFlow.Core.Extraction
         public bool CopyCancelCleanup = true;
         public bool DelSource;
         public bool DelWhenHasPass;
+        public List<string> LogOptions = new List<string>();
         public Func<bool> Cancel;
     }
 
@@ -60,6 +61,12 @@ namespace ArcFlow.Core.Extraction
         public string TempRoot = "";
         public int ExitCode = -1;
         public string ExtractedPassword = "";
+        public string TaskId = "";
+        public DateTime StartTime;
+        public long StartQpc;
+        public long EndQpc;
+        public long DurationMs;
+        public List<string> LogOptions = new List<string>();
     }
 
     public sealed class ExtractionFrameContext : PipelineFrame
@@ -754,6 +761,11 @@ namespace ArcFlow.Core.Extraction
             if (request == null) throw new ArgumentNullException("request");
             var ctx = new ExtractionTaskContext(request);
             ctx.Passwords = PasswordSession.Create(request.Config, request.Password, request.Credential);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            ctx.Result.TaskId = Guid.NewGuid().ToString().ToUpperInvariant();
+            ctx.Result.StartTime = DateTime.Now;
+            ctx.Result.StartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+            ctx.Result.LogOptions = new List<string>(request.LogOptions ?? new List<string>());
             try
             {
                 if (!File.Exists(request.SourcePath))
@@ -813,6 +825,8 @@ namespace ArcFlow.Core.Extraction
             }
             finally
             {
+                ctx.Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+                ctx.Result.DurationMs = sw.ElapsedMilliseconds;
                 try { if (Directory.Exists(ctx.Result.TempRoot)) Directory.Delete(ctx.Result.TempRoot, true); } catch { }
             }
         }

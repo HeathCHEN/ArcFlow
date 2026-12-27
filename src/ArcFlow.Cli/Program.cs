@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Cli
@@ -251,6 +252,7 @@ namespace ArcFlow.Cli
             public string CopyToDir = "";
             public string CopySource = "";
             public string SourceMode = "";
+            public List<string> LogOptions = new List<string>();
         }
 
         private static int RunExtract(List<string> args)
@@ -382,6 +384,8 @@ namespace ArcFlow.Cli
                     opts.Password = value;
                 }
                 values[key] = value;
+                if (key != "result" && key != "password")
+                    opts.LogOptions.Add("--" + key + "=" + value);
             }
             for (var k = i; k < args.Count; k++) paths.Add(args[k]);
             foreach (var arg in paths)
@@ -467,8 +471,16 @@ namespace ArcFlow.Cli
                         SevenZipExe = sevenZip, Nesting = nesting, NestingMuilt = nestingMuilt,
                         DeleteIntermediate = deleteIntermediate,
                         CopyTo = copyTo, CopyToDir = copyToDir, DelAfterCopy = delAfterCopy,
-                        DelSource = delSource, DelWhenHasPass = delWhenHasPass
+                        DelSource = delSource, DelWhenHasPass = delWhenHasPass,
+                        LogOptions = new List<string>(opts.LogOptions)
                     });
+                    try
+                    {
+                        var displaySource = result.Sources.Count > 0 ? result.Sources[0] : source;
+                        var entry = TaskLogWriter.BuildExtractionEntry(result, displaySource);
+                        TaskLogWriter.AppendEntry(appDir, config.GetInt("logMax", 100), new TaskLogPaths { SevenZipExe = sevenZip }, entry);
+                    }
+                    catch { }
                     var taskStatus = result.Success ? "ok" : "failed";
                     if (taskStatus == "ok") okCount++;
                     tasks.Add(BuildExtractTaskJson(result, taskStatus));
