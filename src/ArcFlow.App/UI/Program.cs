@@ -20,6 +20,11 @@ namespace SmartZip.Settings
         [STAThread]
         private static void Main(string[] args)
         {
+            if (args.Length == 0 || (args.Length == 1 && args[0] == "--standalone"))
+            {
+                RunStandalone();
+                return;
+            }
             uint hostId;
             Localization.SetCurrent(args.Length > 4 ? args[4] : "");
             if ((args.Length < 2 || args.Length > 6) || !uint.TryParse(args[1], out hostId))
@@ -58,6 +63,42 @@ namespace SmartZip.Settings
                 SettingsMessageDialog.ShowStandalone(Localization.T("SmartZip 设置"), error.Message, true,
                     args.Length > 3 ? args[3] : "");
             }
+        }
+
+        private static void RunStandalone()
+        {
+            var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
+            var iniPath = Path.Combine(appDir, "SmartZip.ini");
+            string appearance = "";
+            string language = "";
+            try
+            {
+                var config = ArcFlow.Core.Config.ConfigService.Open(iniPath,
+                    new ArcFlow.Core.Config.ConfigOptions(appDir, true, 174)).Snapshot();
+                appearance = config.Get("appearance");
+                language = config.Get("language");
+            }
+            catch { }
+            Localization.SetCurrent(language);
+            var app = LoadApplication();
+            try
+            {
+                SettingsTheme.SetMode(SettingsTheme.ParseMode(appearance));
+                SettingsTheme.Apply(app, SettingsTheme.EffectiveDark);
+            }
+            catch { }
+            SettingsStandaloneHost host = null;
+            var window = new SettingsWindow(values =>
+            {
+                if (host != null) host.HandleUiMessage(values);
+            }, "");
+            host = new SettingsStandaloneHost(appDir, values =>
+            {
+                if (window.Dispatcher.CheckAccess()) window.Receive(values);
+                else window.Dispatcher.BeginInvoke(new Action(() => window.Receive(values)));
+            });
+            host.Start();
+            app.Run(window);
         }
 
         internal static Application LoadApplication()

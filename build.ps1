@@ -16,9 +16,10 @@ $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Re
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
 $appDir = Join-Path $root 'src\ArcFlow.App'
 $settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'
+$settingsAssemblyExe = Join-Path $artifacts 'SmartZip.Settings.exe'
 $uiFiles = @(Get-ChildItem -LiteralPath (Join-Path $appDir 'UI') -Filter '*.cs' -File | ForEach-Object FullName)
 $settingsArgs = @(
-    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsExe",
+    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsAssemblyExe",
     "/win32icon:$(Join-Path $appDir 'Resources\ico.ico')",
     "/resource:$(Join-Path $appDir 'Resources\ico.ico'),SmartZip.ico",
     "/resource:$(Join-Path $appDir 'UI\SettingsStyles.xaml'),SettingsStyles.xaml",
@@ -30,10 +31,13 @@ $settingsArgs = @(
     "/r:$(Join-Path $framework 'WPF\WindowsBase.dll')",
     "/r:$(Join-Path $framework 'WPF\PresentationCore.dll')",
     "/r:$(Join-Path $framework 'WPF\PresentationFramework.dll')",
-    "/r:$(Join-Path $framework 'System.Xaml.dll')", '/r:System.Windows.Forms.dll'
+    "/r:$(Join-Path $framework 'System.Xaml.dll')", '/r:System.Windows.Forms.dll',
+    "/r:$coreDll"
 ) + $uiFiles
 & $csc @settingsArgs
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.App build failed' }
+Copy-Item -LiteralPath $settingsAssemblyExe -Destination $settingsExe -Force
+Remove-Item -LiteralPath $settingsAssemblyExe -Force -ErrorAction SilentlyContinue
 $testExe = Join-Path $artifacts 'ArcFlow.Tests.exe'
 $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\ArcFlow.Tests') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 & $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$testExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @testFiles
