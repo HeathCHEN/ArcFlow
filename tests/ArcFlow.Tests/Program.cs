@@ -75,6 +75,7 @@ namespace ArcFlow.Tests
             TestWatchVolumes();
             TestWatchOwnership();
             TestWatchStatePersistence();
+            TestWatchServiceCore();
             TestPreviewProbePolicy();
             TestMojibake();
             TestTaskLog();
@@ -1835,6 +1836,85 @@ namespace ArcFlow.Tests
             Eq("watch progress copying", "正在复制结果（链路 x）", WatchStateStore.ProgressText(store.ProgressInfo(), false));
             store.ClearProgress();
             Check("watch progress clear", !File.Exists(store.ProgressPath) && !store.ProgressInfo().Active);
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestWatchServiceCore()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (!File.Exists(z7))
+            {
+                Check("watch service skipped (7-Zip missing)", true);
+                return;
+            }
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "app");
+            var wd = Path.Combine(tmpDir, "watch");
+            var outDir = Path.Combine(tmpDir, "out");
+            var dataDir = Path.Combine(tmpDir, "data");
+            Directory.CreateDirectory(appDir);
+            Directory.CreateDirectory(wd);
+            Directory.CreateDirectory(outDir);
+            var iniPath = Path.Combine(appDir, "SmartZip.ini");
+            File.WriteAllText(iniPath,
+                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\nwatchStable=3\r\ntargetDir=" + outDir + "\r\n"
+                + "[watchDirs]\r\n1=" + wd + "\r\n",
+                new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174)).Snapshot();
+            var service = new WatchServiceCore(config, dataDir, z7);
+            var sample = Path.Combine(wd, "sample.zip");
+            File.Copy(Path.Combine(fx, "sample.zip"), sample);
+            var t0 = new DateTime(2026, 1, 1, 0, 0, 0);
+            var r = service.ScanOnce(t0);
+            Check("watch scan stable wait initial", r.Processed.Count == 0 && !File.Exists(Path.Combine(outDir, "a.txt")));
+            r = service.ScanOnce(t0.AddSeconds(2));
+            Check("watch scan stable wait before threshold", r.Processed.Count == 0);
+            r = service.ScanOnce(t0.AddSeconds(4));
+            Check("watch scan extracts stable archive", r.Processed.Count == 1 && r.Processed[0] == sample && File.Exists(Path.Combine(outDir, "a.txt")) && new FileInfo(Path.Combine(outDir, "a.txt")).Length > 0, "processed=" + string.Join(",", r.Processed.ToArray()));
+            var state = service.LoadState();
+            WatchStateItem item;
+            Check("watch scan state done", state.Items.TryGetValue(WatchStateStore.PathKey(sample), out item) && item.Status == "done" && item.Output == Path.Combine(outDir, "a.txt") && state.Outputs.ContainsKey(WatchStateStore.PathKey(Path.Combine(outDir, "a.txt"))), state.Items.Count + " items");
+            var records = File.Exists(service.Store.RecordsPath) ? File.ReadAllText(service.Store.RecordsPath, Encoding.UTF8) : "";
+            Check("watch scan records and log", records.Contains("record\t") && records.Contains("\t已解压\t") && records.Contains("a.txt") && File.ReadAllText(service.Store.LogPath, Encoding.UTF8).Contains("自动解压完成: " + sample));
+            r = service.ScanOnce(t0.AddSeconds(20));
+            Check("watch scan skips already done", r.Processed.Count == 0 && r.Failed.Count == 0);
+
+            var secret = Path.Combine(wd, "secret-aes.zip");
+            File.Copy(Path.Combine(fx, "secret-aes.zip"), secret);
+            service.ScanOnce(t0.AddSeconds(21));
+            r = service.ScanOnce(t0.AddSeconds(25));
+            Check("watch scan failure recorded", r.Processed.Count == 0 && r.Failed.Count == 1 && r.Failed[0] == secret && !File.Exists(Path.Combine(outDir, "secret.txt")), "failed=" + string.Join(",", r.Failed.ToArray()));
+            var state2 = service.LoadState();
+            Check("watch failure state and record", state2.Items.ContainsKey(WatchStateStore.PathKey(secret)) && state2.Items[WatchStateStore.PathKey(secret)].Status == "failed" && File.ReadAllText(service.Store.RecordsPath, Encoding.UTF8).Contains("\t失败\t"));
+
+            // Pending split volumes and completion.
+            var splitDir = Path.Combine(wd, "split");
+            Directory.CreateDirectory(splitDir);
+            File.Copy(Path.Combine(fx, "split", "part.part1.rar"), Path.Combine(splitDir, "part.part1.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part2.rar"), Path.Combine(splitDir, "part.part2.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part4.rar"), Path.Combine(splitDir, "part.part4.rar"));
+            r = service.ScanOnce(t0.AddSeconds(30));
+            Check("watch pending split recorded", r.Pending.Count == 1, "pending=" + string.Join(",", r.Pending.ToArray()));
+            var pendingStore = WatchVolumes.Load(service.Store);
+            Check("watch pending volumes persisted", pendingStore.Entries.Any(e => e.First == Path.Combine(splitDir, "part.part1.rar") && e.Reason.Contains("part.part3.rar")), "entries=" + pendingStore.Entries.Count);
+            File.Copy(Path.Combine(fx, "split", "part.part3.rar"), Path.Combine(splitDir, "part.part3.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part5.rar"), Path.Combine(splitDir, "part.part5.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part6.rar"), Path.Combine(splitDir, "part.part6.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part7.rar"), Path.Combine(splitDir, "part.part7.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part8.rar"), Path.Combine(splitDir, "part.part8.rar"));
+            service.ScanOnce(t0.AddSeconds(31));
+            r = service.ScanOnce(t0.AddSeconds(36));
+            var splitFirst = Path.Combine(splitDir, "part.part1.rar");
+            Check("watch split completes when volumes arrive", r.Pending.Count == 0 && r.Processed.Contains(splitFirst), "processed=" + string.Join(",", r.Processed.ToArray()) + " pending=" + string.Join(",", r.Pending.ToArray()));
+            var pendingAfter = WatchVolumes.Load(service.Store);
+            Check("watch pending cleared after completion", !pendingAfter.Entries.Any(e => e.First == splitFirst));
+
+            // Leftover .解压中 recovery.
+            var residue = Path.Combine(wd, "recover.zip.解压中");
+            File.Copy(Path.Combine(fx, "sample.zip"), residue);
+            r = service.ScanOnce(t0.AddSeconds(40));
+            Check("watch recovers in-progress residue", r.Recovered.Contains(Path.Combine(wd, "recover.zip")) && File.Exists(Path.Combine(wd, "recover.zip")) && !File.Exists(residue));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
