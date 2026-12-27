@@ -85,6 +85,8 @@ namespace ArcFlow.Cli
                 return RunExtract(rest);
             if (command == "xto")
                 return RunXto(rest);
+            if (command == "o")
+                return RunOpen(rest);
             if (command == "plan")
                 return RunPlan(rest);
             if (command == "t")
@@ -740,6 +742,102 @@ namespace ArcFlow.Cli
                     if (writeCode != 0) return writeCode;
                 }
                 return status == "ok" ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
+        }
+
+        private static int RunOpen(List<string> args)
+        {
+            var resultPath = "";
+            var optionCount = 0;
+            while (optionCount < args.Count && args[optionCount].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[optionCount];
+                if (arg == "--") { optionCount++; break; }
+                var m = Regex.Match(arg, "^--([a-z-]+)=([^\"\\x00-\\x1F]+)$");
+                if (!m.Success || (m.Groups[1].Value != "result" && m.Groups[1].Value != "notify" && m.Groups[1].Value != "open-folder"))
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                if (m.Groups[1].Value == "result")
+                {
+                    var value = m.Groups[2].Value;
+                    var parent = Path.GetDirectoryName(value) ?? "";
+                    var ext = Path.GetExtension(value).TrimStart('.');
+                    if (!IsTaskPath(value) || ext != "json" || !Directory.Exists(parent) || File.Exists(value))
+                    {
+                        WriteStderr("SmartZip: --result 需要尚不存在的 .json 绝对路径，且父目录须已存在。\n");
+                        return 2;
+                    }
+                    resultPath = value;
+                }
+                optionCount++;
+            }
+            var paths = args.Skip(optionCount).ToList();
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg))
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var selected = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg) || Directory.Exists(arg)) selected.Add(Path.GetFullPath(arg));
+                else
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (selected.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var zipDir = config.ResolvePath("zipDir");
+                if (selected.Count == 1 && File.Exists(selected[0]) && ArchiveDetect.IsArchiveFile(selected[0]))
+                {
+                    var fm = Path.Combine(zipDir, "7zFM.exe");
+                    if (!File.Exists(fm))
+                    {
+                        WriteStderr("SmartZip: 找不到 7-Zip 文件管理器：" + fm + "\n");
+                        return 1;
+                    }
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(fm, PathUtil.QuoteArg(selected[0])) { UseShellExecute = false });
+                    return 0;
+                }
+                var sourceDir = Directory.Exists(selected[0])
+                    ? (Path.GetDirectoryName(selected[0].TrimEnd('\\', '/')) ?? appDir)
+                    : (Path.GetDirectoryName(selected[0]) ?? appDir);
+                var compression = CompressionService.Compress(new CompressionRequest
+                {
+                    Config = config, Format = "zip", OutputDir = sourceDir, CurrentDir = sourceDir,
+                    Sources = selected, SevenZipExe = Path.Combine(zipDir, "7z.exe")
+                });
+                if (resultPath != "")
+                {
+                    var status = compression.Success ? "ok" : "failed";
+                    var report = "{\"version\":1,\"command\":\"o\",\"status\":" + ArchiveDetect.JsonString(status)
+                        + ",\"tasks\":[" + BuildExtractTaskJson(compression, status) + "]}";
+                    WriteStdout(report + "\n");
+                    var writeCode = FileIo.WriteResultFileAtomic(resultPath, report);
+                    if (writeCode != 0) return writeCode;
+                    return status == "ok" ? 0 : 1;
+                }
+                return compression.Success ? 0 : 1;
             }
             catch (Exception ex)
             {

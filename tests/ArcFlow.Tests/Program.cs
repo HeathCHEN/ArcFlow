@@ -67,6 +67,7 @@ namespace ArcFlow.Tests
             TestCliCheck();
             TestCliWatch();
             TestCliPreview();
+            TestCliOpen();
             TestZipProbe();
             TestPasswordLibrary();
             TestPasswordFilesAndMetadata();
@@ -1244,6 +1245,35 @@ namespace ArcFlow.Tests
             Check("cli xto missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
             r = RunCli("xto", "--bad");
             Check("cli xto invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad"));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliOpen()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (!File.Exists(z7)) { Check("cli o skipped", true); return; }
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "appopen");
+            var work = Path.Combine(tmpDir, "work");
+            Directory.CreateDirectory(appDir);
+            Directory.CreateDirectory(work);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var plain = Path.Combine(work, "plain.txt");
+            File.WriteAllText(plain, "hello");
+            var res = Path.Combine(tmpDir, "open.json");
+            var r = RunProcess(exe, work, "o", "--result=" + res, plain);
+            var zip = Path.Combine(work, "plain.zip");
+            Check("cli o compresses nonarchive", r.Exit == 0 && File.Exists(zip) && r.Out.Contains("\"command\":\"o\"") && r.Out.Contains("\"status\":\"ok\"") && r.Out.Contains("plain.zip"), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            Check("cli o result file", File.Exists(res) && File.ReadAllText(res, Encoding.UTF8) == r.Out);
+            r = RunProcess(exe, work, "o", "--bad=x", plain);
+            Check("cli o invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"));
+            r = RunProcess(exe, work, "o", Path.Combine(work, "missing.txt"));
+            Check("cli o missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            r = RunProcess(exe, work, "o");
+            Check("cli o no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
