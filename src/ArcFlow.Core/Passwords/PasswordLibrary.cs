@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
+using ArcFlow.Core.Config;
+using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Passwords
 {
@@ -17,6 +20,17 @@ namespace ArcFlow.Core.Passwords
         public string LastPass = "";
         public bool Changed;
         public int Total;
+        public string Status = "ok";
+        public int Attempts;
+    }
+
+    public sealed class ExternalPasswordMetadata
+    {
+        public Dictionary<string, long> Counts = new Dictionary<string, long>();
+        public Dictionary<string, int> CategoryIds = new Dictionary<string, int>();
+        public Dictionary<int, string> Categories = new Dictionary<int, string>();
+        public long LastCategoryId;
+        public string LastPass = "";
     }
 
     /// <summary>
@@ -173,6 +187,222 @@ namespace ArcFlow.Core.Passwords
             var a = RtlComputeCrc32(0, bytes, (uint)bytes.Length);
             var b = RtlComputeCrc32(0xFFFFFFFF, bytes, (uint)bytes.Length);
             return a.ToString("X8") + b.ToString("X8");
+        }
+
+        public static List<string> PassFileList(IniDocument ini)
+        {
+            var files = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 1; ; i++)
+            {
+                var value = PathUtil.TrimPathText(ini.Get("passFiles", i.ToString(), ""));
+                if (value == "") break;
+                var key = value.ToLowerInvariant();
+                if (!seen.Add(key)) continue;
+                files.Add(value);
+            }
+            if (files.Count == 0)
+            {
+                foreach (var keyName in new[] { "vaultPath", "passDictFile" })
+                {
+                    var value = PathUtil.TrimPathText(ini.Get("set", keyName, ""));
+                    if (value == "") continue;
+                    var dedupe = value.ToLowerInvariant();
+                    if (!seen.Add(dedupe)) continue;
+                    files.Add(value);
+                }
+            }
+            return files;
+        }
+
+        public static List<string> PassExtraFiles(IniDocument ini, string appDir)
+        {
+            var files = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var rawPrimary = PathUtil.TrimPathText(ini.Get("set", "vaultPath", ""));
+            if (rawPrimary != "")
+                seen.Add(PathUtil.RelativePath(rawPrimary, appDir).ToLowerInvariant());
+            foreach (var value in PassFileList(ini))
+            {
+                var resolved = PathUtil.RelativePath(PathUtil.TrimPathText(value), appDir);
+                if (resolved == "") continue;
+                var key = resolved.ToLowerInvariant();
+                if (!seen.Add(key)) continue;
+                files.Add(resolved);
+            }
+            var legacy = PathUtil.TrimPathText(ini.Get("set", "passDictFile", ""));
+            if (legacy != "")
+            {
+                var resolvedLegacy = PathUtil.RelativePath(legacy, appDir);
+                var key = resolvedLegacy.ToLowerInvariant();
+                if (seen.Add(key)) files.Add(resolvedLegacy);
+            }
+            return files;
+        }
+
+        public static PasswordLibraryData ReadPasswordFile(string path, VaultCredential credential = null)
+        {
+            var text = TextFile.ReadAuto(path);
+            if (PasswordLibraryLooksLikeIni(text))
+                return ParsePasswordLibrary(text, credential);
+            return ParsePasswordLines(text);
+        }
+
+        public static ExternalPasswordMetadata ReadExternalPasswordMetadata(string iniText)
+        {
+            var res = new ExternalPasswordMetadata();
+            var section = PasswordIniSection(iniText, "passwordCategories");
+            foreach (var line in SplitLines(section))
+            {
+                var lm = Regex.Match(line, "(?i)^\\s*lastId\\s*=\\s*(\\d+)\\s*$");
+                if (lm.Success)
+                {
+                    long id;
+                    long.TryParse(lm.Groups[1].Value, out id);
+                    if (id > res.LastCategoryId) res.LastCategoryId = id;
+                    continue;
+                }
+                var m = Regex.Match(line, "^\\s*(\\d+)\\s*=(.*)$");
+                if (!m.Success) continue;
+                int catId;
+                int.TryParse(m.Groups[1].Value, out catId);
+                if (catId > 0 && m.Groups[2].Value.Trim(' ', '\t') != "")
+                {
+                    res.Categories[catId] = m.Groups[2].Value;
+                    if (catId > res.LastCategoryId) res.LastCategoryId = catId;
+                }
+            }
+            section = PasswordIniSection(iniText, "passwordMeta");
+            foreach (var line in SplitLines(section))
+            {
+                var m = Regex.Match(line, "^\\s*([0-9A-Fa-f]{8,32})\\s*=\\s*(-?\\d+)\\s*\\|\\s*(\\d+)\\s*$");
+                if (!m.Success) continue;
+                long count;
+                long.TryParse(m.Groups[2].Value, out count);
+                res.Counts[m.Groups[1].Value] = Math.Max(0, count);
+                int categoryId;
+                if (int.TryParse(m.Groups[3].Value, out categoryId) && categoryId > 0)
+                    res.CategoryIds[m.Groups[1].Value] = categoryId;
+            }
+            section = PasswordIniSection(iniText, "temp");
+            foreach (var line in SplitLines(section))
+            {
+                var m = Regex.Match(line, "(?i)^\\s*lastPass\\s*=(.*)$");
+                if (m.Success) { res.LastPass = m.Groups[1].Value; break; }
+            }
+            return res;
+        }
+
+        public static string ExternalVaultPath(IniDocument ini, string appDir)
+        {
+            var raw = PathUtil.TrimPathText(ini.Get("set", "vaultPath", ""));
+            if (raw == "") return "";
+            return PathUtil.RelativePath(raw, appDir);
+        }
+
+        public static PasswordLibraryData ReadExternalPasswordLibrary(IniDocument ini, string appDir, VaultCredential credential = null, string probeStatus = null, string text = null, int attempts = 0)
+        {
+            var path = ExternalVaultPath(ini, appDir);
+            if (path == "")
+            {
+                var none = ParsePasswordLines("");
+                none.Status = "not-configured";
+                none.Attempts = 0;
+                return none;
+            }
+            string status;
+            var probeText = "";
+            var probeAttempts = 0;
+            if (probeStatus != null)
+            {
+                status = probeStatus;
+                probeText = text ?? "";
+                probeAttempts = attempts;
+            }
+            else if (text != null)
+            {
+                status = "ok";
+                probeText = text;
+                probeAttempts = 0;
+            }
+            else
+            {
+                probeAttempts = 1;
+                if (!File.Exists(path)) status = "missing";
+                else
+                {
+                    probeText = TextFile.ReadAuto(path);
+                    if (probeText.Trim(' ', '\t', '\r', '\n') != "") status = "ok";
+                    else if (probeText != "" || new FileInfo(path).Length == 0) status = "empty";
+                    else status = "unreadable";
+                }
+            }
+            PasswordLibraryData info;
+            if (status == "ok")
+            {
+                if (PasswordLibraryLooksLikeIni(probeText))
+                    info = ParsePasswordLibrary(probeText, credential);
+                else info = ParsePasswordLines(probeText);
+            }
+            else info = ParsePasswordLines("");
+
+            var meta = ReadExternalPasswordMetadata(ini.ToText());
+            info.Categories = meta.Categories;
+            info.LastCategoryId = meta.LastCategoryId;
+            info.LastPass = meta.LastPass;
+            info.Counts.Clear();
+            for (var i = 0; i < info.Values.Count; i++)
+            {
+                var value = info.Values[i];
+                var key = PasswordMetaKey(value);
+                long count;
+                meta.Counts.TryGetValue(key, out count);
+                info.Counts.Add(count);
+                int categoryId;
+                if (meta.CategoryIds.TryGetValue(key, out categoryId) && categoryId != 0 && info.Categories.ContainsKey(categoryId))
+                    info.Memberships[value] = categoryId;
+            }
+            info.Status = status;
+            info.Attempts = probeAttempts;
+            return info;
+        }
+
+        public static string StripPasswordSections(string original, string lastPass, bool writeLastPass = true)
+        {
+            var text = "";
+            var keep = true;
+            var section = "";
+            var hasTemp = false;
+            foreach (var line in SplitLines(original))
+            {
+                var hm = Regex.Match(line, "^\\s*\\[(.*?)\\]\\s*$");
+                if (hm.Success)
+                {
+                    section = hm.Groups[1].Value.Trim(' ', '\t');
+                    keep = !Regex.IsMatch(section, "(?i)^password(?:Sort|Category|Categories|Vault|Meta)?$");
+                    if (section == "temp" && !hasTemp)
+                    {
+                        hasTemp = true;
+                        text += line + "\r\n";
+                        if (writeLastPass && lastPass != "")
+                            text += "lastPass=" + lastPass + "\r\n";
+                        continue;
+                    }
+                }
+                if (keep && !(section == "temp" && Regex.IsMatch(line, "(?i)^\\s*lastPass\\s*=")))
+                    text += line + "\r\n";
+            }
+            if (writeLastPass && !hasTemp && lastPass != "")
+                text += "[temp]\r\nlastPass=" + lastPass + "\r\n";
+            return text;
+        }
+
+        public static void WriteExternalPasswordFile(string path, PasswordLibraryData info)
+        {
+            var text = "";
+            for (var i = 0; i < info.Values.Count && i < 2000; i++)
+                text += info.Values[i] + "\r\n";
+            FileIo.WriteTextAtomic(path, text, new UTF8Encoding(false));
         }
 
         public static PasswordLibraryData ParsePasswordLibrary(string text, VaultCredential credential = null)

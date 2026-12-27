@@ -51,6 +51,7 @@ namespace ArcFlow.Tests
             TestCliDetect();
             TestZipProbe();
             TestPasswordLibrary();
+            TestPasswordFilesAndMetadata();
             TestPasswordVault();
             TestPipelineEngine();
             TestConfigFreshParity();
@@ -567,6 +568,75 @@ namespace ArcFlow.Tests
         {
             try { action(); return false; }
             catch { return true; }
+        }
+
+        private static void TestPasswordFilesAndMetadata()
+        {
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "app");
+            Directory.CreateDirectory(appDir);
+            var externalPath = Path.Combine(tmpDir, "vault.txt");
+            var dictPath = Path.Combine(tmpDir, "dict.txt");
+            File.WriteAllText(externalPath, "alpha\r\nbeta\r\n", new UTF8Encoding(false));
+            File.WriteAllText(dictPath, "gamma\r\n", new UTF8Encoding(false));
+            var keyAlpha = PasswordLibrary.PasswordMetaKey("alpha");
+            var keyBeta = PasswordLibrary.PasswordMetaKey("beta");
+            var iniPath = Path.Combine(tmpDir, "SmartZip.ini");
+            var iniText = "[set]\r\nvaultPath=" + externalPath + "\r\npassDictFile=" + dictPath + "\r\n"
+                + "[passFiles]\r\n1=" + externalPath + "\r\n2=" + dictPath + "\r\n"
+                + "[passwordCategories]\r\nlastId=3\r\n1=Work\r\n2=Home\r\n"
+                + "[passwordMeta]\r\n" + keyAlpha + "=5|1\r\n" + keyBeta + "=2|2\r\n"
+                + "[temp]\r\nlastPass=beta\r\n";
+            File.WriteAllText(iniPath, iniText, new UTF8Encoding(false));
+            var ini = IniDocument.Load(iniPath);
+            var list = PasswordLibrary.PassFileList(ini);
+            Check("pass file list section", list.Count == 2 && list[0] == externalPath && list[1] == dictPath);
+            var extras = PasswordLibrary.PassExtraFiles(ini, appDir);
+            Check("pass extra files exclude primary", extras.Count == 1 && extras[0] == Path.GetFullPath(dictPath), string.Join("|", extras.ToArray()));
+            var meta = PasswordLibrary.ReadExternalPasswordMetadata(ini.ToText());
+            Check("pass external metadata", meta.LastCategoryId == 3 && meta.Categories[1] == "Work" && meta.Categories[2] == "Home" && meta.CategoryIds[keyAlpha] == 1 && meta.CategoryIds[keyBeta] == 2 && meta.Counts[keyAlpha] == 5 && meta.Counts[keyBeta] == 2 && meta.LastPass == "beta");
+            var ext = PasswordLibrary.ReadExternalPasswordLibrary(ini, appDir);
+            Check("pass external library read", ext.Status == "ok" && ext.Values.Count == 2 && ext.Values[0] == "alpha" && ext.Values[1] == "beta" && ext.Counts[0] == 5 && ext.Counts[1] == 2 && ext.Memberships["alpha"] == 1 && ext.Memberships["beta"] == 2 && ext.LastPass == "beta" && ext.Categories[2] == "Home", ext.Status + "/" + string.Join("|", ext.Values.ToArray()));
+            var plainIni = IniDocument.Load(Path.Combine(tmpDir, "missing.ini"));
+            plainIni.Set("set", "vaultPath", "");
+            var noExt = PasswordLibrary.ReadExternalPasswordLibrary(plainIni, appDir);
+            Check("pass external not configured", noExt.Status == "not-configured" && noExt.Values.Count == 0);
+            var missingIni = IniDocument.Empty(Path.Combine(tmpDir, "none.ini"));
+            missingIni.Set("set", "vaultPath", Path.Combine(tmpDir, "missing-vault.txt"));
+            var missing = PasswordLibrary.ReadExternalPasswordLibrary(missingIni, appDir);
+            Check("pass external missing file", missing.Status == "missing" && missing.Values.Count == 0 && missing.LastPass == "");
+
+            var fileLib = PasswordLibrary.ReadPasswordFile(externalPath);
+            Check("pass read external password file", fileLib.Values.Count == 2 && fileLib.Values[0] == "alpha" && fileLib.Values[1] == "beta");
+
+            // Strip password sections, preserve other config and temp lastPass rules.
+            var original = "[set]\r\nx=1\r\n[password]\r\n1=alpha\r\n[passwordSort]\r\n1=2\r\n[passwordVault]\r\nversion=1\r\n[temp]\r\nlastPass=old\r\n[other]\r\ny=2\r\n";
+            var stripped = PasswordLibrary.StripPasswordSections(original, "newpass", true);
+            Check("pass strip sections", !stripped.Contains("[password") && stripped.Contains("[set]\r\nx=1\r\n") && stripped.Contains("[temp]\r\nlastPass=newpass\r\n") && !stripped.Contains("lastPass=old") && stripped.Contains("[other]\r\ny=2\r\n") && !stripped.Contains("1=alpha") && !stripped.Contains("1=2"), stripped);
+            var strippedNo = PasswordLibrary.StripPasswordSections(original, "newpass", false);
+            Check("pass strip no lastPass", !strippedNo.Contains("lastPass=") && strippedNo.Contains("[temp]"));
+            var noTemp = PasswordLibrary.StripPasswordSections("[set]\r\nx=1\r\n", "lp", true);
+            Check("pass strip append temp", noTemp.EndsWith("[temp]\r\nlastPass=lp\r\n", StringComparison.Ordinal));
+
+            var outFile = Path.Combine(tmpDir, "written-vault.txt");
+            var lib = new PasswordLibraryData();
+            lib.Values.Add("one"); lib.Values.Add("two");
+            PasswordLibrary.WriteExternalPasswordFile(outFile, lib);
+            Eq("pass write external file", "one\r\ntwo\r\n", File.ReadAllText(outFile, Encoding.UTF8));
+            Check("pass write external no bom", !(File.ReadAllBytes(outFile)[0] == 0xEF));
+
+            // TextFile.ReadAuto encoding detection.
+            var bomUtf8 = Path.Combine(tmpDir, "u8bom.txt");
+            File.WriteAllBytes(bomUtf8, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes("中文")).ToArray());
+            Encoding enc;
+            Eq("textfile utf8 bom", "中文", TextFile.ReadAuto(bomUtf8, out enc));
+            var u16 = Path.Combine(tmpDir, "u16.txt");
+            File.WriteAllBytes(u16, Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("中文")).ToArray());
+            Eq("textfile utf16", "中文", TextFile.ReadAuto(u16, out enc));
+            var u8 = Path.Combine(tmpDir, "u8.txt");
+            File.WriteAllBytes(u8, Encoding.UTF8.GetBytes("中文"));
+            Eq("textfile utf8 raw", "中文", TextFile.ReadAuto(u8, out enc));
+            try { Directory.Delete(tmpDir, true); } catch { }
         }
 
         private static bool ThrowsMessage(Action action, string expectedMessage)

@@ -218,6 +218,13 @@ namespace ArcFlow.Core.Config
             linesList.Add(newLine);
         }
 
+        public string ToText()
+        {
+            var sb = new StringBuilder();
+            foreach (var line in lines) sb.Append(line).Append("\r\n");
+            return sb.ToString();
+        }
+
         public void Save()
         {
             if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("path");
