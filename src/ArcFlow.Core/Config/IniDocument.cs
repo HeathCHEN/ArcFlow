@@ -27,13 +27,18 @@ namespace ArcFlow.Core.Config
         public static IniDocument Load(string path)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentException("path");
-            var text = ReadTextLocked(path);
+            var text = ConfigFileLock.WithLock(path, () => ReadTextLocked(path));
             return new IniDocument(path, SplitLines(text));
         }
 
         public static IniDocument Empty(string path)
         {
             return new IniDocument(path, new List<string>());
+        }
+
+        public static IniDocument FromText(string path, string text)
+        {
+            return new IniDocument(path, SplitLines(text ?? ""));
         }
 
         private static List<string> SplitLines(string text)
@@ -231,7 +236,12 @@ namespace ArcFlow.Core.Config
             var sb = new StringBuilder();
             foreach (var line in lines) sb.Append(line).Append("\r\n");
             var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
-            var tmp = path + ".tmp." + System.Diagnostics.Process.GetCurrentProcess().Id;
+            ConfigFileLock.WithLock(path, () => { SaveBytes(path, bytes); return 0; });
+        }
+
+        private static void SaveBytes(string targetPath, byte[] bytes)
+        {
+            var tmp = targetPath + ".tmp." + System.Diagnostics.Process.GetCurrentProcess().Id;
             try
             {
                 File.WriteAllBytes(tmp, bytes);
@@ -239,16 +249,16 @@ namespace ArcFlow.Core.Config
                 {
                     try
                     {
-                        if (File.Exists(path))
+                        if (File.Exists(targetPath))
                         {
-                            try { File.Replace(tmp, path, null); }
+                            try { File.Replace(tmp, targetPath, null); }
                             catch
                             {
-                                File.Delete(path);
-                                File.Move(tmp, path);
+                                File.Delete(targetPath);
+                                File.Move(tmp, targetPath);
                             }
                         }
-                        else File.Move(tmp, path);
+                        else File.Move(tmp, targetPath);
                         return;
                     }
                     catch (IOException)

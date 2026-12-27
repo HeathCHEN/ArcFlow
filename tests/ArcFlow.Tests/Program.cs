@@ -55,6 +55,7 @@ namespace ArcFlow.Tests
             TestPasswordVault();
             TestPipelineEngine();
             TestConfigFreshParity();
+            TestConfigServiceAndSnapshot();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
             return failures == 0 ? 0 : 1;
@@ -806,6 +807,42 @@ namespace ArcFlow.Tests
             Check("pipeline active steps stable", string.Join(",", pipe.ActiveSteps(ctx, root).Select(s => s.Id).ToArray()) == "guard,gated,early1,early2,late");
             var skippedFrame = new TestFrame("child2");
             Check("pipeline when filter", string.Join(",", pipe.ActiveSteps(ctx, skippedFrame).Select(s => s.Id).ToArray()) == "guard,early1,early2,late");
+        }
+
+        private static void TestConfigServiceAndSnapshot()
+        {
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var iniPath = Path.Combine(tmpDir, "SmartZip.ini");
+            var opts = new ConfigOptions(tmpDir, true, 174);
+            var svc = ConfigService.Open(iniPath, opts);
+            Check("config service creates file", File.Exists(iniPath));
+            var snap = svc.Snapshot();
+            Eq("config snapshot zipDir", "%SmartZipDir%\\7-zip", snap.Get("zipDir"));
+            Check("config snapshot typed", snap.GetBool("nesting") && snap.GetInt("delIntermediate") == 1 && snap.GetInt("delSource") == 0 && !snap.GetBool("watchEnabled") && !snap.IsVaultProtected());
+            var ext = snap.GetList("ext");
+            Check("config snapshot list", ext.Count == 9 && ext[0] == "zip" && ext[8] == "tar", "count=" + ext.Count);
+            Eq("config snapshot resolve", Path.Combine(tmpDir, "tar.exe"), snap.ResolvePath("bsdtarExe"));
+            Eq("config snapshot missing key", "", snap.Get("notARealKey"));
+
+            svc.Set("delSource", "1");
+            Eq("config snapshot immutability old", "0", snap.Get("delSource"));
+            var snap2 = svc.Snapshot();
+            Eq("config service set persists", "1", snap2.Get("delSource"));
+            svc.Set("set", "customKey", "customValue");
+            var reopened = ConfigService.Open(iniPath, opts).Snapshot();
+            Eq("config service reopen custom", "customValue", reopened.Get("set", "customKey", ""));
+            Eq("config service reopen set", "1", reopened.Get("delSource"));
+
+            // Legacy migration through ConfigService.
+            var legacyPath = Path.Combine(tmpDir, "legacy.ini");
+            File.Copy(Path.Combine(FixtureDir, "SmartZip416-legacy-input.ini"), legacyPath, true);
+            var legacy = ConfigService.Open(legacyPath, opts).Snapshot();
+            Eq("config service legacy language", "zh-CN", legacy.Get("language"));
+            var passFiles = legacy.GetList("passFiles");
+            Check("config service legacy passFiles", passFiles.Count == 2 && passFiles[0] == @"C:\Vaults\pass.txt" && passFiles[1] == @"C:\Dict\dict.txt");
+            Eq("config service legacy custom preserved", "keepme", legacy.Get("set", "customKey", ""));
+            Check("config lock reentrant", ConfigFileLock.WithLock(iniPath, () => svc.Snapshot().Get("delSource") == "1"));
+            try { Directory.Delete(tmpDir, true); } catch { }
         }
 
         private static void TestConfigFreshParity()
