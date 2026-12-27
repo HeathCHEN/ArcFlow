@@ -1,0 +1,317 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using ArcFlow.Core.Config;
+using ArcFlow.Core.Util;
+
+namespace ArcFlow.Core.Watch
+{
+    public sealed class WatchStateItem
+    {
+        public string Path = "";
+        public string Sig = "";
+        public string Status = "";
+        public string Time = "";
+        public string Output = "";
+    }
+
+    public sealed class WatchStateOutput
+    {
+        public string Path = "";
+        public string Time = "";
+    }
+
+    public sealed class WatchStateFile
+    {
+        public Dictionary<string, WatchStateItem> Items = new Dictionary<string, WatchStateItem>(StringComparer.Ordinal);
+        public Dictionary<string, WatchStateOutput> Outputs = new Dictionary<string, WatchStateOutput>(StringComparer.Ordinal);
+    }
+
+    public sealed class WatchProgressInfo
+    {
+        public bool Active;
+        public string Phase = "";
+        public string Source = "";
+        public string Current = "";
+        public int Layer;
+        public List<string> Chain = new List<string>();
+        public string Updated = "";
+    }
+
+    public sealed partial class WatchStateStore
+    {
+        public static int ClampWatchSeconds(string value)
+        {
+            int v;
+            if (!int.TryParse((value ?? "").Trim(), out v) || v == 0) v = 15;
+            if (v < 3) return 3;
+            if (v > 3600) return 3600;
+            return v;
+        }
+
+        public static List<string> WatchDirsFromConfig(ConfigSnapshot config)
+        {
+            var dirs = new List<string>();
+            if (config == null) return dirs;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var entries = new SortedDictionary<int, string>();
+            var present = false;
+            var current = "";
+            foreach (var line in SplitLines(config.ToText()))
+            {
+                var sec = Regex.Match(line, "^\\s*\\[(.*?)\\]\\s*$");
+                if (sec.Success)
+                {
+                    current = sec.Groups[1].Value.Trim().ToLowerInvariant();
+                    continue;
+                }
+                if (current != "watchdirs") continue;
+                var m = Regex.Match(line, "(?i)^\\s*(\\d+)\\s*=(.*)$");
+                if (m.Success)
+                {
+                    present = true;
+                    int number;
+                    int.TryParse(m.Groups[1].Value, out number);
+                    entries[number] = m.Groups[2].Value.Trim(' ', '\t');
+                }
+            }
+            if (present)
+            {
+                foreach (var kv in entries) AddWatchDir(dirs, seen, config, kv.Value);
+            }
+            else AddWatchDir(dirs, seen, config, config.Get("watchDir"));
+            return dirs;
+        }
+
+        private static void AddWatchDir(List<string> dirs, HashSet<string> seen, ConfigSnapshot config, string raw)
+        {
+            if (PathUtil.TrimPathText(raw) == "") return;
+            var path = NormalizePath(config.ResolvePathValue(raw));
+            if (path == "") return;
+            var key = PathKey(path);
+            if (!seen.Add(key)) return;
+            dirs.Add(path);
+        }
+
+        public static string JoinWatchDirs(IEnumerable<string> dirs, string separator = "；")
+        {
+            var text = "";
+            if (dirs == null) return "";
+            foreach (var dir in dirs)
+                text += (text != "" ? separator : "") + dir;
+            return text;
+        }
+
+        public WatchStateFile LoadWatchState()
+        {
+            var state = new WatchStateFile();
+            var path = StatePath;
+            if (!File.Exists(path)) return state;
+            string text;
+            try { text = ConfigFileLock.WithLock(path, () => File.ReadAllText(path, new UTF8Encoding(false))); }
+            catch { return state; }
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+            foreach (var line in SplitLines(text))
+            {
+                var fields = line.Split('\t');
+                if (fields.Length >= 6 && fields[0] == "item")
+                {
+                    var itemPath = NormalizePath(CacheCodec.Decode(fields[1]));
+                    if (itemPath == "") continue;
+                    state.Items[PathKey(itemPath)] = new WatchStateItem
+                    {
+                        Path = itemPath, Sig = fields[2], Status = fields[3], Time = fields[4],
+                        Output = CacheCodec.Decode(fields[5])
+                    };
+                }
+                else if (fields.Length >= 3 && fields[0] == "output")
+                {
+                    var outputPath = NormalizePath(CacheCodec.Decode(fields[1]));
+                    if (outputPath == "") continue;
+                    state.Outputs[PathKey(outputPath)] = new WatchStateOutput { Path = outputPath, Time = fields[2] };
+                }
+            }
+            return state;
+        }
+
+        public void SaveWatchState(WatchStateFile state)
+        {
+            if (state == null || EnsureDir() == "") return;
+            var text = "version\t1\n";
+            var count = 0;
+            foreach (var kv in state.Items)
+            {
+                count++;
+                if (count > 5000) continue;
+                var item = kv.Value;
+                text += "item\t" + CacheCodec.Encode(NormalizePath(item.Path)) + "\t" + item.Sig + "\t"
+                    + item.Status + "\t" + item.Time + "\t" + CacheCodec.Encode(item.Output ?? "") + "\n";
+            }
+            count = 0;
+            foreach (var kv in state.Outputs)
+            {
+                count++;
+                if (count > 5000) continue;
+                var output = kv.Value;
+                text += "output\t" + CacheCodec.Encode(NormalizePath(output.Path)) + "\t" + output.Time + "\n";
+            }
+            try
+            {
+                ConfigFileLock.WithLock(StatePath, () => WatchWriteTextAtomic(StatePath, text));
+            }
+            catch { }
+        }
+
+        public bool PathUnavailable(string path, List<KeyValuePair<string, bool>> dirs)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            path = NormalizePath(path);
+            if (Regex.IsMatch(path, "^[a-zA-Z]:\\\\"))
+            {
+                if (!Directory.Exists(path.Substring(0, 3))) return true;
+            }
+            else if (path.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                var rest = path.Substring(2);
+                var pos = rest.IndexOf('\\');
+                if (pos > 0)
+                {
+                    var server = "\\\\" + rest.Substring(0, pos);
+                    if (!Directory.Exists(server)) return true;
+                }
+            }
+            var low = PathKey(path);
+            foreach (var dir in dirs)
+            {
+                if (!dir.Value && PathIsUnder(low, dir.Key)) return true;
+            }
+            return false;
+        }
+
+        public int PruneWatchState(WatchStateFile state)
+        {
+            if (state == null) return 0;
+            var dirs = new List<KeyValuePair<string, bool>>();
+            foreach (var dir in WatchDirs)
+                dirs.Add(new KeyValuePair<string, bool>(PathKey(dir), Directory.Exists(dir)));
+            var removed = 0;
+            foreach (var kv in state.Items.ToArray())
+            {
+                var item = kv.Value;
+                if (item.Status == "skipped")
+                {
+                    state.Items.Remove(kv.Key);
+                    removed++;
+                    continue;
+                }
+                var path = item.Path != "" ? NormalizePath(item.Path) : "";
+                if (path != "" && (File.Exists(path) || Directory.Exists(path))) continue;
+                if (path != "" && PathUnavailable(path, dirs)) continue;
+                state.Items.Remove(kv.Key);
+                removed++;
+            }
+            foreach (var kv in state.Outputs.ToArray())
+            {
+                var output = kv.Value;
+                var path = output.Path != "" ? NormalizePath(output.Path) : "";
+                if (path != "" && (File.Exists(path) || Directory.Exists(path))) continue;
+                if (path != "" && PathUnavailable(path, dirs)) continue;
+                state.Outputs.Remove(kv.Key);
+                removed++;
+            }
+            return removed;
+        }
+
+        public static string ProgressEncode(string text)
+        {
+            return CacheCodec.Encode(text ?? "").Replace("|", "%7C");
+        }
+
+        public static string ProgressDecode(string text)
+        {
+            return CacheCodec.Decode((text ?? "").Replace("%7C", "|"));
+        }
+
+        public static string ChainArrowText(IEnumerable<string> chain)
+        {
+            var text = "";
+            if (chain == null) return "";
+            foreach (var name in chain)
+                text += (text != "" ? " → " : "") + name;
+            return text;
+        }
+
+        public void WriteProgress(bool active, string phase, string sourceName, string currentName, int layer, IEnumerable<string> chain)
+        {
+            if (EnsureDir() == "") return;
+            var chainText = "";
+            if (chain != null)
+                foreach (var name in chain)
+                    chainText += (chainText != "" ? "|" : "") + ProgressEncode(name);
+            var text = "version=1\n"
+                + "active=" + (active ? "1" : "0") + "\n"
+                + "phase=" + (phase ?? "") + "\n"
+                + "source=" + ProgressEncode(sourceName) + "\n"
+                + "current=" + ProgressEncode(currentName) + "\n"
+                + "layer=" + layer + "\n"
+                + "chain=" + chainText + "\n"
+                + "updated=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\n";
+            WatchWriteTextAtomic(ProgressPath, text);
+        }
+
+        public void ClearProgress()
+        {
+            try { if (File.Exists(ProgressPath)) File.Delete(ProgressPath); } catch { }
+        }
+
+        public WatchProgressInfo ProgressInfo()
+        {
+            var info = new WatchProgressInfo();
+            var path = ProgressPath;
+            if (!File.Exists(path)) return info;
+            string text;
+            try { text = File.ReadAllText(path, new UTF8Encoding(false)); }
+            catch { return info; }
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+            foreach (var line in SplitLines(text))
+            {
+                var pos = line.IndexOf('=');
+                if (pos <= 0) continue;
+                var key = line.Substring(0, pos);
+                var value = line.Substring(pos + 1);
+                if (key == "active") info.Active = value.Trim() != "0" && value.Trim() != "";
+                else if (key == "phase") info.Phase = value;
+                else if (key == "source") info.Source = ProgressDecode(value);
+                else if (key == "current") info.Current = ProgressDecode(value);
+                else if (key == "layer") int.TryParse(value, out info.Layer);
+                else if (key == "chain")
+                {
+                    foreach (var part in value.Split('|'))
+                        if (part != "") info.Chain.Add(ProgressDecode(part));
+                }
+                else if (key == "updated") info.Updated = value;
+            }
+            return info;
+        }
+
+        public static string ProgressText(WatchProgressInfo info, bool english = false)
+        {
+            if (info == null || !info.Active) return "";
+            var chainText = ChainArrowText(info.Chain);
+            if (english)
+            {
+                if (info.Phase == "copying") return "Copying outputs (chain " + chainText + ")";
+                if (info.Phase == "finishing") return "Finishing extraction (chain " + chainText + ")";
+                if (info.Layer > 1) return "Extracting " + info.Current + " (layer " + info.Layer + ", from " + info.Source + "; chain " + chainText + ")";
+                return "Extracting " + info.Current + " (layer 1; chain " + chainText + ")";
+            }
+            if (info.Phase == "copying") return "正在复制结果（链路 " + chainText + "）";
+            if (info.Phase == "finishing") return "正在完成解压（链路 " + chainText + "）";
+            if (info.Layer > 1) return "正在解压 " + info.Current + "（第 " + info.Layer + " 层，来自 " + info.Source + "；链路 " + chainText + "）";
+            return "正在解压 " + info.Current + "（第 1 层；链路 " + chainText + "）";
+        }
+    }
+}

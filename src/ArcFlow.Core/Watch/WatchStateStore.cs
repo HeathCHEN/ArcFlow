@@ -34,7 +34,7 @@ namespace ArcFlow.Core.Watch
     /// SmartZip 4.16 modules/WatchState.ahk 的路径/记录/日志/模式部分迁移。
     /// 数据目录与监视目录由实例持有；不引入全局静态可变状态。
     /// </summary>
-    public sealed class WatchStateStore
+    public sealed partial class WatchStateStore
     {
         public readonly string DataDir;
         public readonly List<string> WatchDirs;

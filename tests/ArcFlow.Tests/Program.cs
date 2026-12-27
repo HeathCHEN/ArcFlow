@@ -74,6 +74,7 @@ namespace ArcFlow.Tests
             TestWatchStateStore();
             TestWatchVolumes();
             TestWatchOwnership();
+            TestWatchStatePersistence();
             TestPreviewProbePolicy();
             TestMojibake();
             TestTaskLog();
@@ -1762,6 +1763,78 @@ namespace ArcFlow.Tests
             WatchOwnership.ClearGlobalPid(globalDir, Process.GetCurrentProcess().Id);
             Check("watch clear global pid", !File.Exists(Path.Combine(globalDir, "watch.pid")));
             Check("watch global data dir", WatchOwnership.GlobalDataDir().EndsWith("\\SmartZip", StringComparison.OrdinalIgnoreCase));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestWatchStatePersistence()
+        {
+            Eq("watch clamp seconds default", 15, WatchStateStore.ClampWatchSeconds(""));
+            Eq("watch clamp seconds zero", 15, WatchStateStore.ClampWatchSeconds("0"));
+            Eq("watch clamp seconds low", 3, WatchStateStore.ClampWatchSeconds("2"));
+            Eq("watch clamp seconds ok", 60, WatchStateStore.ClampWatchSeconds("60"));
+            Eq("watch clamp seconds high", 3600, WatchStateStore.ClampWatchSeconds("3601"));
+
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "app");
+            Directory.CreateDirectory(appDir);
+            var cfgPath = Path.Combine(tmpDir, "dirtest.ini");
+            File.WriteAllText(cfgPath, "[set]\r\nwatchDir=C:\\legacy\r\n[watchDirs]\r\n2=C:\\b\r\n1=C:\\a\r\n3=\r\n4=C:\\a\r\n", new UTF8Encoding(false));
+            var cfg = ConfigService.Open(cfgPath, new ConfigOptions(appDir, false, 174)).Snapshot();
+            var dirs = WatchStateStore.WatchDirsFromConfig(cfg);
+            Check("watch dirs numbered sorted dedupe", dirs.Count == 2 && dirs[0] == @"C:\a" && dirs[1] == @"C:\b", string.Join("|", dirs.ToArray()));
+            var cfg2Path = Path.Combine(tmpDir, "dirtest2.ini");
+            File.WriteAllText(cfg2Path, "[set]\r\nwatchDir=watched\r\n", new UTF8Encoding(false));
+            var cfg2 = ConfigService.Open(cfg2Path, new ConfigOptions(appDir, false, 174)).Snapshot();
+            var dirs2 = WatchStateStore.WatchDirsFromConfig(cfg2);
+            Check("watch dirs legacy relative", dirs2.Count == 1 && dirs2[0] == Path.Combine(appDir, "watched"), string.Join("|", dirs2.ToArray()));
+
+            var store = new WatchStateStore(Path.Combine(tmpDir, "watchpersist"), dirs2);
+            var state = new WatchStateFile();
+            var srcPath = Path.Combine(tmpDir, "src.zip");
+            File.WriteAllText(srcPath, "x");
+            var itemPath = Path.Combine(tmpDir, "a%0D.zip");
+            File.WriteAllText(itemPath, "x");
+            state.Items[WatchStateStore.PathKey(itemPath)] = new WatchStateItem
+            {
+                Path = itemPath, Sig = "123|456", Status = "done", Time = "2026-01-01 00:00:00", Output = "C:\\out\\a\tb"
+            };
+            var item2Path = Path.Combine(tmpDir, "keep.zip");
+            File.WriteAllText(item2Path, "x");
+            state.Items[WatchStateStore.PathKey(item2Path)] = new WatchStateItem
+            {
+                Path = item2Path, Sig = "1|2", Status = "done", Time = "t", Output = ""
+            };
+            state.Items[WatchStateStore.PathKey(Path.Combine(tmpDir, "skip.zip"))] = new WatchStateItem
+            {
+                Path = Path.Combine(tmpDir, "skip.zip"), Sig = "", Status = "skipped", Time = "t", Output = ""
+            };
+            state.Items[WatchStateStore.PathKey(Path.Combine(tmpDir, "gone.zip"))] = new WatchStateItem
+            {
+                Path = Path.Combine(tmpDir, "gone.zip"), Sig = "", Status = "done", Time = "t", Output = ""
+            };
+            var outPath = Path.Combine(tmpDir, "out.txt");
+            File.WriteAllText(outPath, "x");
+            state.Outputs[WatchStateStore.PathKey(outPath)] = new WatchStateOutput { Path = outPath, Time = "t2" };
+            state.Outputs[WatchStateStore.PathKey(Path.Combine(tmpDir, "gone-out.txt"))] = new WatchStateOutput { Path = Path.Combine(tmpDir, "gone-out.txt"), Time = "t3" };
+            store.SaveWatchState(state);
+            var savedText = File.ReadAllText(store.StatePath, Encoding.UTF8);
+            Check("watch state save format", savedText.StartsWith("version\t1\n") && savedText.Contains("item\t") && savedText.Contains("\tdone\t") && savedText.Contains("\toutput\t") == false && savedText.Contains("output\t"), savedText);
+            var loaded = store.LoadWatchState();
+            Check("watch state load roundtrip", loaded.Items.Count == 4 && loaded.Outputs.Count == 2 && loaded.Items[WatchStateStore.PathKey(itemPath)].Path == itemPath && loaded.Items[WatchStateStore.PathKey(itemPath)].Sig == "123|456" && loaded.Items[WatchStateStore.PathKey(itemPath)].Output == "C:\\out\\a\tb" && loaded.Items[WatchStateStore.PathKey(itemPath)].Status == "done" && loaded.Outputs[WatchStateStore.PathKey(outPath)].Time == "t2", "items=" + loaded.Items.Count);
+
+            var removed = store.PruneWatchState(loaded);
+            Check("watch prune state", removed == 3 && loaded.Items.Count == 2 && loaded.Outputs.Count == 1 && loaded.Items.ContainsKey(WatchStateStore.PathKey(item2Path)) && loaded.Outputs.ContainsKey(WatchStateStore.PathKey(outPath)), "removed=" + removed + " items=" + loaded.Items.Count + " outputs=" + loaded.Outputs.Count);
+            Check("watch path unavailable root", store.PathUnavailable(Path.Combine(tmpDir, "x"), new List<KeyValuePair<string, bool>> { new KeyValuePair<string, bool>(WatchStateStore.PathKey(tmpDir), false) }) && !store.PathUnavailable(Path.Combine(tmpDir, "x"), new List<KeyValuePair<string, bool>> { new KeyValuePair<string, bool>(WatchStateStore.PathKey(tmpDir), true) }));
+
+            store.WriteProgress(true, "", "源.zip", "嵌套.zip", 2, new[] { "a", "b|c" });
+            var prog = store.ProgressInfo();
+            Check("watch progress roundtrip", prog.Active && prog.Current == "嵌套.zip" && prog.Source == "源.zip" && prog.Layer == 2 && prog.Chain.Count == 2 && prog.Chain[1] == "b|c" && prog.Updated != "", prog.Current + "|" + string.Join(",", prog.Chain.ToArray()));
+            Eq("watch progress text zh", "正在解压 嵌套.zip（第 2 层，来自 源.zip；链路 a → b|c）", WatchStateStore.ProgressText(prog, false));
+            Eq("watch progress text en", "Extracting 嵌套.zip (layer 2, from 源.zip; chain a → b|c)", WatchStateStore.ProgressText(prog, true));
+            store.WriteProgress(true, "copying", "s.zip", "c.zip", 1, new[] { "x" });
+            Eq("watch progress copying", "正在复制结果（链路 x）", WatchStateStore.ProgressText(store.ProgressInfo(), false));
+            store.ClearProgress();
+            Check("watch progress clear", !File.Exists(store.ProgressPath) && !store.ProgressInfo().Active);
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
