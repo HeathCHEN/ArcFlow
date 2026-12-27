@@ -1,0 +1,357 @@
+要添加的文件夹	Folder to add
+语言	Language
+界面语言	Interface language
+应用右键菜单设置	Apply context menu settings
+应用发送到菜单设置	Apply Send To menu settings
+已注册发送到菜单	Registered Send To menu
+已删除发送到菜单	Removed Send To menu
+压缩	Compress
+复制	Copy
+日志	Log
+部分成功	Partial success
+已跳过	Skipped
+已中断	Interrupted
+排队中	Queued
+排队等待	Waiting in queue
+已提示	Prompted
+静默后台	Silent background
+展示解压流程	Show extraction flow
+静默解压（不显示进度/结果窗口）	Silent extraction (no progress/result windows)
+按正常流程展示解压流程	Show extraction flow normally
+SmartZip 下载监视	SmartZip Download Watch
+SmartZip 下载监视（已暂停）	SmartZip Download Watch (paused)
+打开 SmartZip 设置	Open SmartZip Settings
+暂停监视	Pause watching
+立即扫描	Scan now
+退出下载监视	Exit Download Watch
+下载监视已启动	Download watch started
+已暂停扫描	Scanning paused
+已继续扫描	Scanning resumed
+正在扫描监视文件夹…	Scanning watched folders…
+未知原因	unknown reason
+原因未知	reason unknown
+未启用。开启并保存后，登录 Windows 时会自动在后台监视。	Disabled. Enable and save to watch in the background on Windows sign-in.
+已启用，但监视进程未运行。保存设置或重新登录后会启动。	Enabled, but the watcher is not running. It will start after saving settings or signing in again.
+已启用，但监视文件夹不存在	Enabled, but watch folder does not exist
+实时监视：	Real-time watch: 
+降级轮询（网络路径或事件通知不可用）：	Fallback polling (network path or file notifications unavailable): 
+实时监视 + 降级轮询	Real-time watch + fallback polling
+自动解压：	Auto-extract: 
+发现后提示；确认后：	Prompt when found; after confirmation: 
+运行中：	Running: 
+；忽略不存在的文件夹：	; ignoring missing folders: 
+（降级：	 (fallback: 
+目录变更立即触发，每 	directory changes trigger immediately, full fallback scan every 
+ 秒兜底扫描；	  seconds; 
+每 	every 
+ 秒检查；	  seconds; 
+静态后台	Silent background
+SmartZip - 解锁密码库	SmartZip - Unlock password library
+SmartZip - 输入压缩包密码	SmartZip - Enter archive password
+SmartZip - 输入密码	SmartZip - Enter password
+此压缩包已加密，请输入密码以解压所选文件。	This archive is encrypted. Enter its password to extract the selected files.
+SmartZip - 解压前预览	SmartZip - Preview before extraction
+SmartZip - 正在检查压缩包	SmartZip - Checking archive
+SmartZip - 检查压缩包	SmartZip - Check archive
+SmartZip - 解压结果通知	SmartZip - Extraction result
+SmartZip - 智能解压	SmartZip - Smart Extract
+SmartZip - 取消任务	SmartZip - Cancel task
+SmartZip - 回滚更新	SmartZip - Roll back update
+SmartZip - 导入配置	SmartZip - Import settings
+SmartZip - 密码库	SmartZip - Password library
+SmartZip - 正在更新	SmartZip - Updating
+SmartZip - 任务失败	SmartZip - Task failed
+SmartZip - 更新未完成	SmartZip - Update incomplete
+SmartZip - 分卷检查	SmartZip - Volume check
+SmartZip - 乱码文件名	SmartZip - Garbled filenames
+SmartZip - 复制确认	SmartZip - Copy confirmation
+读取配置	Read settings
+格式识别与内嵌扫描	Format detection and embedded scan
+解压	Extract
+输出整理	Organize output
+预检	Precheck
+检查	Check
+嵌套解压	Nested extraction
+列目录与加密检测	List and encryption check
+自动尝试密码	Auto-try passwords
+等待输入密码	Waiting for password
+启动 7-Zip	Start 7-Zip
+启动与交接	Start and handoff
+继续解压	Continue extraction
+复制到目标	Copy to destination
+改名	Rename
+备用工具回退	Fallback tool
+读取目录与校验	Read contents and verify
+排队等待（不计入解压步骤）	Waiting in queue (not counted as extraction step)
+知道了	Got it
+已选择稍后	Chose later
+请在「解压设置」中填写 7-Zip 安装文件夹，关闭设置窗口后重新打开 SmartZip。	Set the 7-Zip installation folder on General settings, then close and reopen SmartZip.
+请在解压完成后回滚。	Roll back after extraction finishes.
+没有可回滚的更新备份。	No update backup available to roll back.
+未找到 Update.ps1，无法回滚。	Update.ps1 not found; cannot roll back.
+请选择 .ini 配置文件。	Choose an .ini configuration file.
+请选择程序当前使用的 SmartZip.ini 以外的文件。	Choose a file other than the SmartZip.ini currently used by SmartZip.
+请等当前任务结束后再导入配置。	Wait for the current task to finish before importing settings.
+这个文件缺少 SmartZip 的配置项。请选择 SmartZip.ini 或导出的配置备份。	This file has no SmartZip settings. Choose SmartZip.ini or an exported settings backup.
+配置已导出	Settings exported
+请选择有效的解锁方式。	Choose a valid unlock mode.
+请等当前任务结束后再更改密码库保护。	Wait for the current task to finish before changing password library protection.
+使用指定位置时，密码库以明文保存，不能开启密码库保护。	A custom location stores passwords in plain text and cannot be protected.
+请先解锁密码库。	Unlock the password library first.
+请设置至少 8 个字符的解锁密码。	Use at least 8 characters for the unlock password.
+这个分类已被移除，请重新选择。	This category was removed; select another.
+这个分类已被移除，列表已刷新。	This category was removed; list refreshed.
+这个分类还有密码。请先移走或删除其中的密码。	This category still has passwords. Move or delete them first.
+未知分类操作。	Unknown category operation.
+请输入 1 到 40 个字符的分类名称。	Enter a category name of 1 to 40 characters.
+这个分类名称已被使用。	This category name is already in use.
+请选择 .txt、.dic 或 .lst 字典文件保存密码。	Choose a .txt, .dic, or .lst dictionary file to save passwords.
+密码库为空，没有可导出的密码。	Password library is empty; nothing to export.
+请通过主页的「导入配置」恢复加密的密码库。	Restore the encrypted password library via Import settings on Home.
+文件里没有可导入的密码。	No passwords found in the file.
+请输入 1 到 256 个有效字符的密码。	Enter a valid password of 1 to 256 characters.
+密码库里已经有这条密码。	This password is already in the library.
+请先选择要监视的文件夹。	Choose folders to watch first.
+已重置未完成记录，下次扫描会重新检查失败、跳过或提示过的文件。	Reset unfinished records; the next scan will recheck failed, skipped, or prompted files.
+没有需要清理的失效处理标记。	No stale markers to clean.
+找不到右键菜单程序。	Context menu helper program not found.
+已切换为经典右键菜单，资源管理器已重启。	Switched to classic context menu; Explorer restarted.
+已恢复 Windows 11 默认右键菜单，资源管理器已重启。	Restored the default Windows 11 context menu; Explorer restarted.
+处理中…	Processing…
+处理完成	Completed
+处理失败	Failed
+已重新启动任务	Task restarted
+已复制产物路径	Output path copied
+已复制源路径	Source path copied
+已删除 SmartZip 静态右键子菜单。	Deleted the static SmartZip context submenu.
+已解锁，Windows 未能保留本次解锁。	Unlocked, but Windows could not remember this unlock.
+解锁方式已保存，Windows 未能保留本次解锁。	Unlock mode saved, but Windows could not remember this unlock.
+已更新 SmartZip 右键设置。Windows 11 一级菜单包已安装：文件项由它提供，静态文件子菜单已隐藏；目录项保留静态 SmartZip 子菜单，「显示更多选项」里也只有一份。	SmartZip context menu updated. The Windows 11 top-level menu package is installed: file entries come from it and the static file submenu is hidden; folder entries keep the static SmartZip submenu with a single entry in Show more options.
+已更新 SmartZip 右键子菜单。Windows 10 直接显示在一级菜单；Windows 11 默认在「显示更多选项」里，可在上方启用经典菜单。	SmartZip context submenu updated. Windows 10 shows it directly in the top-level menu; Windows 11 puts it under Show more options by default; enable the classic menu above if preferred.
+文件级联未改写：同名 SmartZip 菜单键不属于本程序，已原样保留。	File cascade not rewritten: the SmartZip menu key with the same name is not owned by this app and was kept unchanged.
+上次更新到 	Last update to 
+ 没有完成，SmartZip 已继续使用当前版本。	 did not complete; SmartZip continued with the current version.
+可在「关于」页重新检查更新，或用「回滚到上一版本」恢复更新前的程序文件。	Recheck for updates on About, or use Roll back to previous version to restore the files from before the update.
+详细记录见程序目录的 update.log。	See update.log in the program folder for details.
+将把程序文件恢复到更新前的备份：	Restore program files from the pre-update backup:
+SmartZip 会退出，回滚完成后自动重新打开。继续吗？	SmartZip will exit and reopen automatically after rollback. Continue?
+导入的配置包含程序路径，继续后 SmartZip 可能执行这些位置的文件：	The imported settings contain program paths; after continuing SmartZip may run files from these locations:
+选择“否”将保留当前程序路径，只导入其余设置。	Choose No to keep current program paths and import the remaining settings.
+导入的配置还会改变以下会移动/删除文件或自动处理的设置：	The imported settings also change options that move/delete files or process downloads automatically:
+选择“否”将保留当前值，只导入其余设置。	Choose No to keep current values and import the remaining settings.
+SmartZip - 发现可解压的文件	SmartZip - Ready to extract
+监视文件夹里有下载完成、可以解压的内容：	New archives are ready to extract in watched folders:
+立即解压	Extract now
+稍后	Later
+……另有 	… and 
+实际解压	Extract files
+加密压缩包已自动匹配密码	Encrypted archive matched password automatically
+
+从下拉框选择设置界面语言；切换后立即生效并保存到 SmartZip.ini，不丢失当前页面、设置和外观。	Choose the Settings language from the drop-down list. The change applies immediately and is saved to SmartZip.ini without losing the current page, settings, or appearance.
+===== SmartZip 命令行参考（英文摘要）=====	===== SmartZip CLI reference (English summary) =====
+detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/期望卷数、内嵌/隐藏压缩包偏移，可选 --verify/--encoding/--precheck/--deep；JSON 输出到 stdout 或 --result=<绝对 .json 路径>；退出码 0/1/2/3。	detect: per-input real format, split volume completeness/missing volumes/expected count, embedded/hidden archive offset, optional --verify/--encoding/--precheck/--deep; stdout JSON or --result=<absolute .json path>; exit codes 0/1/2/3.
+完整参考见程序目录的 SmartZip-Agent.md（简体中文）。	See SmartZip-Agent.md in the program folder for the complete reference (Simplified Chinese).
+请输入压缩包密码以查看目录。	Enter the archive password to view contents.
+正在准备只读预览…	Preparing read-only preview…
+正在重新读取压缩包…	Re-reading archive…
+本次没有实际检查内藏候选：只读预览不自动展开嵌套压缩包，也不自动解出隐藏的内藏压缩包	No embedded candidates checked: read-only preview does not auto-expand nested archives or auto-extract hidden embedded archives
+只读预览：未自动展开嵌套或内藏压缩包	Read-only preview: nested and embedded archives were not auto-expanded
+已开启自动复制解压结果	Auto-copy extraction results enabled
+已关闭自动复制解压结果	Auto-copy extraction results disabled
+已检查 {1} 个候选，发现 {2} 个内藏压缩包	Checked {1} candidate(s); found {2} embedded archive(s)
+已检查 {1} 个候选，未发现内藏压缩包	Checked {1} candidate(s); no embedded archive found
+本次没有实际检查内藏候选	No embedded candidates were actually checked
+未发现内藏压缩包	No embedded archive found
+密码来自密码库	Password from password library
+密码由你输入	Password entered by you
+输入密码后可重新检查	Enter the password to check again
+{1} 个候选未检查：{2}	{1} candidate(s) not checked: {2}
+候选总数超过 {1} 个	More than {1} candidates in total
+已发现 {1} 个内藏压缩包待解锁或无法展开	{1} embedded archive(s) found but locked or not expandable
+未检查对象示例（共 {1} 个，仅列前 {2} 个）：{3}	Unchecked candidates (examples, {2} of {1}): {3}
+未检查对象：	Unchecked candidates: 
+已加密	Encrypted
+超过体积上限	Exceeds size limit
+超过嵌套上限	Exceeds nesting limit
+受单次检查上限限制	Per-run check limit reached
+结构损坏	Damaged structure
+临时盘不足	Insufficient temp disk space
+解出超时	Extraction timed out
+无法解出	Extraction failed
+解密失败	Decryption failed
+无法读取	Could not read
+需要密码	Password required
+临时盘空间不足	Insufficient temp disk space
+未检查	Not checked
+内藏包需要密码	Embedded archive requires a password
+解密失败（密码错误或文件损坏）	Decryption failed (wrong password or damaged file)
+压缩包	Archive
+正在校验文件指纹…	Verifying file fingerprint…
+正在应用解压规则…	Applying extraction rules…
+准备检查内藏压缩包…	Preparing to check embedded archives…
+预计结构按当前解压设置计算；嵌套包会在后台逐步展开，改名规则已应用。	Planned structure is calculated from current extraction settings; nested archives expand progressively in the background, and rename rules are applied.
+预览后台自动探测已关闭（设置 → 解压设置 → 预览设置）	Background auto-probe for preview is off (Settings → Extraction → Preview)
+已缓存上次预览结构	Cached last preview structure
+已检查 {1} 个候选，仍有候选未检查	Checked {1} candidate(s); some candidates remain unchecked
+内藏压缩包未完全检查	Embedded archive check incomplete
+展开嵌套 {1} 个	Expanded {1} nested archive(s)
+识别内藏 {1} 个	Detected {1} embedded archive(s)
+有加密内层需要密码	Encrypted inner archive requires a password
+跳过 {1} 个较大文件	Skipped {1} large file(s)
+{1} 个候选结构损坏	{1} candidate(s) have damaged structure
+达到嵌套上限（上限 {1} 个）	Nesting limit reached (limit {1})
+临时盘空间不足，跳过 {1} 个	Insufficient temp disk space; skipped {1}
+仅检查前 {1} 个候选	Checked only the first {1} candidate(s)
+未发现可继续展开的嵌套或内藏压缩包	No further nested or embedded archives to expand
+本次预览未完全展开：	Not fully expanded in this preview: 
+已展开内层压缩包。	Inner archive expanded.
+未能展开内层压缩包。	Could not expand inner archive.
+预览已刷新，请重新选择文件。	Preview refreshed; select a file again.
+压缩包可能不完整。以上统计和目录来自已读取的条目。	Archive may be incomplete. The statistics and listing above come from entries that could be read.
+压缩包不完整，请检查文件是否已下载完整、分卷是否齐全。	Archive is incomplete. Check that the download completed and all volumes are present.
+无法读取压缩包目录。文件可能已损坏，或格式不受支持。	Cannot read archive listing. The file may be damaged or the format is not supported.
+无法预览应用排除规则后的目录。	Cannot preview the listing after exclusion rules.
+无法预览	Cannot preview
+无法预览此结构	Cannot preview this structure
+按当前设置预计没有解压产物	No extraction output is expected with current settings
+压缩包中没有条目	Archive has no entries
+请选择要预览的压缩包。	Select an archive to preview.
+这是后续分卷。请从第一卷打开预览。	This is a later volume; open the first volume to preview.
+已加密 · 目录需要密码	Encrypted · Password required for listing
+密码未能打开目录，请检查密码后重试。	The password could not open the listing; check it and try again.
+密码未能打开目录，请重新输入。	The password could not open the listing; enter it again.
+将自动尝试密码库，命中后查看文件数、大小和结构。	SmartZip will try the password library; on a match you can view file count, size, and structure.
+此处输入的密码仅用于预览。	A password entered here is used for preview only.
+目录为预计结果。嵌套包、改名和同名冲突以实际结果为准。	Listing is projected; nested archives, renames, and name conflicts depend on actual results.
+目录为预计结果。需读取文件内容的改名、嵌套解压及同名冲突以实际结果为准。	Listing is projected; renames that require reading contents, nested extraction, and name conflicts depend on actual results.
+这是复合压缩包：前置数据后附带的 ZIP，已直接读取尾部目录。	Polyglot archive: ZIP appended after leading data; read the trailing listing directly.
+加密状态未知	Encryption status unknown
+未加密	Not encrypted
+未知	Unknown
+预览已关闭。	Preview closed.
+预览已取消。	Preview cancelled.
+读取压缩包目录超时。文件可能不是压缩包，或体积过大。	Timed out reading archive listing. The file may not be an archive or may be too large.
+内藏识别已关闭（设置 → 自动识别），本次未扫描	Embedded archive detection is off (Settings → Auto-detect); skipped this time
+内藏压缩包识别已取消（切换压缩包或关闭预览）	Embedded archive check cancelled (archive switched or preview closed)
+部分内藏候选仍加密：请输入密码后重试。	Some embedded candidates are still encrypted; enter the password and try again.
+部分内藏候选已加密，输入密码后可重新探测。	Some embedded candidates are encrypted; enter the password to probe again.
+部分内藏候选已加密：请输入密码后重新探测。	Some embedded candidates are encrypted; enter the password to probe again.
+部分内层或内藏压缩包已加密，输入密码后可预览内层。	Some inner or embedded archives are encrypted; enter the password to preview inner contents.
+没有可继续展开的嵌套压缩包	No more nested archives to expand
+没有可扫描的预计解压结构，本次未扫描内藏压缩包	No projected structure to scan; embedded archives were not checked this time
+无法读取压缩包目录，本次未扫描内藏压缩包	Cannot read archive listing; embedded archives were not checked this time
+无法为后缀规则创建预览临时文件。	Cannot create a temporary preview file for the extension rule.
+已按当前嵌套设置跳过自动展开	Auto-expansion skipped by current nesting settings
+已按当前嵌套设置跳过自动展开，本次未扫描内藏压缩包	Auto-expansion skipped by current nesting settings; embedded archives were not checked this time
+已关闭预览后台自动探测	Background auto-probe for preview is off
+预览检查已取消	Preview check cancelled
+请输入这个压缩包的密码；取消可继续只读预览。	Enter the password for this archive; cancel to continue with read-only preview.
+密码库没有命中。	No match in the password library.
+密码库没有可用密码（未解锁、为空或读取失败）	No password available in the library (locked, empty, or unreadable)
+密码探测已关闭。	Password probing is off.
+密码探测已关闭	Password probing is off
+正在读取密码库（若开启保护会先请求解锁）…	Reading password library (will ask to unlock first if protection is on)…
+已取消密码库尝试，继续只读检查	Password-library attempt cancelled; continuing read-only check
+已取消密码库尝试，继续只读预览。	Password-library attempt cancelled; continuing read-only preview.
+已取消密码尝试，继续只读检查	Password attempt cancelled; continuing read-only check
+已取消密码尝试，继续只读预览。	Password attempt cancelled; continuing read-only preview.
+已跳过密码，继续只读检查	Password skipped; continuing read-only check
+已跳过密码，保持只读预览。可点「输入密码」重试。	Password skipped; staying in read-only preview. Click "Enter password" to try again.
+需要密码，已跳过并保持只读预览。可点「输入密码」重试。	Password required; skipped and staying in read-only preview. Click "Enter password" to try again.
+密码不正确，请重试；取消可继续只读预览。	Incorrect password; try again or cancel to continue with read-only preview.
+密码不正确，已停止尝试；可点「输入密码」重试。	Incorrect password; stopped trying. Click "Enter password" to try again.
+已加密，需要密码	Encrypted; password required
+已加密，需要密码。	Encrypted; password required.
+已解开	Unlocked
+已解压	Extracted
+已解压此文件：	Extracted this file: 
+已打开：	Opened: 
+已取消。	Cancelled.
+已取消打开。	Open cancelled.
+智能解压	Smart Extract
+SmartZip - 直接打开	SmartZip - Open directly
+正在读取内层压缩包…	Reading inner archive…
+正在打开…	Opening…
+正在解压…	Extracting…
+，点击复制	, click to copy
+，点击可再次复制	, click to copy again
+点击复制密码	Click to copy password
+复制到剪贴板失败，请重试	Failed to copy to clipboard; try again
+复制失败	Copy failed
+来自密码库	From password library
+密码：	Password: 
+内藏压缩包	Embedded archive
+内层压缩包	Inner archive
+手动输入	Entered manually
+外层压缩包	Outer archive
+已复制：	Copied: 
+已复制到剪贴板	Copied to clipboard
+已选择嵌套压缩包：	Selected nested archive: 
+已验证密码	Verified password
+解压勾选的条目；没有勾选时解压当前选中的条目	Extract checked items; if none are checked, extract the currently selected item
+按名称搜索已加载的条目	Search loaded entries by name
+选择	Select
+{1} 个文件    ·    解压后 {2}    ·    {3}	{1} file(s)    ·    Extracted size {2}    ·    {3}
+包内顶层 {1} 项（{2} 个文件夹、{3} 个文件）	{1} item(s) at archive root ({2} folder(s), {3} file(s))
+无法计算预计解压结构：{1}	Cannot calculate planned extraction structure: {1}
+双击显示更多（剩余 {1} 项）	Double-click to show more ({1} remaining)
+来自预览缓存（{1}）：{2}	From preview cache ({1}): {2}
+内层结构来自预览缓存（{1}），本次未重新解析。	Inner structure from preview cache ({1}); not re-parsed this time.
+预览缓存	preview cache
+无法计算预计解压结构：	Cannot calculate planned extraction structure: 
+预览已关闭	Preview closed
+正在读取压缩包目录	Reading archive listing
+正在读取压缩包目录…	Reading archive listing…
+{1} 个文件    ·    {2}	{1} file(s)    ·    {2}
+减少	Decrease
+增加	Increase
+请手动输入或取消。	enter it manually or cancel.
+可手动输入密码。	You can enter the password manually.
+请点「输入密码」。	Click "Enter password".
+已解开内层压缩包	Unlocked the inner archive
+已解开外层压缩包	Unlocked the outer archive
+继续读取目录…	continuing to read the listing…
+正在重新读取压缩包…	rereading the archive…
+密码由你输入（未能快速校验，已按你的输入重试）	Password entered by you (could not verify quickly; retried with your input)
+密码库没有解开内层压缩包。	Password library could not unlock the inner archive.
+内层压缩包已加密，需要密码。	The inner archive is encrypted; password required.
+内层压缩包需要密码	The inner archive requires a password
+内层压缩包需要密码，已跳过并保持只读预览。可点「输入密码」重试。	The inner archive requires a password; skipped and staying in read-only preview. Click "Enter password" to try again.
+密码库没有命中。请输入这个压缩包的密码；取消可继续只读预览。	No match in the password library. Enter the password for this archive; cancel to continue with read-only preview.
+密码库没有解开内层压缩包。请输入这个压缩包的密码；取消可继续只读预览。	Password library could not unlock the inner archive. Enter the password for this archive; cancel to continue with read-only preview.
+内层压缩包已加密，需要密码。请输入这个压缩包的密码；取消可继续只读预览。	The inner archive is encrypted and requires a password. Enter the password for this archive; cancel to continue with read-only preview.
+密码探测已关闭。请输入这个压缩包的密码；取消可继续只读预览。	Password probing is off. Enter the password for this archive; cancel to continue with read-only preview.
+内层压缩包已加密	The inner archive is encrypted
+内层压缩包超过预览解出上限，未自动展开。	Inner archive exceeds the preview extraction limit; not expanded automatically.
+正在解出内层压缩包	Extracting inner archive
+正在读取内层目录…	Reading inner archive listing…
+部分嵌套压缩包需要密码，未能展开。	Some nested archives require a password and were not expanded.
+已应用改名	Rename applied
+无法启动智能解压。	Could not start Smart Extract.
+解压此文件失败。	Failed to extract this file.
+批量解压失败。	Batch extraction failed.
+打开文件失败。	Failed to open file.
+已打开	Opened
+删除源压缩包	Delete source archives
+删除嵌套中间压缩包	Delete nested intermediate archives
+开启后，嵌套解压产生的中间压缩包在成功解压后回收（移入回收站）；关闭后中间压缩包保留在解压结果中。默认开启。只处理嵌套产生的中间压缩包，不删除最外层原压缩包；与上方是否删除外层原压缩包互不影响。	When on, intermediate archives produced by nested extraction are recycled (moved to the Recycle Bin) after successful extraction; when off, intermediate archives are kept in the extraction result. Default on. Only intermediate archives from nested extraction are handled; the outermost original archive is not deleted. Independent of whether the outer original archive is deleted above.
+选择成功解压后如何处理最外层原压缩包（三选一）。只有整次任务无失败、跳过、取消或复制问题时才删除；出现任一问题则保留原压缩包。	Choose how the outermost original archive is handled after a successful extraction (choose one of three). Deletion happens only when the whole task has no failure, skip, cancellation or copy issue; the original archive is preserved if any issue occurs.
+不删除原压缩包	Do not delete original archives
+成功解压后保留最外层原压缩包；嵌套中间压缩包是否回收由下方独立开关决定。	Keep the outermost original archive after successful extraction; whether nested intermediate archives are recycled is controlled by the independent switch below.
+删除所有成功解压的原压缩包	Delete all successfully extracted original archives
+成功解压后把本次所有成功解压的外层单卷原压缩包移入回收站，无论是否加密。	Move all outer single-volume original archives extracted successfully this time to the Recycle Bin, whether encrypted or not.
+仅删除用密码解压成功的原压缩包	Delete only original archives extracted successfully with a password
+仅将本次实际使用密码（密码库或手动输入）成功解压的外层单卷原压缩包移入回收站；未加密的保留。	Move only outer single-volume original archives actually extracted successfully with a password (password library or manual input) to the Recycle Bin; unencrypted ones are kept.
+无法读取源压缩包：文件正被其他程序占用或权限不足	Cannot read source archive: the file is in use by another program or permission is denied
+输入是文件夹，不支持直接解压；请选择压缩包文件	This is a folder, not an archive; select an archive file to extract
+无法写入输出文件夹（拒绝访问，权限不足或目标为只读）	Cannot write to the output folder (access denied, insufficient permissions, or target is read-only)
+文件正被其他程序占用，无法访问	File is in use by another program and cannot be accessed
+磁盘空间不足，无法写入输出文件夹	Insufficient disk space; cannot write to the output folder
+找不到输出路径或父文件夹不存在	Output path or parent folder does not exist
+程序异常	Program error
+删除原压缩包和中间产物	Delete original archives and intermediate artifacts
+开启后，成功解压后把最外层原压缩包和嵌套解压产生的中间压缩包移入回收站；可在下方分别保留其中一类。只有整次任务无失败、跳过、取消或复制问题时才删除；出现任一问题则保留原压缩包。	When on, after a successful extraction, the outermost original archive and nested intermediate archives produced during extraction are moved to the Recycle Bin; you can keep either category below. Deletion happens only when the whole task has no failure, skip, cancellation or copy issue; the original archive is preserved if any issue occurs.
+保留中间产物	Keep intermediate archives
+开启后，嵌套解压产生的中间压缩包保留在解压结果中，不回收；关闭时成功解压后回收中间压缩包。	When on, intermediate archives produced by nested extraction are kept in the extraction result instead of being recycled; when off, intermediate archives are recycled after successful extraction.
+保留原压缩包	Keep original archives
+开启后，最外层原压缩包保留不删除，只回收中间产物；关闭时回收成功解压的原压缩包。与「保留中间产物」不能同时开启；要全部保留请关闭上方总开关。	When on, the outermost original archive is kept instead of deleted and only intermediate archives are recycled; when off, successfully extracted original archives are recycled. Cannot be enabled together with "Keep intermediate archives"; turn off the master switch above to keep everything.

@@ -14,6 +14,26 @@ $cliExe = Join-Path $artifacts 'ArcFlow.exe'
 $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 & $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$cliExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @cliFiles
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
+$appDir = Join-Path $root 'src\ArcFlow.App'
+$settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'
+$uiFiles = @(Get-ChildItem -LiteralPath (Join-Path $appDir 'UI') -Filter '*.cs' -File | ForEach-Object FullName)
+$settingsArgs = @(
+    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsExe",
+    "/win32icon:$(Join-Path $appDir 'Resources\ico.ico')",
+    "/resource:$(Join-Path $appDir 'Resources\ico.ico'),SmartZip.ico",
+    "/resource:$(Join-Path $appDir 'UI\SettingsStyles.xaml'),SettingsStyles.xaml",
+    "/resource:$(Join-Path $appDir 'UI\SettingsControls.xaml'),SettingsControls.xaml",
+    "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.txt'),ReleaseNotes.txt",
+    "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.en.txt'),ReleaseNotes.en.txt",
+    "/resource:$(Join-Path $appDir 'UI\LocalizationStrings.tsv'),LocalizationStrings.tsv",
+    "/resource:$(Join-Path $appDir 'UI\LocalizationExtra.tsv'),LocalizationExtra.tsv",
+    "/r:$(Join-Path $framework 'WPF\WindowsBase.dll')",
+    "/r:$(Join-Path $framework 'WPF\PresentationCore.dll')",
+    "/r:$(Join-Path $framework 'WPF\PresentationFramework.dll')",
+    "/r:$(Join-Path $framework 'System.Xaml.dll')", '/r:System.Windows.Forms.dll'
+) + $uiFiles
+& $csc @settingsArgs
+if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.App build failed' }
 $testExe = Join-Path $artifacts 'ArcFlow.Tests.exe'
 $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\ArcFlow.Tests') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 & $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$testExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @testFiles
