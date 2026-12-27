@@ -53,7 +53,11 @@ namespace SmartZip.Settings
             foreach (var entry in ConfigSchema.Entries)
             {
                 if (entry.Key == "lastPass" || entry.Key == "version") continue;
-                Emit("setting", entry.Key, snapshot.Get(entry.Key));
+                var value = snapshot.Get(entry.Key);
+                if (entry.Key == "panelName" && value == "打开SmartZip控制面板") value = "打开ArcFlow控制面板";
+                if (entry.Key == "icon" && string.Equals(value, "%SmartZipDir%\\SmartZip.exe", StringComparison.OrdinalIgnoreCase))
+                    value = "%SmartZipDir%\\ArcFlow.exe";
+                Emit("setting", entry.Key, value);
             }
             var text = snapshot.ToText();
             foreach (var section in ruleSections)
@@ -687,9 +691,9 @@ namespace SmartZip.Settings
                 var importedText = File.ReadAllText(path, System.Text.Encoding.UTF8);
                 var doc = IniDocument.FromText(path, importedText);
                 if (!doc.Has("set", "zipDir"))
-                    throw new InvalidOperationException("这个文件缺少 SmartZip 的配置项。请选择 SmartZip.ini 或导出的配置备份。");
+                    throw new InvalidOperationException("这个文件缺少 ArcFlow 的配置项。请选择 SmartZip.ini 或导出的配置备份。");
                 PasswordVault.Parse(importedText);
-                var backupName = "SmartZip-导入前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+                var backupName = "ArcFlow-导入前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
                     + Process.GetCurrentProcess().Id + ".ini";
                 try { File.Copy(iniPath, Path.Combine(appDir, backupName), true); } catch { }
                 File.Copy(path, iniPath, true);
@@ -706,7 +710,7 @@ namespace SmartZip.Settings
 
         private void ResetAllSettings()
         {
-            var backupName = "SmartZip-重置前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
+            var backupName = "ArcFlow-重置前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
                 + Process.GetCurrentProcess().Id + ".ini";
             try { File.Copy(iniPath, Path.Combine(appDir, backupName), true); }
             catch { throw new InvalidOperationException("无法备份当前配置，未执行重置。"); }

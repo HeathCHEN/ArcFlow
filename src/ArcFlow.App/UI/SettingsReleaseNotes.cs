@@ -12,7 +12,7 @@ namespace SmartZip.Settings
     {
         private readonly StackPanel releaseNotes = new StackPanel();
         private static readonly Regex ReleaseHeading = new Regex(
-            @"(?m)^={3,}[ \t]*\nSmartZip[ \t]+(?<version>\d[^\n]*)\n={3,}[ \t]*(?:\n|$)");
+            @"(?m)^={3,}[ \t]*\nArcFlow[ \t]+(?<version>\d[^\n]*)\n={3,}[ \t]*(?:\n|$)");
         private static readonly Regex VersionKey = new Regex(@"^\d+(?:\.\d+)?");
         private static readonly Regex CategoryHeading = new Regex(@"^(?:【(?<category>[^】]+)】|\[(?<categoryEn>New|Fixes|Changes|Other)\])$");
         private static readonly string[] NoteCategories = { "新增", "修复", "调整", "其他" };
@@ -118,7 +118,7 @@ namespace SmartZip.Settings
                         DockPanel.SetDock(current, Dock.Right);
                         header.Children.Add(current);
                     }
-                    var name = Text("SmartZip " + group.Version, 20, FontWeights.SemiBold);
+                    var name = Text("ArcFlow " + group.Version, 20, FontWeights.SemiBold);
                     name.VerticalAlignment = VerticalAlignment.Center;
                     header.Children.Add(name);
                     highlight.Children.Add(header);
@@ -146,7 +146,7 @@ namespace SmartZip.Settings
                     Header = Text(group.Version, 14, FontWeights.SemiBold), Content = content,
                     Style = (Style)Application.Current.FindResource("NavigationGroup")
                 };
-                AutomationProperties.SetName(release, "SmartZip " + group.Version);
+                AutomationProperties.SetName(release, "ArcFlow " + group.Version);
                 var card = Card(release);
                 card.Margin = new Thickness(0, 0, 0, 6);
                 releaseNotes.Children.Add(card);

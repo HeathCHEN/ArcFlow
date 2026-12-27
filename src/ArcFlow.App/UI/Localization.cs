@@ -194,8 +194,8 @@ namespace SmartZip.Settings
             AddPattern(list, @"^已导入 (\d+) 条密码$", "Imported $1 passwords");
             AddPattern(list, @"^已清理 (\d+) 个预览缓存文件。$", "Cleared $1 preview cache files.");
             AddPattern(list, @"^已清理 (\d+) 条失效处理标记，仍存在的产物标记已保留。$", "Cleaned $1 stale markers; markers for existing outputs were kept.");
-            AddPattern(list, @"^已清理旧版 SmartZip 菜单项：(.*)$", "Cleaned legacy SmartZip menu entries: $1");
-            AddPattern(list, @"^同名 SmartZip 右键键归属不明或属于其他程序，已保留未改写：(.*)$", "Context-menu key with the same name is unowned or belongs to another program; kept unchanged: $1");
+            AddPattern(list, @"^已清理旧版 ArcFlow 菜单项：(.*)$", "Cleaned legacy ArcFlow menu entries: $1");
+            AddPattern(list, @"^同名 ArcFlow 右键键归属不明或属于其他程序，已保留未改写：(.*)$", "Context-menu key with the same name is unowned or belongs to another program; kept unchanged: $1");
             AddPattern(list, @"^监视设置已保存，但后台进程操作失败：(.*)$", "Watch settings saved, but background process operation failed: $1");
             AddPattern(list, @"^注册表备份失败：(.*)$", "Registry backup failed: $1");
             AddPattern(list, @"^无法创建注册表备份目录：(.*)$", "Cannot create registry backup folder: $1");
@@ -392,9 +392,9 @@ namespace SmartZip.Settings
                 case "指定文件名编码解压":
                 case "手动指定代码页解压":
                     return "Extract with filename code page";
-                case "打开SmartZip控制面板":
-                case "打开 SmartZip 设置":
-                    return "Open SmartZip Settings";
+                case "打开ArcFlow控制面板":
+                case "打开 ArcFlow 设置":
+                    return "Open ArcFlow Settings";
                 case "解压前预览":
                     return "Preview before extraction";
                 case "检查压缩包":
@@ -413,7 +413,7 @@ namespace SmartZip.Settings
             return !string.IsNullOrEmpty(text) && EnglishText.TryGetValue(text, out ignored);
         }
 
-        // Task detail text is sent by SmartZip.ahk as a composed multiline Chinese report.
+        // Task detail text is sent by ArcFlow.ahk as a composed multiline Chinese report.
         // Translate known labels/steps line-by-line so historical logs stay readable in English.
         internal static string TranslateDetail(string text)
         {

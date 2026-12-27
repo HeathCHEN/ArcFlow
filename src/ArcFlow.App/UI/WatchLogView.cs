@@ -164,7 +164,7 @@ namespace SmartZip.Settings
             string dir = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             if (string.IsNullOrEmpty(dir))
                 dir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return System.IO.Path.Combine(dir, "SmartZip");
+            return System.IO.Path.Combine(dir, "ArcFlow");
         }
 
         private FrameworkElement BuildContent()

@@ -45,10 +45,10 @@ namespace SmartZip.Settings
         private Button classicMenuButton;
         private static readonly Tuple<string, string>[] MenuActions = {
             Tuple.Create("用 7-Zip 打开", "在 7-Zip 中打开压缩包。选中普通文件或文件夹时，先创建压缩包。"),
-            Tuple.Create("智能解压", "按 SmartZip 当前设置解压选中的压缩包。"),
+            Tuple.Create("智能解压", "按 ArcFlow 当前设置解压选中的压缩包。"),
             Tuple.Create("创建压缩包", "把选中的文件或文件夹打包成压缩包。"),
             Tuple.Create("指定文件名编码解压", "先选择文件名编码再解压，适合解压后文件名出现乱码的压缩包。"),
-            Tuple.Create("打开 SmartZip 设置", "打开此窗口，查看或修改 SmartZip 的设置。"),
+            Tuple.Create("打开 ArcFlow 设置", "打开此窗口，查看或修改 ArcFlow 的设置。"),
             Tuple.Create("解压前预览", "查看文件数、解压后大小、加密状态和目录结构。"),
             Tuple.Create("检查压缩包", "检查压缩包是否完整、分卷有没有缺卷，并直接指出缺失的分卷文件名。"),
             Tuple.Create("解压到…", "先选择目标文件夹，再按当前设置把选中的压缩包解压到那里。"),
@@ -136,7 +136,7 @@ namespace SmartZip.Settings
             this.send = send;
             using (var stream = typeof(SettingsWindow).Assembly.GetManifestResourceStream("SmartZip.ico"))
                 brandIcon = new IconBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-            Title = "SmartZip 设置";
+            Title = "ArcFlow 设置";
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
             FontSize = 14;
             UseLayoutRounding = true;
@@ -305,7 +305,7 @@ namespace SmartZip.Settings
             var copyToToggle = (CheckBox)Check("copyTo", "自动复制解压结果",
                 "将解压产物复制到指定的目标文件夹。关闭后下列从属选项将禁用；点击本行可展开或收起。");
             var copyToDirRow = PathField("copyToDir", "复制目标文件夹",
-                "目标文件夹不存在时自动创建。可使用 %SmartZipDir% 表示 SmartZip 所在目录。", Folder);
+                "目标文件夹不存在时自动创建。可使用 %SmartZipDir% 表示 ArcFlow 所在目录。", Folder);
             var delAfterCopyToggle = (CheckBox)Check("delAfterCopy", "复制成功后删除原解压结果",
                 "复制成功后，删除本次在解压位置生成的产物，仅保留目标位置的副本。原始压缩包是否删除由「常规」页的对应选项决定。复制失败、取消或跳过时保留解压结果。");
             var copyCancelCleanupToggle = (CheckBox)Check("copyCancelCleanup", "取消时回滚复制",
@@ -438,7 +438,7 @@ namespace SmartZip.Settings
             var bsdtarToggle = (CheckBox)Check("bsdtarFallback", "bsdtar 备用解压",
                 "7-Zip 解压失败时，使用 bsdtar 尝试解压其支持的格式；遇到加密 RAR 时跳过此工具。");
             var bsdtarRow = PathField("bsdtarExe", "bsdtar 路径",
-                "可填写 tar.exe 的完整路径或其所在文件夹，支持 %SmartZipDir%、%SystemRoot% 等环境变量。未填写或指定程序不存在时，依次查找 SmartZip 随附的 tar.exe 和 Windows 自带的 tar.exe。", Executable);
+                "可填写 tar.exe 的完整路径或其所在文件夹，支持 %SmartZipDir%、%SystemRoot% 等环境变量。未填写或指定程序不存在时，依次查找 ArcFlow 随附的 tar.exe 和 Windows 自带的 tar.exe。", Executable);
             var winrarToggle = (CheckBox)Check("winrarFallback", "WinRAR / UnRAR 备用解压",
                 "7-Zip 失败且 bsdtar 未启用或未能解压时，尝试使用本机可用的 WinRAR 或 UnRAR（例如处理加密 RAR）。");
             var winrarRow = PathField("winrarDir", "WinRAR 安装位置",
@@ -446,14 +446,14 @@ namespace SmartZip.Settings
             var mojibakeToggle = (CheckBox)Check("mojibakeFix", "自动修复疑似乱码的文件名",
                 "解压后若发现文件名疑似乱码，先按编码还原文件名，确认后直接重命名；无法判断时调用日文乱码修复工具，并跳过本次自动复制。");
             var mojibakeRow = PathField("mojibakeExe", "乱码修复工具路径",
-                "可选择修复程序，或包含「日文乱码处理软件.exe」的文件夹；留空时使用 SmartZip 随附的程序。", Executable, Folder);
+                "可选择修复程序，或包含「日文乱码处理软件.exe」的文件夹；留空时使用 ArcFlow 随附的程序。", Executable, Folder);
             BindToggleToChildren(bsdtarToggle, bsdtarRow);
             BindToggleToChildren(winrarToggle, winrarRow);
             BindToggleToChildren(mojibakeToggle, mojibakeRow);
             AddPage("解压工具", "解压设置", "\uE90F",
                 Section("主程序",
                     PathField("zipDir", "7-Zip 安装文件夹",
-                        "填写包含 7-Zip 程序的文件夹。默认使用 SmartZip 随附的 7-Zip；%SmartZipDir% 表示 SmartZip 所在目录。", Folder)),
+                        "填写包含 7-Zip 程序的文件夹。默认使用 ArcFlow 随附的 7-Zip；%SmartZipDir% 表示 ArcFlow 所在目录。", Folder)),
                 SectionCards("备用解压工具",
                     CollapsibleSettingCard(bsdtarToggle, bsdtarRow, "bsdtar 路径设置", "展开或收起 bsdtar 路径"),
                     CollapsibleSettingCard(winrarToggle, winrarRow, "WinRAR 安装位置设置", "展开或收起 WinRAR 安装位置")),
@@ -471,7 +471,7 @@ namespace SmartZip.Settings
             var watchSilentToggle = (CheckBox)Check("watchSilent", "静默解压（不显示进度/结果窗口）",
                 "仅控制解压交互窗口：开启时不显示 7-Zip 进度窗口、密码尝试窗口、密码库解锁/手动密码输入和结果弹窗，仍在后台完成解压并记录结果；加密包自动尝试密码库/密码文件，全部失败仅记录原因，不弹出手动输入提示。系统通知由上方「系统通知」总开关及三个子开关单独控制，不受本开关影响。关闭时按右键「智能解压」的正常流程显示进度、密码提示和结果界面，并继续遵循「任务完成后显示结果摘要」「隐藏进度窗口的大小阈值」「解压成功后打开目标文件夹」等设置。");
             var watchRecursiveToggle = (CheckBox)Check("watchRecursive", "递归检查子文件夹",
-                "递归检查所有监视文件夹中新出现的压缩包，实时监视与降级轮询均应用此设置。排除 SmartZip 自身解压产生的文件夹，避免重复解压已完成的内容。");
+                "递归检查所有监视文件夹中新出现的压缩包，实时监视与降级轮询均应用此设置。排除 ArcFlow 自身解压产生的文件夹，避免重复解压已完成的内容。");
             var watchIntervalRow = Number("watchInterval", "补充扫描周期（秒）", 3600,
                 "本地文件夹通过 Windows 目录变更通知实时监视，新建、改名或写入后立即触发检查；该周期用于低频补充全量扫描，以及 UNC/网络路径或事件通知不可用时的降级轮询。范围 3–3600 秒，默认 15 秒。");
             var watchStableRow = Number("watchStable", "文件稳定等待时间（秒）", 3600,
@@ -530,30 +530,30 @@ namespace SmartZip.Settings
             pages.Add(new SettingsPage("流水线", "任务日志", "\uE7B8", Page("流水线", BuildPipelineTabs())));
 
             AddPage("关联", "资源管理器", "\uE71B",
-                MenuSection("context", "右键菜单", "选择要显示在资源管理器 SmartZip 子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可从子菜单中移除对应命令。"),
+                MenuSection("context", "右键菜单", "选择要显示在资源管理器 ArcFlow 子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可从子菜单中移除对应命令。"),
                 MenuSection("sendto", "发送到菜单", "选择要显示在资源管理器「发送到」子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可移除对应快捷方式。"),
                 ClassicMenuSection());
             AddPage("自定义", "资源管理器", "\uE70F",
                 Section("图标和参数",
                     PathField("icon", "右键菜单图标",
-                        "选择 .ico 文件或带图标的程序，应用右键菜单设置后生效。可用 %SmartZipDir% 指代 SmartZip 所在文件夹。", IconFile),
+                        "选择 .ico 文件或带图标的程序，应用右键菜单设置后生效。可用 %SmartZipDir% 指代 ArcFlow 所在文件夹。", IconFile),
                     TextField("openAdd", "用 7-Zip 打开普通文件时的打包参数",
                         "使用「用 7-Zip 打开」处理普通文件或文件夹时，会先按这组参数打包。开头是新压缩包的扩展名，请保留紧随其后的双引号。")),
                 Section("菜单名称",
                     SettingDescription("已注册的菜单项改名时，先到「关联」页关闭对应开关并应用，再修改名称。改名后重新开启并应用。"),
                     TextField("openZipName", "「用 7-Zip 打开」的菜单名称", "用于在 7-Zip 中打开压缩包。选中普通文件或文件夹时，先创建压缩包。"),
-                    TextField("unZipName", "「智能解压」的菜单名称", "用于按 SmartZip 当前设置解压选中的压缩包。"),
+                    TextField("unZipName", "「智能解压」的菜单名称", "用于按 ArcFlow 当前设置解压选中的压缩包。"),
                     TextField("unZipToName", "「解压到…」的菜单名称", "用于先选择目标文件夹，再把选中的压缩包解压到那里。"),
                     TextField("unZipHereName", "「解压到当前位置」的菜单名称", "用于直接解压到压缩包所在文件夹，不再新建同名子文件夹。"),
                     TextField("checkZipName", "「检查压缩包」的菜单名称", "用于检查压缩包的完整性和分卷，缺卷时在结果里列出缺失的文件名。"),
                     TextField("addZipName", "「创建压缩包」的菜单名称", "用于把选中的文件或文件夹打包。"),
                     TextField("unZipCPName", "「指定文件名编码解压」的菜单名称", "用于先选择文件名编码再解压。"),
-                    TextField("panelName", "「打开 SmartZip 设置」的菜单名称", "用于打开此设置窗口。"),
+                    TextField("panelName", "「打开 ArcFlow 设置」的菜单名称", "用于打开此设置窗口。"),
                     TextField("previewName", "「解压前预览」的菜单名称", "用于查看预计解压结构。")));
 
             var aboutLinks = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
             aboutLinks.Children.Add(AboutIconButton("\uE774", "GitHub 项目", "打开 GitHub 项目主页", "github", true));
-            aboutLinks.Children.Add(AboutIconButton("\uE735", "Star 收藏", "在 GitHub 上 Star 收藏 SmartZip", "github"));
+            aboutLinks.Children.Add(AboutIconButton("\uE735", "Star 收藏", "在 GitHub 上 Star 收藏 ArcFlow", "github"));
             aboutUpdateStatus = Hint("尚未检查更新");
             aboutCheckUpdateButton = Button("检查更新", () => Send("check-update"));
             var rollbackUpdateButton = Button("回滚到上一版本", () => Send("rollback-update"),
@@ -566,7 +566,7 @@ namespace SmartZip.Settings
                 Section("版本", version, buildTime, aboutLinks),
                 Section("更新",
                     Check("autoUpdate", "打开设置时自动检查更新",
-                        "打开 SmartZip 设置时查询 GitHub 上的最新版本。发现新版本后可在主页选择是否安装。"),
+                        "打开 ArcFlow 设置时查询 GitHub 上的最新版本。发现新版本后可在主页选择是否安装。"),
                     aboutUpdateStatus, ButtonRow(aboutCheckUpdateButton, rollbackUpdateButton)),
                 Section("命令行参考",
                     Hint("完整命令行参数、示例和供 AI Agent 使用的调用指南，点击下方按钮展开。"),
@@ -676,7 +676,7 @@ namespace SmartZip.Settings
             var copy = Button("复制调用指南", CopyAgentCommands);
             copy.Style = (Style)Application.Current.FindResource("PrimaryButton");
             panel.Children.Add(Section("AI Agent 集成",
-                Hint("供 AI Agent 通过本机 PowerShell 调用 SmartZip。指南包含程序路径、命令行参数、无头安全用法、结果 JSON 说明、detect 检测/探测用法和最新 SmartZip-Agent.md 全文。"),
+                Hint("供 AI Agent 通过本机 PowerShell 调用 ArcFlow。指南包含程序路径、命令行参数、无头安全用法、结果 JSON 说明、detect 检测/探测用法和最新 SmartZip-Agent.md 全文。"),
                 Hint("只读查询、检测与检查优先用 info / detect / plan / list / t；解压与压缩建议加 --result=尚不存在的 .json 绝对路径（父目录须存在），或加 --notify=off --open-folder=off --mojibake=off 关闭界面行为。"),
                 ButtonRow(copy)));
             panel.Children.Add(Section("输出位置与命名", DestinationCommands.Select(CommandExample).ToArray()));
@@ -702,7 +702,7 @@ namespace SmartZip.Settings
         {
             var row = new StackPanel();
             row.Children.Add(Text(command.Item1));
-            var example = Hint("SmartZip.exe " + command.Item2);
+            var example = Hint("ArcFlow.exe " + command.Item2);
             example.FontFamily = new FontFamily("Consolas");
             row.Children.Add(example);
             return row;
@@ -712,7 +712,7 @@ namespace SmartZip.Settings
         {
             bool english = Localization.IsEnglish;
             var lines = new List<string> {
-                Localization.T("在本机 Windows PowerShell 使用 SmartZip。请将示例文件路径替换为实际路径，并保留路径两侧的双引号。"),
+                Localization.T("在本机 Windows PowerShell 使用 ArcFlow。请将示例文件路径替换为实际路径，并保留路径两侧的双引号。"),
                 Localization.T("命令参数只用于本次任务，省略的选项沿用当前设置。无人值守调用请加 --result=尚不存在的 .json 绝对路径（父目录须存在），或使用 --notify=off --open-folder=off --mojibake=off；info / plan / list / detect 始终无头。"),
                 Localization.T("解压/检查/列目录/检测可用 --password=本次密码（仅本次优先尝试，不写入任务参数与结果 JSON；detect 不写任务日志/不保存密码）；o、preview、xto、未带 --code-page 的 xc 需要桌面交互，不要用于无人值守调用。"),
                 Localization.T("exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/failed）；2 参数或输入错误；3 结果文件写入失败。--result JSON 详见下方 SmartZip-Agent.md。"),
@@ -738,7 +738,7 @@ namespace SmartZip.Settings
                     doc = parentFolder + "\\packaging\\SmartZip-Agent.md";
                 if (english)
                 {
-                    lines.Add(Localization.T("===== SmartZip 命令行参考（英文摘要）====="));
+                    lines.Add(Localization.T("===== ArcFlow 命令行参考（英文摘要）====="));
                     lines.Add("");
                     lines.Add(Localization.T("公共无头只读命令：info（环境/版本元数据）、plan（分卷归一计划）、list（列目录，支持 --password/--code-page/--limit）。"));
                     lines.Add(Localization.T("解压/检查/列目录可用 --password=本次密码；t --result 的 tasks[].checks 给出逐项检查结果；list 含 tasks[].listing.entries。"));
@@ -760,7 +760,7 @@ namespace SmartZip.Settings
                     lines.Add("无头安全：加 --result=尚不存在的 .json 绝对路径（父目录须存在），或 --notify=off --open-folder=off --mojibake=off；不要用 o/preview/xto/未带 --code-page 的 xc。");
                 }
                 Clipboard.SetText(string.Join(Environment.NewLine, lines));
-                SetStatus("已复制 SmartZip 调用指南。");
+                SetStatus("已复制 ArcFlow 调用指南。");
             }
             catch (ExternalException)
             {
@@ -768,7 +768,7 @@ namespace SmartZip.Settings
             }
             catch (System.IO.IOException)
             {
-                SetStatus("读取 SmartZip 调用指南失败。");
+                SetStatus("读取 ArcFlow 调用指南失败。");
             }
         }
 
@@ -1448,7 +1448,7 @@ namespace SmartZip.Settings
                 var heroTop = new Grid();
                 heroTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 heroTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var heroTitle = FlowText(title != "" ? title : "SmartZip 流程", 14);
+                var heroTitle = FlowText(title != "" ? title : "ArcFlow 流程", 14);
                 heroTitle.FontWeight = FontWeights.SemiBold;
                 heroTitle.VerticalAlignment = VerticalAlignment.Center;
                 heroTop.Children.Add(heroTitle);
@@ -1821,7 +1821,7 @@ namespace SmartZip.Settings
                 "把整个资源管理器的右键菜单切换为 Windows 10 经典样式。");
             classicMenuButton = Button("应用并重启资源管理器", ApplyClassicMenu);
             var section = Section("Windows 11 经典菜单",
-                SettingDescription("Windows 11 的新右键菜单只接受带包身份的扩展，注册表写入的 SmartZip 子菜单默认在「显示更多选项」里。开启此项会把整个系统切回经典菜单，SmartZip 子菜单即可直接出现在一级菜单。\n\n这是系统级改动，影响所有程序和文件；Windows 更新后可能被重置，可随时在这里关闭恢复。"),
+                SettingDescription("Windows 11 的新右键菜单只接受带包身份的扩展，注册表写入的 ArcFlow 子菜单默认在「显示更多选项」里。开启此项会把整个系统切回经典菜单，ArcFlow 子菜单即可直接出现在一级菜单。\n\n这是系统级改动，影响所有程序和文件；Windows 更新后可能被重置，可随时在这里关闭恢复。"),
                 classicMenuCheck, ButtonRow(classicMenuButton));
             if (WindowsBuild() < 22000)
                 section.Visibility = Visibility.Collapsed;
@@ -2421,7 +2421,7 @@ namespace SmartZip.Settings
                 string directory = current.Length == 0 ? "" : System.IO.Path.GetDirectoryName(current);
                 var save = new SaveFileDialog {
                     Title = Localization.T("选择密码库文件"), Filter = Localization.T("密码库文件|*.txt;*.dic;*.lst|所有文件|*.*"),
-                    FileName = current.Length == 0 ? Localization.T("SmartZip-密码库.txt") : System.IO.Path.GetFileName(current),
+                    FileName = current.Length == 0 ? Localization.T("ArcFlow-密码库.txt") : System.IO.Path.GetFileName(current),
                     DefaultExt = ".txt", AddExtension = true, CheckPathExists = false, OverwritePrompt = false
                 };
                 if (directory != null && System.IO.Directory.Exists(directory))
@@ -2571,14 +2571,14 @@ namespace SmartZip.Settings
                     break;
                 case "meta":
                     installedVersion = data[1];
-                    version.Text = "SmartZip " + data[1];
+                    version.Text = "ArcFlow " + data[1];
                     homeVersion.Text = "当前版本 " + data[1];
                     buildTime.Text = "修改时间 " + data[2];
                     parentFolder = data[3].TrimEnd('\\');
                     // Settings arrive before the program folder is known; check %SmartZipDir%
                     // paths again now that it is available.
                     RefreshPathChecks();
-                    commandExecutable = data.Length > 6 ? data[6] : parentFolder + "\\SmartZip.exe";
+                    commandExecutable = data.Length > 6 ? data[6] : parentFolder + "\\ArcFlow.exe";
                     commandScript = data.Length > 7 ? data[7] : "";
                     PopulateReleaseNotes(data[1]);
                     break;
@@ -2624,11 +2624,11 @@ namespace SmartZip.Settings
                         Localization.T("此任务使用的密码：\n\n") + data[1], false, true);
                     break;
                 case "import-preview":
-                    // data[2] 为 1 时首行是 SmartZip 以前导出的标题，直接跳过。
+                    // data[2] 为 1 时首行是 ArcFlow 以前导出的标题，直接跳过。
                     bool knownHeader = data.Length > 2 && data[2] == "1";
                     if (knownHeader)
                     {
-                        string knownPreview = Localization.T("文件第一行是 SmartZip 以前导出的标题，导入时会跳过：\n\n") + data[1]
+                        string knownPreview = Localization.T("文件第一行是 ArcFlow 以前导出的标题，导入时会跳过：\n\n") + data[1]
                             + Localization.T("\n\n是否继续导入？");
                         if (SettingsMessageDialog.Confirm(this, Localization.T("导入密码"), knownPreview, Localization.T("继续导入")))
                             Send("confirm-import", "skip");
@@ -2718,12 +2718,12 @@ namespace SmartZip.Settings
                         SetStatus("");
                     break;
                 case "notice":
-                    SettingsMessageDialog.Info(this, "SmartZip", Localization.T(data[1]));
+                    SettingsMessageDialog.Info(this, "ArcFlow", Localization.T(data[1]));
                     break;
                 case "error":
                     if (configurationImportPending)
                         RestoreAfterConfigurationImport();
-                    SettingsMessageDialog.Info(this, "SmartZip", Localization.T(data[1]), true);
+                    SettingsMessageDialog.Info(this, "ArcFlow", Localization.T(data[1]), true);
                     break;
             }
         }
@@ -2918,7 +2918,7 @@ namespace SmartZip.Settings
             var row = logTable.SelectedItem as LogRow;
             if (row == null || !row.CanControl)
                 return;
-            if (!SettingsMessageDialog.Confirm(this, Localization.T("SmartZip - 取消任务"),
+            if (!SettingsMessageDialog.Confirm(this, Localization.T("ArcFlow - 取消任务"),
                 Localization.T("取消会结束这个任务，已经写出的文件会保留。继续吗？"),
                 Localization.T("取消任务"), Localization.T("继续任务")))
                 return;

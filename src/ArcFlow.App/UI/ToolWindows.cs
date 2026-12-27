@@ -333,7 +333,7 @@ namespace SmartZip.Settings
             internal PreviewWindow(IEnumerable<string> archives, Action<string[]> send)
             {
                 this.send = send;
-                var frame = ToolWindow("SmartZip - 解压前预览", 680, true, true, true);
+                var frame = ToolWindow("ArcFlow - 解压前预览", 680, true, true, true);
                 Window = frame.Window;
                 Window.Height = 625;
                 Window.MinWidth = 555;
@@ -430,7 +430,7 @@ namespace SmartZip.Settings
 
                 unlock = ToolButton("输入密码预览", () =>
                 {
-                    string password = ShowPasswordPrompt("SmartZip - 输入密码", "请输入压缩包密码以查看目录。", Window);
+                    string password = ShowPasswordPrompt("ArcFlow - 输入密码", "请输入压缩包密码以查看目录。", Window);
                     if (password != null)
                     {
                         StartLoading();
@@ -1093,7 +1093,7 @@ namespace SmartZip.Settings
                         batchPending = false;
                         fileStatus.Text = fields[1];
                         UpdateFileButtons();
-                        SettingsMessageDialog.Info(Window, "SmartZip", Localization.T(fields[1]), true);
+                        SettingsMessageDialog.Info(Window, "ArcFlow", Localization.T(fields[1]), true);
                         break;
                 }
             }

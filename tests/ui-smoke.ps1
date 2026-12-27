@@ -39,7 +39,7 @@ try {
     }
     $p.Refresh()
     if ($p.MainWindowHandle -eq 0) { throw '未找到设置窗口' }
-    if ($p.MainWindowTitle -ne 'SmartZip 设置') { throw "窗口标题不符：$($p.MainWindowTitle)" }
+    if ($p.MainWindowTitle -ne 'ArcFlow 设置') { throw "窗口标题不符：$($p.MainWindowTitle)" }
     $win = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
     $cond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::NameProperty, '简洁模式')
@@ -95,7 +95,7 @@ try {
             if ($preview.MainWindowHandle -ne 0) { $previewReady = $true; break }
         }
         if (!$previewReady) { throw '未找到预览窗口' }
-        if ($preview.MainWindowTitle -ne 'SmartZip - 解压前预览') { throw "预览窗口标题不符：$($preview.MainWindowTitle)" }
+        if ($preview.MainWindowTitle -ne 'ArcFlow - 解压前预览') { throw "预览窗口标题不符：$($preview.MainWindowTitle)" }
         $previewWin = [System.Windows.Automation.AutomationElement]::FromHandle($preview.MainWindowHandle)
         $treeCond = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')

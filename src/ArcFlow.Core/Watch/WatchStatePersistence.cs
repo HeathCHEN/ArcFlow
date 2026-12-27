@@ -334,8 +334,8 @@ namespace ArcFlow.Core.Watch
                 && WatchOwnership.CompareVersion(currentVersion, currentBuild, owner.Version, owner.Build) < 0)
             {
                 return english
-                    ? "Running: download watch is provided by newer SmartZip " + owner.Version + "; this version does not start a duplicate watcher."
-                    : "运行中：由较新的 SmartZip " + owner.Version + " 提供下载监视；本版本不重复启动。";
+                    ? "Running: download watch is provided by newer ArcFlow " + owner.Version + "; this version does not start a duplicate watcher."
+                    : "运行中：由较新的 ArcFlow " + owner.Version + " 提供下载监视；本版本不重复启动。";
             }
             if (!running)
                 return english

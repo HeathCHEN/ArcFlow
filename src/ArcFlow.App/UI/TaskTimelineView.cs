@@ -10,7 +10,7 @@ using System.Windows.Media;
 
 namespace SmartZip.Settings
 {
-    // 一条阶段记录，由 SmartZip.ahk 的 timeline 管道消息（7 个字段一组）解析而来。
+    // 一条阶段记录，由 ArcFlow.ahk 的 timeline 管道消息（7 个字段一组）解析而来。
     internal sealed class TaskStage
     {
         internal int Id;

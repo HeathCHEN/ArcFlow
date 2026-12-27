@@ -12,7 +12,7 @@ namespace SmartZip.Settings
 {
     internal sealed partial class SettingsWindow
     {
-        private const string ConfigurationFileFilter = "SmartZip 配置文件|*.ini";
+        private const string ConfigurationFileFilter = "ArcFlow 配置文件|*.ini";
         private readonly Dictionary<string, string> savedFields = new Dictionary<string, string>();
         private readonly Dictionary<string, string[]> savedRules = new Dictionary<string, string[]>();
         private readonly Queue<string[]> actionsAfterSave = new Queue<string[]>();
@@ -26,12 +26,12 @@ namespace SmartZip.Settings
         private void ImportConfiguration()
         {
             var file = new OpenFileDialog {
-                Title = Localization.T("导入 SmartZip 配置"), Filter = Localization.T(ConfigurationFileFilter), DefaultExt = ".ini"
+                Title = Localization.T("导入 ArcFlow 配置"), Filter = Localization.T(ConfigurationFileFilter), DefaultExt = ".ini"
             };
             if (file.ShowDialog(this) != true)
                 return;
             if (!SettingsMessageDialog.Confirm(this, Localization.T("导入配置"),
-                Localization.T("导入会替换当前配置和密码库。SmartZip 会先备份当前配置，导入后重新打开设置。"), Localization.T("导入")))
+                Localization.T("导入会替换当前配置和密码库。ArcFlow 会先备份当前配置，导入后重新打开设置。"), Localization.T("导入")))
                 return;
 
             configurationImportPending = true;
@@ -60,8 +60,8 @@ namespace SmartZip.Settings
         private void ExportConfiguration()
         {
             var file = new SaveFileDialog {
-                Title = Localization.T("导出 SmartZip 配置"), Filter = Localization.T(ConfigurationFileFilter),
-                FileName = Localization.T("SmartZip-配置备份.ini"), DefaultExt = ".ini", AddExtension = true, CheckPathExists = true
+                Title = Localization.T("导出 ArcFlow 配置"), Filter = Localization.T(ConfigurationFileFilter),
+                FileName = Localization.T("ArcFlow-配置备份.ini"), DefaultExt = ".ini", AddExtension = true, CheckPathExists = true
             };
             if (file.ShowDialog(this) == true)
                 SendAfterSaving("export-config", file.FileName);

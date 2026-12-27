@@ -1,4 +1,4 @@
-请运行 SmartZip.exe 打开设置。	Please run SmartZip.exe to open Settings.
+请运行 ArcFlow.exe 打开设置。	Please run ArcFlow.exe to open Settings.
 
 
 
@@ -30,7 +30,7 @@
 
 
 
-SmartZip 设置	SmartZip Settings
+ArcFlow 设置	ArcFlow Settings
 
 
 
@@ -2014,7 +2014,7 @@ WinRAR 安装位置设置	WinRAR installation location setting
 
 
 
-SmartZip-密码字典.txt	SmartZip-Passwords.txt
+ArcFlow-密码字典.txt	ArcFlow-Passwords.txt
 
 
 
@@ -3022,7 +3022,7 @@ UnRAR.exe 无法读取，请检查权限。	UnRAR.exe cannot be read; check perm
 
 
 
-SmartZip 配置文件|*.ini	SmartZip settings|*.ini
+ArcFlow 配置文件|*.ini	ArcFlow settings|*.ini
 
 
 
@@ -3038,7 +3038,7 @@ SmartZip 配置文件|*.ini	SmartZip settings|*.ini
 
 
 
-导入 SmartZip 配置	Import SmartZip settings
+导入 ArcFlow 配置	Import ArcFlow settings
 
 
 
@@ -3054,7 +3054,7 @@ SmartZip 配置文件|*.ini	SmartZip settings|*.ini
 
 
 
-导入会替换当前配置和密码库。SmartZip 会先备份当前配置，导入后重新打开设置。	Importing replaces current settings and password library. SmartZip backs up current settings first and reopens Settings after import.
+导入会替换当前配置和密码库。ArcFlow 会先备份当前配置，导入后重新打开设置。	Importing replaces current settings and password library. ArcFlow backs up current settings first and reopens Settings after import.
 
 
 
@@ -3070,7 +3070,7 @@ SmartZip 配置文件|*.ini	SmartZip settings|*.ini
 
 
 
-导出 SmartZip 配置	Export SmartZip settings
+导出 ArcFlow 配置	Export ArcFlow settings
 
 
 
@@ -3086,7 +3086,7 @@ SmartZip 配置文件|*.ini	SmartZip settings|*.ini
 
 
 
-SmartZip-配置备份.ini	SmartZip-settings-backup.ini
+ArcFlow-配置备份.ini	ArcFlow-settings-backup.ini
 
 
 
@@ -4414,7 +4414,7 @@ SmartZip-配置备份.ini	SmartZip-settings-backup.ini
 
 
 
-按 SmartZip 当前设置解压选中的压缩包。	Extract selected archives with current SmartZip settings.
+按 ArcFlow 当前设置解压选中的压缩包。	Extract selected archives with current ArcFlow settings.
 
 
 
@@ -4494,7 +4494,7 @@ SmartZip-配置备份.ini	SmartZip-settings-backup.ini
 
 
 
-打开 SmartZip 设置	Open SmartZip Settings
+打开 ArcFlow 设置	Open ArcFlow Settings
 
 
 
@@ -4510,7 +4510,7 @@ SmartZip-配置备份.ini	SmartZip-settings-backup.ini
 
 
 
-打开此窗口，查看或修改 SmartZip 的设置。	Open this window to view or change SmartZip settings.
+打开此窗口，查看或修改 ArcFlow 的设置。	Open this window to view or change ArcFlow settings.
 
 
 
@@ -5086,7 +5086,7 @@ SmartZip-配置备份.ini	SmartZip-settings-backup.ini
 
 
 
-填写包含 7-Zip 程序的文件夹。默认使用 SmartZip 随附的 7-Zip；%SmartZipDir% 表示 SmartZip 所在目录。	Enter the folder containing the 7-Zip programs. Uses the bundled 7-Zip by default; %SmartZipDir% refers to the SmartZip installation folder.
+填写包含 7-Zip 程序的文件夹。默认使用 ArcFlow 随附的 7-Zip；%SmartZipDir% 表示 ArcFlow 所在目录。	Enter the folder containing the 7-Zip programs. Uses the bundled 7-Zip by default; %SmartZipDir% refers to the ArcFlow installation folder.
 
 
 
@@ -5182,7 +5182,7 @@ SmartZip-配置备份.ini	SmartZip-settings-backup.ini
 
 
 
-目标文件夹不存在时自动创建。可使用 %SmartZipDir% 表示 SmartZip 所在目录。	Created automatically if it does not exist. Use %SmartZipDir% for the SmartZip installation folder.
+目标文件夹不存在时自动创建。可使用 %SmartZipDir% 表示 ArcFlow 所在目录。	Created automatically if it does not exist. Use %SmartZipDir% for the ArcFlow installation folder.
 
 
 
@@ -5582,7 +5582,7 @@ bsdtar 路径	bsdtar path
 
 
 
-可填写 tar.exe 的完整路径或其所在文件夹，支持 %SmartZipDir%、%SystemRoot% 等环境变量。未填写或指定程序不存在时，依次查找 SmartZip 随附的 tar.exe 和 Windows 自带的 tar.exe。	Enter the full path to tar.exe or its folder; supports environment variables such as %SmartZipDir% and %SystemRoot%. If empty or missing, the bundled tar.exe is tried first, then Windows tar.exe.
+可填写 tar.exe 的完整路径或其所在文件夹，支持 %SmartZipDir%、%SystemRoot% 等环境变量。未填写或指定程序不存在时，依次查找 ArcFlow 随附的 tar.exe 和 Windows 自带的 tar.exe。	Enter the full path to tar.exe or its folder; supports environment variables such as %SmartZipDir% and %SystemRoot%. If empty or missing, the bundled tar.exe is tried first, then Windows tar.exe.
 
 
 
@@ -5726,7 +5726,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-可选择修复程序，或包含「日文乱码处理软件.exe」的文件夹；留空时使用 SmartZip 随附的程序。	Choose the repair program or a folder containing the Japanese mojibake repair tool; if empty, the bundled program is used.
+可选择修复程序，或包含「日文乱码处理软件.exe」的文件夹；留空时使用 ArcFlow 随附的程序。	Choose the repair program or a folder containing the Japanese mojibake repair tool; if empty, the bundled program is used.
 
 
 
@@ -6918,7 +6918,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-递归检查所有监视文件夹中新出现的压缩包，实时监视与降级轮询均应用此设置。排除 SmartZip 自身解压产生的文件夹，避免重复解压已完成的内容。	Recursively checks all watch folders for new archives; applies to both real-time monitoring and fallback polling. Folders produced by SmartZip's own extraction are excluded to avoid re-extracting completed content.
+递归检查所有监视文件夹中新出现的压缩包，实时监视与降级轮询均应用此设置。排除 ArcFlow 自身解压产生的文件夹，避免重复解压已完成的内容。	Recursively checks all watch folders for new archives; applies to both real-time monitoring and fallback polling. Folders produced by ArcFlow's own extraction are excluded to avoid re-extracting completed content.
 
 
 
@@ -7046,7 +7046,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-选择要显示在资源管理器 SmartZip 子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可从子菜单中移除对应命令。	Choose commands to show in the Explorer SmartZip submenu, then click the button below to apply. Turn an item off and apply to remove it from the submenu.
+选择要显示在资源管理器 ArcFlow 子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可从子菜单中移除对应命令。	Choose commands to show in the Explorer ArcFlow submenu, then click the button below to apply. Turn an item off and apply to remove it from the submenu.
 
 
 
@@ -7142,7 +7142,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-选择 .ico 文件或带图标的程序，应用右键菜单设置后生效。可用 %SmartZipDir% 指代 SmartZip 所在文件夹。	Choose an .ico file or a program with an icon; applies after applying context menu settings. %SmartZipDir% refers to SmartZip's folder.
+选择 .ico 文件或带图标的程序，应用右键菜单设置后生效。可用 %SmartZipDir% 指代 ArcFlow 所在文件夹。	Choose an .ico file or a program with an icon; applies after applying context menu settings. %SmartZipDir% refers to ArcFlow's folder.
 
 
 
@@ -7270,7 +7270,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-用于按 SmartZip 当前设置解压选中的压缩包。	Extract selected archives using current SmartZip settings.
+用于按 ArcFlow 当前设置解压选中的压缩包。	Extract selected archives using current ArcFlow settings.
 
 
 
@@ -7446,7 +7446,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-「打开 SmartZip 设置」的菜单名称	Menu name for "Open SmartZip Settings"
+「打开 ArcFlow 设置」的菜单名称	Menu name for "Open ArcFlow Settings"
 
 
 
@@ -7606,7 +7606,7 @@ GitHub 项目	GitHub project
 
 
 
-打开 SmartZip 设置时查询 GitHub 上的最新版本。发现新版本后可在主页选择是否安装。	Check GitHub for the latest version when opening SmartZip Settings. If an update is available, you can choose to install it on Home.
+打开 ArcFlow 设置时查询 GitHub 上的最新版本。发现新版本后可在主页选择是否安装。	Check GitHub for the latest version when opening ArcFlow Settings. If an update is available, you can choose to install it on Home.
 
 
 
@@ -8422,7 +8422,7 @@ AI Agent 集成	AI Agent integration
 
 
 
-供 AI Agent 通过本机 PowerShell 调用 SmartZip。指南包含程序路径、命令行参数、无头安全用法、结果 JSON 说明、detect 检测/探测用法和最新 SmartZip-Agent.md 全文。	For AI agents calling SmartZip via local PowerShell. The guide includes program path, command options, headless-safe usage, result JSON details, detect usage, and the latest SmartZip-Agent.md.
+供 AI Agent 通过本机 PowerShell 调用 ArcFlow。指南包含程序路径、命令行参数、无头安全用法、结果 JSON 说明、detect 检测/探测用法和最新 SmartZip-Agent.md 全文。	For AI agents calling ArcFlow via local PowerShell. The guide includes program path, command options, headless-safe usage, result JSON details, detect usage, and the latest SmartZip-Agent.md.
 
 
 
@@ -8662,7 +8662,7 @@ detect 按输入路径逐项输出真实格式、改错后缀、分卷组是否�
 
 
 
-在本机 Windows PowerShell 使用 SmartZip。请将示例文件路径替换为实际路径，并保留路径两侧的双引号。	Use SmartZip from local Windows PowerShell. Replace example paths with real paths and keep double quotes around paths.
+在本机 Windows PowerShell 使用 ArcFlow。请将示例文件路径替换为实际路径，并保留路径两侧的双引号。	Use ArcFlow from local Windows PowerShell. Replace example paths with real paths and keep double quotes around paths.
 
 
 
@@ -8806,7 +8806,7 @@ exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/fail
 
 
 
-已复制 SmartZip 调用指南。	SmartZip call guide copied.
+已复制 ArcFlow 调用指南。	ArcFlow call guide copied.
 
 
 
@@ -8838,7 +8838,7 @@ exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/fail
 
 
 
-读取 SmartZip 调用指南失败。	Failed to read the SmartZip call guide.
+读取 ArcFlow 调用指南失败。	Failed to read the ArcFlow call guide.
 
 
 
@@ -9542,7 +9542,7 @@ Windows 11 经典菜单	Windows 11 classic menu
 
 
 
-Windows 11 的新右键菜单只接受带包身份的扩展，注册表写入的 SmartZip 子菜单默认在「显示更多选项」里。开启此项会把整个系统切回经典菜单，SmartZip 子菜单即可直接出现在一级菜单。\n\n这是系统级改动，影响所有程序和文件；Windows 更新后可能被重置，可随时在这里关闭恢复。	Windows 11's new context menu only accepts packaged extensions; the registry SmartZip submenu is under "Show more options" by default. Enabling this switches the whole system to the classic menu so the SmartZip submenu appears directly in the top-level menu.\n\nThis is a system-wide change affecting all apps and files; Windows updates may reset it. Disable it here anytime to restore.
+Windows 11 的新右键菜单只接受带包身份的扩展，注册表写入的 ArcFlow 子菜单默认在「显示更多选项」里。开启此项会把整个系统切回经典菜单，ArcFlow 子菜单即可直接出现在一级菜单。\n\n这是系统级改动，影响所有程序和文件；Windows 更新后可能被重置，可随时在这里关闭恢复。	Windows 11's new context menu only accepts packaged extensions; the registry ArcFlow submenu is under "Show more options" by default. Enabling this switches the whole system to the classic menu so the ArcFlow submenu appears directly in the top-level menu.\n\nThis is a system-wide change affecting all apps and files; Windows updates may reset it. Disable it here anytime to restore.
 
 
 
@@ -9702,7 +9702,7 @@ Windows 11 的新右键菜单只接受带包身份的扩展，注册表写入的
 
 
 
-SmartZip-密码库.txt	SmartZip-Passwords.txt
+ArcFlow-密码库.txt	ArcFlow-Passwords.txt
 
 
 
@@ -9862,7 +9862,7 @@ SmartZip-密码库.txt	SmartZip-Passwords.txt
 
 
 
-文件第一行是 SmartZip 以前导出的标题，导入时会跳过：\n\n	The first line is a SmartZip export header that will be skipped on import:\n\n
+文件第一行是 ArcFlow 以前导出的标题，导入时会跳过：\n\n	The first line is a ArcFlow export header that will be skipped on import:\n\n
 
 
 
@@ -10326,7 +10326,7 @@ SmartZip-密码库.txt	SmartZip-Passwords.txt
 
 
 
-SmartZip - 取消任务	SmartZip - Cancel task
+ArcFlow - 取消任务	ArcFlow - Cancel task
 
 
 
@@ -11014,7 +11014,7 @@ SmartZip - 取消任务	SmartZip - Cancel task
 
 
 
-SmartZip - 解压前预览	SmartZip - Preview before extraction
+ArcFlow - 解压前预览	ArcFlow - Preview before extraction
 
 
 
@@ -11264,7 +11264,7 @@ SmartZip - 解压前预览	SmartZip - Preview before extraction
 
 
 
-SmartZip - 输入密码	SmartZip - Enter password
+ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
@@ -12638,7 +12638,7 @@ Star 收藏	Star
 
 
 
-在 GitHub 上 Star 收藏 SmartZip	Star SmartZip on GitHub
+在 GitHub 上 Star 收藏 ArcFlow	Star ArcFlow on GitHub
 
 
 
@@ -13146,9 +13146,9 @@ Star 收藏	Star
 
 将所有设置与规则恢复为默认值，但保留密码库（已保存的密码、密码库保护、外部密码库位置及密码/字典文件列表）。操作前自动备份当前配置。	Restores all settings and rules to defaults while preserving the password library (saved passwords, password library protection, external password library location, and password/dictionary file list). The current configuration is backed up automatically first.
 
-将整个软件的所有设置和规则恢复为默认值，保留密码库	Restore all SmartZip settings and rules to defaults while keeping the password library
+将整个软件的所有设置和规则恢复为默认值，保留密码库	Restore all ArcFlow settings and rules to defaults while keeping the password library
 
-重置会把整个软件的所有设置和规则恢复为默认值，但不会重置密码库（已保存的密码、密码库保护、外部密码库位置、密码/字典文件列表都会保留）。当前配置会先备份到程序目录。继续吗？	Resetting restores all SmartZip settings and rules to defaults, but does NOT reset the password library (saved passwords, password library protection, external password library location, and password/dictionary file list are preserved). The current configuration will be backed up to the program directory first. Continue?
+重置会把整个软件的所有设置和规则恢复为默认值，但不会重置密码库（已保存的密码、密码库保护、外部密码库位置、密码/字典文件列表都会保留）。当前配置会先备份到程序目录。继续吗？	Resetting restores all ArcFlow settings and rules to defaults, but does NOT reset the password library (saved passwords, password library protection, external password library location, and password/dictionary file list are preserved). The current configuration will be backed up to the program directory first. Continue?
 
 已重置全部设置，密码库已保留。原配置已备份到程序目录中的「	All settings have been reset; the password library has been preserved. The previous configuration was backed up to "
 

@@ -18,9 +18,9 @@
 展示解压流程	Show extraction flow
 静默解压（不显示进度/结果窗口）	Silent extraction (no progress/result windows)
 按正常流程展示解压流程	Show extraction flow normally
-SmartZip 下载监视	SmartZip Download Watch
-SmartZip 下载监视（已暂停）	SmartZip Download Watch (paused)
-打开 SmartZip 设置	Open SmartZip Settings
+ArcFlow 下载监视	ArcFlow Download Watch
+ArcFlow 下载监视（已暂停）	ArcFlow Download Watch (paused)
+打开 ArcFlow 设置	Open ArcFlow Settings
 暂停监视	Pause watching
 立即扫描	Scan now
 退出下载监视	Exit Download Watch
@@ -46,25 +46,25 @@ SmartZip 下载监视（已暂停）	SmartZip Download Watch (paused)
 每 	every 
  秒检查；	  seconds; 
 静态后台	Silent background
-SmartZip - 解锁密码库	SmartZip - Unlock password library
-SmartZip - 输入压缩包密码	SmartZip - Enter archive password
-SmartZip - 输入密码	SmartZip - Enter password
+ArcFlow - 解锁密码库	ArcFlow - Unlock password library
+ArcFlow - 输入压缩包密码	ArcFlow - Enter archive password
+ArcFlow - 输入密码	ArcFlow - Enter password
 此压缩包已加密，请输入密码以解压所选文件。	This archive is encrypted. Enter its password to extract the selected files.
-SmartZip - 解压前预览	SmartZip - Preview before extraction
-SmartZip - 正在检查压缩包	SmartZip - Checking archive
-SmartZip - 检查压缩包	SmartZip - Check archive
-SmartZip - 解压结果通知	SmartZip - Extraction result
-SmartZip - 智能解压	SmartZip - Smart Extract
-SmartZip - 取消任务	SmartZip - Cancel task
-SmartZip - 回滚更新	SmartZip - Roll back update
-SmartZip - 导入配置	SmartZip - Import settings
-SmartZip - 密码库	SmartZip - Password library
-SmartZip - 正在更新	SmartZip - Updating
-SmartZip - 任务失败	SmartZip - Task failed
-SmartZip - 更新未完成	SmartZip - Update incomplete
-SmartZip - 分卷检查	SmartZip - Volume check
-SmartZip - 乱码文件名	SmartZip - Garbled filenames
-SmartZip - 复制确认	SmartZip - Copy confirmation
+ArcFlow - 解压前预览	ArcFlow - Preview before extraction
+ArcFlow - 正在检查压缩包	ArcFlow - Checking archive
+ArcFlow - 检查压缩包	ArcFlow - Check archive
+ArcFlow - 解压结果通知	ArcFlow - Extraction result
+ArcFlow - 智能解压	ArcFlow - Smart Extract
+ArcFlow - 取消任务	ArcFlow - Cancel task
+ArcFlow - 回滚更新	ArcFlow - Roll back update
+ArcFlow - 导入配置	ArcFlow - Import settings
+ArcFlow - 密码库	ArcFlow - Password library
+ArcFlow - 正在更新	ArcFlow - Updating
+ArcFlow - 任务失败	ArcFlow - Task failed
+ArcFlow - 更新未完成	ArcFlow - Update incomplete
+ArcFlow - 分卷检查	ArcFlow - Volume check
+ArcFlow - 乱码文件名	ArcFlow - Garbled filenames
+ArcFlow - 复制确认	ArcFlow - Copy confirmation
 读取配置	Read settings
 格式识别与内嵌扫描	Format detection and embedded scan
 解压	Extract
@@ -85,14 +85,14 @@ SmartZip - 复制确认	SmartZip - Copy confirmation
 排队等待（不计入解压步骤）	Waiting in queue (not counted as extraction step)
 知道了	Got it
 已选择稍后	Chose later
-请在「解压设置」中填写 7-Zip 安装文件夹，关闭设置窗口后重新打开 SmartZip。	Set the 7-Zip installation folder on General settings, then close and reopen SmartZip.
+请在「解压设置」中填写 7-Zip 安装文件夹，关闭设置窗口后重新打开 ArcFlow。	Set the 7-Zip installation folder on General settings, then close and reopen ArcFlow.
 请在解压完成后回滚。	Roll back after extraction finishes.
 没有可回滚的更新备份。	No update backup available to roll back.
 未找到 Update.ps1，无法回滚。	Update.ps1 not found; cannot roll back.
 请选择 .ini 配置文件。	Choose an .ini configuration file.
-请选择程序当前使用的 SmartZip.ini 以外的文件。	Choose a file other than the SmartZip.ini currently used by SmartZip.
+请选择程序当前使用的 SmartZip.ini 以外的文件。	Choose a file other than the SmartZip.ini currently used by ArcFlow.
 请等当前任务结束后再导入配置。	Wait for the current task to finish before importing settings.
-这个文件缺少 SmartZip 的配置项。请选择 SmartZip.ini 或导出的配置备份。	This file has no SmartZip settings. Choose SmartZip.ini or an exported settings backup.
+这个文件缺少 ArcFlow 的配置项。请选择 SmartZip.ini 或导出的配置备份。	This file has no ArcFlow settings. Choose SmartZip.ini or an exported settings backup.
 配置已导出	Settings exported
 请选择有效的解锁方式。	Choose a valid unlock mode.
 请等当前任务结束后再更改密码库保护。	Wait for the current task to finish before changing password library protection.
@@ -123,23 +123,23 @@ SmartZip - 复制确认	SmartZip - Copy confirmation
 已重新启动任务	Task restarted
 已复制产物路径	Output path copied
 已复制源路径	Source path copied
-已删除 SmartZip 静态右键子菜单。	Deleted the static SmartZip context submenu.
+已删除 ArcFlow 静态右键子菜单。	Deleted the static ArcFlow context submenu.
 已解锁，Windows 未能保留本次解锁。	Unlocked, but Windows could not remember this unlock.
 解锁方式已保存，Windows 未能保留本次解锁。	Unlock mode saved, but Windows could not remember this unlock.
-已更新 SmartZip 右键设置。Windows 11 一级菜单包已安装：文件项由它提供，静态文件子菜单已隐藏；目录项保留静态 SmartZip 子菜单，「显示更多选项」里也只有一份。	SmartZip context menu updated. The Windows 11 top-level menu package is installed: file entries come from it and the static file submenu is hidden; folder entries keep the static SmartZip submenu with a single entry in Show more options.
-已更新 SmartZip 右键子菜单。Windows 10 直接显示在一级菜单；Windows 11 默认在「显示更多选项」里，可在上方启用经典菜单。	SmartZip context submenu updated. Windows 10 shows it directly in the top-level menu; Windows 11 puts it under Show more options by default; enable the classic menu above if preferred.
-文件级联未改写：同名 SmartZip 菜单键不属于本程序，已原样保留。	File cascade not rewritten: the SmartZip menu key with the same name is not owned by this app and was kept unchanged.
+已更新 ArcFlow 右键设置。Windows 11 一级菜单包已安装：文件项由它提供，静态文件子菜单已隐藏；目录项保留静态 ArcFlow 子菜单，「显示更多选项」里也只有一份。	ArcFlow context menu updated. The Windows 11 top-level menu package is installed: file entries come from it and the static file submenu is hidden; folder entries keep the static ArcFlow submenu with a single entry in Show more options.
+已更新 ArcFlow 右键子菜单。Windows 10 直接显示在一级菜单；Windows 11 默认在「显示更多选项」里，可在上方启用经典菜单。	ArcFlow context submenu updated. Windows 10 shows it directly in the top-level menu; Windows 11 puts it under Show more options by default; enable the classic menu above if preferred.
+文件级联未改写：同名 ArcFlow 菜单键不属于本程序，已原样保留。	File cascade not rewritten: the ArcFlow menu key with the same name is not owned by this app and was kept unchanged.
 上次更新到 	Last update to 
- 没有完成，SmartZip 已继续使用当前版本。	 did not complete; SmartZip continued with the current version.
+ 没有完成，ArcFlow 已继续使用当前版本。	 did not complete; ArcFlow continued with the current version.
 可在「关于」页重新检查更新，或用「回滚到上一版本」恢复更新前的程序文件。	Recheck for updates on About, or use Roll back to previous version to restore the files from before the update.
 详细记录见程序目录的 update.log。	See update.log in the program folder for details.
 将把程序文件恢复到更新前的备份：	Restore program files from the pre-update backup:
-SmartZip 会退出，回滚完成后自动重新打开。继续吗？	SmartZip will exit and reopen automatically after rollback. Continue?
-导入的配置包含程序路径，继续后 SmartZip 可能执行这些位置的文件：	The imported settings contain program paths; after continuing SmartZip may run files from these locations:
+ArcFlow 会退出，回滚完成后自动重新打开。继续吗？	ArcFlow will exit and reopen automatically after rollback. Continue?
+导入的配置包含程序路径，继续后 ArcFlow 可能执行这些位置的文件：	The imported settings contain program paths; after continuing ArcFlow may run files from these locations:
 选择“否”将保留当前程序路径，只导入其余设置。	Choose No to keep current program paths and import the remaining settings.
 导入的配置还会改变以下会移动/删除文件或自动处理的设置：	The imported settings also change options that move/delete files or process downloads automatically:
 选择“否”将保留当前值，只导入其余设置。	Choose No to keep current values and import the remaining settings.
-SmartZip - 发现可解压的文件	SmartZip - Ready to extract
+ArcFlow - 发现可解压的文件	ArcFlow - Ready to extract
 监视文件夹里有下载完成、可以解压的内容：	New archives are ready to extract in watched folders:
 立即解压	Extract now
 稍后	Later
@@ -148,7 +148,7 @@ SmartZip - 发现可解压的文件	SmartZip - Ready to extract
 加密压缩包已自动匹配密码	Encrypted archive matched password automatically
 
 从下拉框选择设置界面语言；切换后立即生效并保存到 SmartZip.ini，不丢失当前页面、设置和外观。	Choose the Settings language from the drop-down list. The change applies immediately and is saved to SmartZip.ini without losing the current page, settings, or appearance.
-===== SmartZip 命令行参考（英文摘要）=====	===== SmartZip CLI reference (English summary) =====
+===== ArcFlow 命令行参考（英文摘要）=====	===== ArcFlow CLI reference (English summary) =====
 detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/期望卷数、内嵌/隐藏压缩包偏移，可选 --verify/--encoding/--precheck/--deep；JSON 输出到 stdout 或 --result=<绝对 .json 路径>；退出码 0/1/2/3。	detect: per-input real format, split volume completeness/missing volumes/expected count, embedded/hidden archive offset, optional --verify/--encoding/--precheck/--deep; stdout JSON or --result=<absolute .json path>; exit codes 0/1/2/3.
 完整参考见程序目录的 SmartZip-Agent.md（简体中文）。	See SmartZip-Agent.md in the program folder for the complete reference (Simplified Chinese).
 请输入压缩包密码以查看目录。	Enter the archive password to view contents.
@@ -220,7 +220,7 @@ detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/�
 已加密 · 目录需要密码	Encrypted · Password required for listing
 密码未能打开目录，请检查密码后重试。	The password could not open the listing; check it and try again.
 密码未能打开目录，请重新输入。	The password could not open the listing; enter it again.
-将自动尝试密码库，命中后查看文件数、大小和结构。	SmartZip will try the password library; on a match you can view file count, size, and structure.
+将自动尝试密码库，命中后查看文件数、大小和结构。	ArcFlow will try the password library; on a match you can view file count, size, and structure.
 此处输入的密码仅用于预览。	A password entered here is used for preview only.
 目录为预计结果。嵌套包、改名和同名冲突以实际结果为准。	Listing is projected; nested archives, renames, and name conflicts depend on actual results.
 目录为预计结果。需读取文件内容的改名、嵌套解压及同名冲突以实际结果为准。	Listing is projected; renames that require reading contents, nested extraction, and name conflicts depend on actual results.
@@ -269,7 +269,7 @@ detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/�
 已取消。	Cancelled.
 已取消打开。	Open cancelled.
 智能解压	Smart Extract
-SmartZip - 直接打开	SmartZip - Open directly
+ArcFlow - 直接打开	ArcFlow - Open directly
 正在读取内层压缩包…	Reading inner archive…
 正在打开…	Opening…
 正在解压…	Extracting…

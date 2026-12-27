@@ -736,7 +736,7 @@ namespace SmartZip.Settings
         {
             var file = new SaveFileDialog {
                 Title = Localization.T("导出密码字典表"), Filter = Localization.T("密码字典表|*.txt;*.dic;*.lst|所有文件|*.*"),
-                FileName = Localization.T("SmartZip-密码字典.txt"), DefaultExt = ".txt", AddExtension = true, CheckPathExists = true
+                FileName = Localization.T("ArcFlow-密码字典.txt"), DefaultExt = ".txt", AddExtension = true, CheckPathExists = true
             };
             if (file.ShowDialog(this) == true)
                 Send("export-passwords", file.FileName);

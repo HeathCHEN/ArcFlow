@@ -283,7 +283,7 @@
     </Style>
     <Style TargetType="Button" BasedOn="{StaticResource ActionButton}"/>
     <Style x:Key="PinButton" TargetType="ToggleButton" BasedOn="{StaticResource ActionButton}">
-        <Setter Property="ToolTip" Value="将 SmartZip 保持在其他窗口前面"/>
+        <Setter Property="ToolTip" Value="将 ArcFlow 保持在其他窗口前面"/>
         <Style.Triggers>
             <Trigger Property="IsChecked" Value="True">
                 <Setter Property="Background" Value="{DynamicResource PinAccent}"/>
