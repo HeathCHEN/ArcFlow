@@ -100,7 +100,57 @@ namespace ArcFlow.Settings
             Emit("tree", destination, "");
             Emit("embedded", "0", "");
             BuildTree(listing);
+            autoExpanded = 0;
+            if (config.GetBool("previewAutoProbe", true))
+            {
+                var maxNested = config.GetInt("previewMaxNested", 30);
+                if (maxNested > 0) AutoExpandList(rootChildren, 0, maxNested);
+            }
             EmitItems("0", rootChildren);
+        }
+
+        private int autoExpanded;
+
+        private void AutoExpandList(List<Node> list, int depth, int maxNested)
+        {
+            if (list == null || depth > 8) return;
+            foreach (var node in list.ToArray())
+            {
+                if (autoExpanded >= maxNested) return;
+                if (node.Type != "archive" || string.IsNullOrEmpty(node.EntryPath)) continue;
+                List<Node> children;
+                if (!TryExpandNodeChildren(node, out children)) continue;
+                autoExpanded++;
+                node.Type = "nested";
+                node.Children = children;
+                AutoExpandList(children, depth + 1, maxNested);
+            }
+        }
+
+        private bool TryExpandNodeChildren(Node node, out List<Node> children)
+        {
+            children = new List<Node>();
+            try
+            {
+                var temp = Path.Combine(Path.GetTempPath(), "ArcFlow-preview-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + Environment.TickCount + "-" + (++nextId));
+                Directory.CreateDirectory(temp);
+                string error;
+                if (!TryExtractEntries(node.ArchivePath, new[] { node.EntryPath }, temp, out error)) return false;
+                var extracted = Path.Combine(temp, node.EntryPath.Replace('/', '\\'));
+                if (!File.Exists(extracted))
+                {
+                    var files = Directory.Exists(temp) ? Directory.GetFiles(temp, "*", SearchOption.AllDirectories) : new string[0];
+                    extracted = files.FirstOrDefault(f => ArchiveExtensions.IsArchiveExt(Path.GetExtension(f).TrimStart('.').ToLowerInvariant()))
+                        ?? files.FirstOrDefault();
+                }
+                if (string.IsNullOrEmpty(extracted) || !File.Exists(extracted)) return false;
+                var sevenZip = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
+                var read = ArchiveListService.List(extracted, PasswordSession.Create(config, "", null), sevenZip, 0);
+                if (read.Listing == null || !read.Listing.Readable || read.Listing.Locked) return false;
+                children = BuildListingNodes(read.Listing, extracted, node.Id);
+                return true;
+            }
+            catch { return false; }
         }
 
         private readonly List<Node> rootChildren = new List<Node>();

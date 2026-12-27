@@ -183,17 +183,6 @@ try {
             [System.Windows.Automation.AutomationElement]::NameProperty, 'inner.zip')
         $innerItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $innerCond)
         if (!$innerItem) { throw '嵌套预览未显示 inner.zip' }
-        $innerItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        Start-Sleep -Milliseconds 400
-        $innerBtnCond = New-Object System.Windows.Automation.AndCondition(
-            (New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                [System.Windows.Automation.ControlType]::Button)),
-            (New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::NameProperty, '预览内层')))
-        $innerBtn = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $innerBtnCond)
-        if (!$innerBtn -or !$innerBtn.Current.IsEnabled) { throw '预览内层按钮不可用' }
-        $innerBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         $deepItem = $null
         for ($i = 0; $i -lt 30; $i++) {
             Start-Sleep -Milliseconds 200
@@ -202,7 +191,7 @@ try {
             $deepItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $deepCond)
             if ($deepItem) { break }
         }
-        if (!$deepItem) { throw '预览内层未显示 deep.txt' }
+        if (!$deepItem) { throw '预览自动展开未显示 deep.txt' }
         $preview.CloseMainWindow() | Out-Null
         if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
     }
