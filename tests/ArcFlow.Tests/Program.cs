@@ -57,6 +57,7 @@ namespace ArcFlow.Tests
             TestCliPlan();
             TestCliExtract();
             TestCliCompress();
+            TestCliCopy();
             TestCliCheck();
             TestZipProbe();
             TestPasswordLibrary();
@@ -888,6 +889,42 @@ namespace ArcFlow.Tests
             Check("a missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
             r = RunProcess(exe, srcDir, "a", "--output=" + outDir, Path.Combine(tmpDir, "missing.txt"));
             Check("a missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliCopy()
+        {
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "appcopy");
+            Directory.CreateDirectory(appDir);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var src = Path.Combine(tmpDir, "src");
+            var dst = Path.Combine(tmpDir, "dst");
+            Directory.CreateDirectory(Path.Combine(src, "dir"));
+            Directory.CreateDirectory(dst);
+            File.WriteAllText(Path.Combine(src, "a.txt"), "aaa");
+            File.WriteAllText(Path.Combine(src, "dir", "d.txt"), "ddd");
+            var srcA = Path.Combine(src, "a.txt");
+            var dstA = Path.Combine(dst, "a.txt");
+            var res = Path.Combine(tmpDir, "c1.json");
+            var r = RunProcess(exe, tmpDir, "copy", "--to=" + dst, "--result=" + res, srcA);
+            Check("cli copy file", r.Exit == 0 && File.Exists(dstA) && r.Out == "{\"version\":1,\"command\":\"copy\",\"status\":\"ok\",\"tasks\":[{\"status\":\"ok\",\"sources\":[\"" + srcA.Replace("\\", "\\\\") + "\"],\"outputs\":[\"" + dstA.Replace("\\", "\\\\") + "\"],\"localOutputs\":[],\"copies\":[{\"source\":\"" + srcA.Replace("\\", "\\\\") + "\",\"path\":\"" + dstA.Replace("\\", "\\\\") + "\"}],\"errors\":[],\"skips\":[]}]}\n" && File.ReadAllText(res, Encoding.UTF8) == r.Out, "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            r = RunProcess(exe, tmpDir, "copy", "--to=" + dst, srcA);
+            Check("cli copy file conflict", r.Exit == 0 && File.Exists(Path.Combine(dst, "a_1.txt")) && r.Out.Contains("a_1.txt"));
+            r = RunProcess(exe, tmpDir, "copy", "--to=" + dst, Path.Combine(src, "dir"));
+            Check("cli copy folder", r.Exit == 0 && File.Exists(Path.Combine(dst, "dir", "d.txt")) && r.Out.Contains("\"outputs\":[\"" + Path.Combine(dst, "dir").Replace("\\", "\\\\") + "\"]"));
+            r = RunProcess(exe, tmpDir, "copy", "--to=" + dst, Path.Combine(src, "dir"));
+            Check("cli copy folder conflict", r.Exit == 0 && File.Exists(Path.Combine(dst, "dir_1", "d.txt")));
+            r = RunProcess(exe, tmpDir, "copy", srcA);
+            Check("cli copy missing to", r.Exit == 2 && r.Err.Contains("SmartZip: copy 需要 --to=目标文件夹。"));
+            r = RunProcess(exe, tmpDir, "copy", "--to=relative", srcA);
+            Check("cli copy invalid to", r.Exit == 2 && r.Err.Contains("SmartZip: --to 需要绝对文件夹路径。"));
+            r = RunProcess(exe, tmpDir, "copy", "--to=" + dst, Path.Combine(tmpDir, "missing.txt"));
+            Check("cli copy missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            r = RunProcess(exe, tmpDir, "copy", "--to=" + dst);
+            Check("cli copy no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

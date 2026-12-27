@@ -85,6 +85,8 @@ namespace ArcFlow.Cli
                 return RunCheck(rest);
             if (command == "a")
                 return RunCompress(rest);
+            if (command == "copy")
+                return RunCopy(rest);
             if (command == "info")
                 return RunInfo(rest);
             WriteStderr("SmartZip: ArcFlow CLI 尚未迁移命令：" + command + "\n");
@@ -370,6 +372,182 @@ namespace ArcFlow.Cli
             public string OutputDir = "";
             public string ResultPath = "";
             public List<string> LogOptions = new List<string>();
+        }
+
+        private static string UniqueCopyTarget(string path, bool isDir)
+        {
+            if (!File.Exists(path) && !Directory.Exists(path)) return path;
+            var dir = Path.GetDirectoryName(path) ?? "";
+            var ext = Path.GetExtension(path);
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (isDir && ext != "") { name = Path.GetFileName(path); ext = ""; }
+            if (isDir || ext == "") ext = isDir ? "" : "";
+            var useExt = isDir ? "" : ext;
+            for (var i = 1; ; i++)
+            {
+                var candidate = Path.Combine(dir, name + "_" + i + useExt);
+                if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+            }
+        }
+
+        private static int RunCopy(List<string> args)
+        {
+            var resultPath = "";
+            var toDir = "";
+            var paths = new List<string>();
+            var i = 0;
+            while (i < args.Count && args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[i++];
+                if (arg == "--") break;
+                var m = Regex.Match(arg, "^--([a-z-]+)=([^\"\\x00-\\x1F]+)$");
+                if (!m.Success || (m.Groups[1].Value != "to" && m.Groups[1].Value != "result"))
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                var key = m.Groups[1].Value;
+                var value = m.Groups[2].Value;
+                if (key == "to")
+                {
+                    if (!IsTaskPath(value))
+                    {
+                        WriteStderr("SmartZip: --to 需要绝对文件夹路径。\n");
+                        return 2;
+                    }
+                    toDir = value;
+                }
+                else
+                {
+                    var parent = Path.GetDirectoryName(value) ?? "";
+                    var ext = Path.GetExtension(value).TrimStart('.');
+                    if (!IsTaskPath(value) || ext != "json" || !Directory.Exists(parent) || File.Exists(value))
+                    {
+                        WriteStderr("SmartZip: --result 需要尚不存在的 .json 绝对路径，且父目录须已存在。\n");
+                        return 2;
+                    }
+                    resultPath = value;
+                }
+            }
+            if (toDir == "")
+            {
+                WriteStderr("SmartZip: copy 需要 --to=目标文件夹。\n");
+                return 2;
+            }
+            for (var k = i; k < args.Count; k++) paths.Add(args[k]);
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg))
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var sources = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg) || Directory.Exists(arg)) sources.Add(Path.GetFullPath(arg));
+                else
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (sources.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                var result = new ExtractionResult
+                {
+                    TaskId = Guid.NewGuid().ToString().ToUpperInvariant(),
+                    StartTime = DateTime.Now,
+                    StartQpc = System.Diagnostics.Stopwatch.GetTimestamp(),
+                    LogOptions = new List<string> { "--to=" + toDir }
+                };
+                foreach (var s in sources) result.Sources.Add(s);
+                try { if (!Directory.Exists(toDir)) Directory.CreateDirectory(toDir); }
+                catch (Exception ex)
+                {
+                    result.Errors.Add(new ExtractionIssue { Path = toDir, Message = "无法创建复制目标文件夹：" + ex.Message });
+                }
+                if (result.Errors.Count == 0)
+                {
+                    foreach (var src in sources)
+                    {
+                        var name = Path.GetFileName(src.TrimEnd('\\', '/'));
+                        if (name == "")
+                        {
+                            result.Errors.Add(new ExtractionIssue { Path = src, Message = "请指定要复制的文件或文件夹。" });
+                            continue;
+                        }
+                        var isDir = Directory.Exists(src);
+                        var dest = Path.Combine(toDir, name);
+                        if (File.Exists(dest) || Directory.Exists(dest)) dest = UniqueCopyTarget(dest, isDir);
+                        try
+                        {
+                            if (isDir)
+                            {
+                                Directory.CreateDirectory(dest);
+                                foreach (var dir in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
+                                {
+                                    var rel = dir.Substring(src.TrimEnd('\\', '/').Length).TrimStart('\\');
+                                    Directory.CreateDirectory(Path.Combine(dest, rel));
+                                }
+                                foreach (var file in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+                                {
+                                    var rel = file.Substring(src.TrimEnd('\\', '/').Length).TrimStart('\\');
+                                    var target = Path.Combine(dest, rel);
+                                    var parent = Path.GetDirectoryName(target);
+                                    if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                                    File.Copy(file, target, true);
+                                }
+                            }
+                            else
+                            {
+                                File.Copy(src, dest, false);
+                            }
+                            result.Copies.Add(new CopyRecord { Source = src, Path = dest });
+                            result.Outputs.Add(dest);
+                        }
+                        catch (Exception ex)
+                        {
+                            result.Errors.Add(new ExtractionIssue { Path = src, Message = "复制到指定文件夹失败：" + ex.Message });
+                        }
+                    }
+                }
+                result.Success = result.Errors.Count == 0;
+                result.Status = result.Success ? "ok" : "failed";
+                result.ExitCode = result.Success ? 0 : 1;
+                result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+                result.DurationMs = result.StartTime == DateTime.MinValue ? 0 : (long)(DateTime.Now - result.StartTime).TotalMilliseconds;
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                try
+                {
+                    var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                    var entry = TaskLogWriter.BuildExtractionEntry(result, result.Sources[0], "copy");
+                    TaskLogWriter.AppendEntry(appDir, config.GetInt("logMax", 100), null, entry);
+                }
+                catch { }
+                var status = result.Success ? "ok" : "failed";
+                var report = "{\"version\":1,\"command\":\"copy\",\"status\":" + ArchiveDetect.JsonString(status)
+                    + ",\"tasks\":[" + BuildExtractTaskJson(result, status) + "]}";
+                WriteStdout(report + "\n");
+                if (resultPath != "")
+                {
+                    var writeCode = FileIo.WriteResultFileAtomic(resultPath, report);
+                    if (writeCode != 0) return writeCode;
+                }
+                return status == "ok" ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
         }
 
         private static int RunCompress(List<string> args)
