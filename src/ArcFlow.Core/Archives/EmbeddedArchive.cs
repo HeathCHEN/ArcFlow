@@ -917,7 +917,7 @@ namespace ArcFlow.Core.Archives
             return false;
         }
 
-        private sealed class RejectInfo
+        public sealed class SplitRejectInfo
         {
             public string Kind = "";
             public long Offset;
@@ -925,7 +925,7 @@ namespace ArcFlow.Core.Archives
             public string Reason = "";
         }
 
-        private static RejectInfo SplitPartRejectInfo(string path, FileStream f, long size)
+        internal static SplitRejectInfo SplitPartRejectInfo(string path, FileStream f, long size)
         {
             var name = Path.GetFileName(path);
             var kind = SplitPartNameKind(name);
@@ -937,7 +937,7 @@ namespace ArcFlow.Core.Archives
                 var isPk = h.Length == 2 && U16(h, 0) == 0x4B50;
                 if (!isPk && size < 1048576) return null;
             }
-            return new RejectInfo
+            return new SplitRejectInfo
             {
                 Kind = kind, Offset = 0, Format = "",
                 Reason = "分卷不齐全，停止解压：缺少主卷或分卷已损坏（" + name + " 头部不是有效的本地文件头/主卷结构，疑似孤儿或损坏分卷；已跳过整文件内嵌扫描）"
@@ -1352,4 +1352,5 @@ namespace ArcFlow.Core.Archives
         }
     }
 }
+
 

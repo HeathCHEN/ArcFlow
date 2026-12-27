@@ -143,14 +143,15 @@ namespace ArcFlow.Core.Archives
             return "";
         }
 
-        public static string SplitPartRejectInfo(string path)
+        public static EmbeddedArchive.SplitRejectInfo SplitPartRejectInfo(string path)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return null;
-            // 通过内部 Probe 的 split-part 规则保持与 EmbeddedArchive 一致的分卷拒绝信息。
-            var probe = EmbeddedArchive.Probe(path);
-            if (probe.Failure == "split-part")
-                return probe.Reason;
-            return null;
+            try
+            {
+                using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    return EmbeddedArchive.SplitPartRejectInfo(path, f, f.Length);
+            }
+            catch { return null; }
         }
 
         public static bool ZipMainLooksSplit(string path)
@@ -824,3 +825,4 @@ namespace ArcFlow.Core.Archives
         }
     }
 }
+

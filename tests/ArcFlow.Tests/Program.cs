@@ -44,6 +44,7 @@ namespace ArcFlow.Tests
             TestEmbeddedSplitAndTail();
             TestArchiveDetectCore();
             TestArchiveDetectSplit();
+            TestArchiveDetectDetect();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -368,6 +369,60 @@ namespace ArcFlow.Tests
 
             var normal = ArchiveDetect.InspectSplit(Path.Combine(FixtureDir, "fixtures", "sample.zip"));
             Check("single inspect split", !normal.IsVolume && normal.Kind == "single" && normal.FirstExists && normal.Format == "ZIP" && normal.First == Path.Combine(FixtureDir, "fixtures", "sample.zip"));
+        }
+
+        private static void TestArchiveDetectDetect()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var splitFx = Path.Combine(fx, "split");
+            var zip = Path.Combine(fx, "sample.zip");
+            var seven = Path.Combine(fx, "sample.7z");
+            var rar5 = Path.Combine(fx, "sample-rar5.rar");
+            var rar5hp = Path.Combine(fx, "sample-rar5-hp.rar");
+            var rar5r32 = Path.Combine(fx, "sample-rar5.r32");
+            var polyZip = Path.Combine(fx, "polyglot.zip.mp4");
+            var poly7z = Path.Combine(fx, "polyglot.7z.bin");
+
+            var it = ArchiveDetect.Detect(zip);
+            Check("detect sample.zip", it.Status == "ok" && it.IsArchive && it.Format == "ZIP" && it.ExtensionLooksArchive && !it.ExtensionMismatch && !it.Renamed && !it.FakeExtension && !it.Sfx && it.SfxStub == "" && !it.Split.IsVolume && it.Split.Kind == "single" && it.Split.PresentVolumes == 1 && it.Split.ContentFormat == "ZIP" && it.Split.ExpectedVolumes == -1 && !it.Split.ExpectedKnown && it.Split.CompleteKnown == false && it.Embedded.Format == "ZIP" && it.Embedded.Native && !it.Embedded.Found && it.Embedded.Offset == 0 && it.Embedded.End == new FileInfo(zip).Length && it.Reason == "压缩包（格式 ZIP）" && it.Errors.Count == 0, "status=" + it.Status + " reason=" + it.Reason);
+
+            it = ArchiveDetect.Detect(seven);
+            Check("detect sample.7z", it.IsArchive && it.Format == "7z" && it.Reason == "压缩包（格式 7z）" && it.Embedded.Format == "7z" && it.Split.ContentFormat == "ZIP");
+
+            it = ArchiveDetect.Detect(rar5);
+            Check("detect sample-rar5.rar", it.IsArchive && it.Format == "RAR5" && it.Split.ContentFormat == "RAR5" && !it.Split.HeaderEncrypted && it.Embedded.EndKnown && it.Embedded.End == new FileInfo(rar5).Length && it.Reason == "压缩包（格式 RAR5）");
+
+            it = ArchiveDetect.Detect(rar5hp);
+            Check("detect sample-rar5-hp.rar", it.IsArchive && it.Format == "RAR5" && it.Split.ContentFormat == "RAR5" && it.Split.HeaderEncrypted && !it.Embedded.EndKnown && it.Embedded.End == new FileInfo(rar5hp).Length && it.Embedded.Encrypted && it.Reason == "压缩包（格式 RAR5）");
+
+            it = ArchiveDetect.Detect(rar5r32);
+            Check("detect sample-rar5.r32", it.IsArchive && it.Format == "RAR5" && !it.ExtensionLooksArchive && it.ExtensionMismatch && it.Renamed && !it.FakeExtension && it.Reason == "压缩包（格式 RAR5）；后缀 .r32 与真实格式不一致", "reason=" + it.Reason);
+
+            it = ArchiveDetect.Detect(polyZip);
+            Check("detect polyglot.zip.mp4", it.Status == "ok" && it.IsArchive && it.Format == "ZIP" && !it.ExtensionLooksArchive && it.ExtensionMismatch && it.Renamed && it.Embedded.Found && it.Embedded.Format == "ZIP" && it.Embedded.Offset == 4096 && it.Embedded.End == new FileInfo(polyZip).Length && it.Embedded.Candidates == 1 && it.Embedded.Failure == "none" && it.Reason == "压缩包（格式 ZIP）；发现内嵌/隐藏压缩包 ZIP（偏移 4096，结束 " + new FileInfo(polyZip).Length + "）；后缀 .mp4 与内容不符" && it.Embedded.Reason == "发现内嵌/隐藏压缩包 ZIP（偏移 4096，结束 " + new FileInfo(polyZip).Length + "）", "reason=" + it.Reason);
+
+            it = ArchiveDetect.Detect(poly7z);
+            Check("detect polyglot.7z.bin", it.Status == "ok" && !it.IsArchive && it.Format == "" && !it.ExtensionLooksArchive && !it.ExtensionMismatch && !it.Renamed && it.Embedded.Found && it.Embedded.Format == "7z" && it.Embedded.Offset == 100 && it.Embedded.End == new FileInfo(poly7z).Length && it.Reason == "未直接识别为压缩包；发现内嵌/隐藏压缩包 7z（偏移 100，结束 " + new FileInfo(poly7z).Length + "）", "reason=" + it.Reason);
+
+            it = ArchiveDetect.Detect(Path.Combine(splitFx, "num.7z.001"));
+            Check("detect numeric split", it.Status == "ok" && it.IsArchive && it.Format == "7z" && it.Split.IsVolume && it.Split.Complete && it.Split.Kind == "numeric" && it.Split.PresentVolumes == 6 && it.Split.ExpectedVolumes == 6 && it.Split.ExpectedKnown && it.Split.ContentFormat == "ZIP" && !it.Split.NeedsMoreVolumes && it.Embedded.Failure == "skipped-volume" && it.Reason == "分卷齐全（6 卷，格式 7z）", "reason=" + it.Reason + " kind=" + it.Split.Kind);
+
+            it = ArchiveDetect.Detect(Path.Combine(splitFx, "part.part1.rar"));
+            Check("detect rar5 split first", it.Status == "ok" && it.IsArchive && it.Format == "RAR5" && it.Split.IsVolume && it.Split.Complete && it.Split.Kind == "rar5" && it.Split.PresentVolumes == 8 && it.Split.ExpectedVolumes == 8 && it.Split.ContentFormat == "RAR5" && it.Split.NeedsMoreVolumes && !it.Split.HeaderEncrypted && it.Embedded.Failure == "skipped-volume" && it.Reason == "分卷齐全（8 卷，格式 RAR5）", "reason=" + it.Reason + " kind=" + it.Split.Kind);
+
+            it = ArchiveDetect.Detect(Path.Combine(splitFx, "part.part2.rar"));
+            Check("detect rar5 split second", it.IsArchive && it.Format == "RAR5" && it.Split.IsVolume && it.Split.Complete && it.Split.Kind == "rar5" && Path.GetFileName(it.Split.First) == "part.part1.rar" && it.Split.PresentVolumes == 8 && it.Split.ExpectedVolumes == 8 && it.Reason == "分卷齐全（8 卷，格式 RAR5）", "reason=" + it.Reason);
+
+            var json = ArchiveDetect.ToDetectItemJson(ArchiveDetect.Detect(polyZip));
+            Check("detect json serialization", json.StartsWith("{\"status\":\"ok\",\"path\":") && json.Contains("\"embedded\":{\"found\":true,\"format\":\"ZIP\",\"offset\":4096,\"end\":4254,\"endKnown\":true") && json.Contains("\"reason\":\"压缩包（格式 ZIP）；发现内嵌/隐藏压缩包 ZIP（偏移 4096，结束 4254）；后缀 .mp4 与内容不符\"") && json.Contains("\"errors\":[]"));
+
+            // Nonexistent file and directory early returns.
+            it = ArchiveDetect.Detect(Path.Combine(TempPath("x"), "no-such-file.zip"));
+            Check("detect missing file", it.Status == "failed" && !it.Exists && it.Reason == "文件不存在" && it.Errors.Count == 1 && it.Errors[0].Message == "文件不存在");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            it = ArchiveDetect.Detect(tmpDir);
+            Check("detect directory rejected", it.Status == "failed" && it.IsDirectory && it.Reason == "仅支持检测文件路径（输入是文件夹）" && it.Errors.Count == 1);
+            try { Directory.Delete(tmpDir, true); } catch { }
         }
 
         private static void TestConfigFreshParity()
