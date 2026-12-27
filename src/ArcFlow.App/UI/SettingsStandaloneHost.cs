@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Watch;
 
 namespace SmartZip.Settings
@@ -21,6 +22,8 @@ namespace SmartZip.Settings
         private readonly string[] ruleSections = { "compressExclude", "ext", "extExp", "extForOpen", "excludeExt", "excludeName", "deleteExp", "renameExt", "renameName", "renameExp" };
         private readonly string[] menuFieldKeys = { "openZipName", "unZipName", "addZipName", "unZipCPName", "panelName", "previewName", "checkZipName", "unZipToName", "unZipHereName" };
         private bool started;
+        private int taskGeneration;
+        private readonly Dictionary<string, TaskLogEntry> taskRows = new Dictionary<string, TaskLogEntry>(StringComparer.Ordinal);
 
         public SettingsStandaloneHost(string appDir, Action<string[]> send)
         {
@@ -66,7 +69,87 @@ namespace SmartZip.Settings
             Emit("classic-menu-status", "0");
             Emit("watch-status", BuildWatchStatus(snapshot));
             Emit("update-status", "unavailable", "", "ArcFlow 独立设置模式。");
+            RenderTasks();
             Emit("ready");
+        }
+
+        private void RenderTasks()
+        {
+            taskRows.Clear();
+            var msg = new List<string> { "tasks", (++taskGeneration).ToString() };
+            var logPath = Path.Combine(appDir, "SmartZip.log");
+            var entries = new List<TaskLogEntry>();
+            try
+            {
+                if (File.Exists(logPath))
+                {
+                    var text = File.ReadAllText(logPath, System.Text.Encoding.UTF8);
+                    foreach (var block in text.Split(new[] { TaskLogWriter.Divider }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var entry = TaskLog.Parse(block);
+                        if (entry != null) entries.Add(entry);
+                    }
+                }
+            }
+            catch { }
+            var index = 0;
+            for (var i = entries.Count - 1; i >= 0; i--)
+            {
+                var entry = entries[i];
+                var key = !string.IsNullOrEmpty(entry.Id) ? entry.Id : ("row-" + index);
+                if (taskRows.ContainsKey(key)) key = key + "-" + index;
+                taskRows[key] = entry;
+                msg.Add(key);
+                msg.Add(entry.Time ?? "");
+                msg.Add(entry.File ?? "");
+                msg.Add(TaskLog.ActionName(entry));
+                msg.Add(string.IsNullOrEmpty(entry.Result) ? "成功" : entry.Result);
+                msg.Add(entry.Sources != null ? entry.Sources.Count.ToString() : "0");
+                msg.Add("0");
+                msg.Add("0");
+                msg.Add("0");
+                index++;
+            }
+            Emit(msg.ToArray());
+        }
+
+        private void HandleDetail(string key)
+        {
+            TaskLogEntry entry;
+            if (!taskRows.TryGetValue(key ?? "", out entry))
+            {
+                Emit("status", "这条任务记录已移出列表");
+                return;
+            }
+            var detail = "";
+            try { detail = TaskLog.ToText(new TaskLogPaths(), entry); }
+            catch { detail = entry.File ?? ""; }
+            var message = new List<string> { "detail", taskGeneration.ToString(), key, detail, "0" };
+            if (entry.Outputs != null)
+                foreach (var output in entry.Outputs) message.Add(output ?? "");
+            Emit(message.ToArray());
+            var timing = entry.Timing ? "1" : "0";
+            var total = entry.TotalMs;
+            var timeline = new List<string>
+            {
+                "timeline", taskGeneration.ToString(), key, total.ToString(),
+                (entry.Timing && total > 0) ? "1" : "0", timing, "1",
+                entry.PauseNote ? "1" : "0", entry.EndUnknown ? "1" : "0"
+            };
+            if (entry.Stages != null)
+            {
+                foreach (var stage in entry.Stages)
+                {
+                    timeline.Add(stage.Id.ToString());
+                    timeline.Add(stage.Parent.ToString());
+                    timeline.Add(stage.Name ?? "");
+                    timeline.Add(stage.StartMs.ToString());
+                    timeline.Add(stage.DurMs.ToString());
+                    timeline.Add(stage.Status ?? "");
+                    timeline.Add(stage.Kind ?? "");
+                }
+            }
+            Emit(timeline.ToArray());
         }
 
         private void EmitRules(string messageKey, string section, string text)
@@ -144,7 +227,28 @@ namespace SmartZip.Settings
                         break;
                     case "clear-log":
                         try { File.Delete(Path.Combine(appDir, "SmartZip.log")); } catch { }
+                        RenderTasks();
                         Emit("status", "已清空任务日志。");
+                        break;
+                    case "detail":
+                        HandleDetail(data.Length > 2 ? data[2] : "");
+                        break;
+                    case "open-output":
+                        if (data.Length > 2)
+                        {
+                            int idx;
+                            if (int.TryParse(data[2], out idx)) { /* 产物打开需要任务索引；当前仅保留状态提示 */ }
+                        }
+                        Emit("status", "任务窗口尚未迁移完整产物打开。");
+                        break;
+                    case "copy-task-path":
+                        Emit("status", "任务窗口尚未迁移路径复制。");
+                        break;
+                    case "retry-task":
+                    case "pause-task":
+                    case "resume-task":
+                    case "cancel-task":
+                        Emit("status", "这条任务记录已移出列表");
                         break;
                     case "open":
                         HandleOpen(data.Length > 1 ? data[1] : "");

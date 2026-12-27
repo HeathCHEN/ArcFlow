@@ -13,6 +13,8 @@ $tmp = [IO.Path]::GetFullPath($tmp)
 try {
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     Copy-Item -LiteralPath $exe, $core -Destination $tmp
+    $log = "[2026-01-01 00:00:00] C:\temp\demo.zip`n  结果: 成功`n  任务: TESTID1234 x`n  计时: 1`n  提交: 1`n  开始: 2`n  结束: 12`n  总耗时: 10`n  输入: C:\temp\demo.zip`n  产物: C:\temp\out\a.txt`n  - [0] 解压 <--> C:\temp\demo.zip`n  - 输出: 1 个文件 / 14 字节`n===== SmartZip log =====`n"
+    [IO.File]::WriteAllText((Join-Path $tmp 'SmartZip.log'), $log, (New-Object Text.UTF8Encoding($false)))
     $p = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList '--standalone' -WorkingDirectory $tmp -PassThru
     $window = $null
     for ($i = 0; $i -lt 40; $i++) {
@@ -38,6 +40,16 @@ try {
         if ($line -and $line.Line -match '=1$') { $saved = $true; break }
     }
     if (!$saved) { throw '设置未写入 SmartZip.ini' }
+    $taskNavCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, '打开任务列表')
+    $taskNav = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $taskNavCond)
+    if (!$taskNav) { throw '找不到「打开任务列表」按钮' }
+    $taskNav.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 700
+    $rowCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'C:\temp\demo.zip')
+    $row = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $rowCond)
+    if (!$row) { throw '任务列表未显示日志中的任务行' }
     $p.Refresh()
     if ($p.HasExited) { throw '保存后设置窗口异常退出' }
     $p.CloseMainWindow() | Out-Null
