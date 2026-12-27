@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Cli
@@ -60,9 +61,20 @@ namespace ArcFlow.Cli
             }
             var command = args[0];
             var rest = new List<string>();
-            for (var i = 1; i < args.Length; i++) rest.Add(args[i]);
+            var known = new HashSet<string> { "x", "xto", "xhere", "a", "o", "copy", "preview", "t", "plan", "list", "detect", "info" };
+            if (known.Contains(command))
+            {
+                for (var i = 1; i < args.Length; i++) rest.Add(args[i]);
+            }
+            else
+            {
+                command = "x";
+                for (var i = 0; i < args.Length; i++) rest.Add(args[i]);
+            }
             if (command == "detect")
                 return RunDetect(rest);
+            if (command == "x")
+                return RunExtract(rest);
             if (command == "info")
                 return RunInfo(rest);
             WriteStderr("SmartZip: ArcFlow CLI 尚未迁移命令：" + command + "\n");
@@ -217,6 +229,250 @@ namespace ArcFlow.Cli
                 WriteStderr("SmartZip: " + ex.Message + "\n");
                 return 1;
             }
+        }
+
+        private static bool ValidOutputName(string name)
+        {
+            return !Regex.IsMatch(name ?? "", "(?i)[<>:\"/\\\\|?*]|[ .]$|^(?:con|prn|aux|nul|conin\\$|conout\\$|com[0-9¹²³]|lpt[0-9¹²³])\\s*(?:\\.|$)");
+        }
+
+        private sealed class ExtractCliOptions
+        {
+            public string ResultPath = "";
+            public string OutputDir = "";
+            public bool OutputSource;
+            public string Layout = "";
+            public string FolderName = "";
+            public string Password = "";
+            public bool FolderOn;
+            public bool FolderSet;
+        }
+
+        private static int RunExtract(List<string> args)
+        {
+            var opts = new ExtractCliOptions();
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            var paths = new List<string>();
+            var allowed = new Dictionary<string, string>
+            {
+                { "nested", "off|single|top|all" }, { "folder", "on|off" }, { "notify", "on|off" },
+                { "open-folder", "on|off" }, { "mojibake", "on|off" }, { "source", "keep|delete|delete-if-password" },
+                { "copy-source", "keep|delete" }, { "fallback", "none|bsdtar|winrar|both" }, { "rules", "on|off" },
+                { "layout", "smart|archive-name|archive-file-name|direct" }, { "folder-name", "" }, { "output", "" },
+                { "result", "" }, { "copy-to", "" }, { "code-page", "" }, { "as-ext", "" }, { "rename-ext", "" },
+                { "exclude-ext", "" }, { "exclude-name", "" }, { "parallel", "" }, { "precheck", "on|off" }, { "password", "" }
+            };
+            var i = 0;
+            while (i < args.Count && args[i].StartsWith("--", StringComparison.Ordinal))
+            {
+                var arg = args[i++];
+                if (arg == "--") break;
+                var m = Regex.Match(arg, "^--([a-z-]+)=([^\"\\x00-\\x1F]+)$");
+                if (!m.Success || !allowed.ContainsKey(m.Groups[1].Value))
+                {
+                    WriteStderr("SmartZip: 无效的命令参数：" + arg + "\n");
+                    return 2;
+                }
+                var key = m.Groups[1].Value;
+                var value = m.Groups[2].Value;
+                var choices = allowed[key];
+                if (choices != "")
+                {
+                    value = value.ToLowerInvariant();
+                    if (Array.IndexOf(choices.Split('|'), value) < 0)
+                    {
+                        WriteStderr("SmartZip: --" + key + " 可选值：" + choices + "\n");
+                        return 2;
+                    }
+                }
+                if (key == "output")
+                {
+                    if (value == "source" && !opts.OutputSource) { opts.OutputSource = true; }
+                    else
+                    {
+                        if (!IsTaskPath(value))
+                        {
+                            WriteStderr("SmartZip: --output 需要绝对文件夹路径。\n");
+                            return 2;
+                        }
+                        if (!Directory.Exists(value))
+                        {
+                            WriteStderr("SmartZip: 输出文件夹不存在：" + value + "\n");
+                            return 2;
+                        }
+                        opts.OutputDir = value;
+                    }
+                }
+                else if (key == "copy-to")
+                {
+                    if (!(value == "off") && !IsTaskPath(value))
+                    {
+                        WriteStderr("SmartZip: --copy-to 需要绝对文件夹路径。\n");
+                        return 2;
+                    }
+                }
+                else if (key == "result")
+                {
+                    var parent = Path.GetDirectoryName(value) ?? "";
+                    var ext = Path.GetExtension(value).TrimStart('.');
+                    if (!IsTaskPath(value) || ext != "json" || !Directory.Exists(parent) || File.Exists(value))
+                    {
+                        WriteStderr("SmartZip: --result 需要尚不存在的 .json 绝对路径，且父目录须已存在。\n");
+                        return 2;
+                    }
+                    opts.ResultPath = value;
+                }
+                else if (key == "folder-name")
+                {
+                    if (!ValidOutputName(value))
+                    {
+                        WriteStderr("SmartZip: --folder-name 需要有效的单个文件名或文件夹名。\n");
+                        return 2;
+                    }
+                    opts.FolderName = value;
+                }
+                else if (key == "code-page")
+                {
+                    int cp;
+                    if (!Regex.IsMatch(value, "^[1-9]\\d{0,4}$") || !int.TryParse(value, out cp) || cp > 65535 || IsValidCodePage((uint)cp) == 0)
+                    {
+                        WriteStderr("SmartZip: --code-page 需要有效的代码页编号，例如 936。\n");
+                        return 2;
+                    }
+                }
+                else if (key == "parallel")
+                {
+                    int par;
+                    if (!Regex.IsMatch(value, "^\\d{1,2}$") || !int.TryParse(value, out par) || par > 64)
+                    {
+                        WriteStderr("SmartZip: --parallel 需要 0 到 64 的整数。\n");
+                        return 2;
+                    }
+                }
+                else if (key == "folder")
+                {
+                    opts.FolderSet = true;
+                    opts.FolderOn = value == "on";
+                }
+                else if (key == "layout")
+                {
+                    opts.Layout = value;
+                }
+                else if (key == "password")
+                {
+                    opts.Password = value;
+                }
+                values[key] = value;
+            }
+            for (var k = i; k < args.Count; k++) paths.Add(args[k]);
+            foreach (var arg in paths)
+            {
+                if (Regex.IsMatch(arg, "^--[a-z-]+=") && !File.Exists(arg)) 
+                {
+                    WriteStderr("SmartZip: 选项应写在文件路径之前：" + arg + "\n");
+                    return 2;
+                }
+            }
+            var sources = new List<string>();
+            foreach (var arg in paths)
+            {
+                if (File.Exists(arg)) sources.Add(Path.GetFullPath(arg));
+                else
+                {
+                    WriteStderr("SmartZip: 输入路径不存在：" + arg + "\n");
+                    return 2;
+                }
+            }
+            if (sources.Count == 0)
+            {
+                WriteStderr("SmartZip: 缺少输入路径或输入路径不存在。\n");
+                return 2;
+            }
+            try
+            {
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var outputDir = opts.OutputDir;
+                if (outputDir == "")
+                {
+                    var configTarget = config.ResolvePath("targetDir");
+                    outputDir = configTarget != "" ? configTarget : (Path.GetDirectoryName(sources[0]) ?? "");
+                }
+                if (opts.OutputSource) outputDir = Path.GetDirectoryName(sources[0]) ?? "";
+                if (!Directory.Exists(outputDir))
+                {
+                    WriteStderr("SmartZip: 输出文件夹不可用：" + outputDir + "\n");
+                    return 2;
+                }
+                var layout = opts.Layout;
+                if (layout == "")
+                    layout = (opts.FolderSet ? opts.FolderOn : config.GetBool("extractToSameNameFolder")) ? "archive-name" : "smart";
+                var zipDir = config.ResolvePath("zipDir");
+                var sevenZip = Path.Combine(zipDir, "7z.exe");
+                var tasks = new List<string>();
+                var okCount = 0;
+                var partialCount = 0;
+                var uniqueStatus = "";
+                foreach (var source in sources)
+                {
+                    var result = ExtractionService.Extract(new ExtractionRequest
+                    {
+                        Config = config, SourcePath = source, OutputDir = outputDir,
+                        Layout = layout, FolderName = opts.FolderName, Password = opts.Password,
+                        SevenZipExe = sevenZip
+                    });
+                    var taskStatus = result.Success ? "ok" : "failed";
+                    if (taskStatus == "ok") okCount++;
+                    tasks.Add(BuildExtractTaskJson(result, taskStatus));
+                    if (uniqueStatus == "") uniqueStatus = taskStatus;
+                    else if (uniqueStatus != taskStatus) uniqueStatus = "failed";
+                }
+                var status = okCount == tasks.Count ? "ok" : (okCount > 0 || partialCount > 0 ? "partial" : uniqueStatus);
+                var report = "{\"version\":1,\"command\":\"x\",\"status\":" + ArchiveDetect.JsonString(status)
+                    + ",\"tasks\":[" + string.Join(",", tasks.ToArray()) + "]}";
+                WriteStdout(report + "\n");
+                if (opts.ResultPath != "")
+                {
+                    var writeCode = FileIo.WriteResultFileAtomic(opts.ResultPath, report);
+                    if (writeCode != 0) return writeCode;
+                }
+                return status == "ok" ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("SmartZip: " + ex.Message + "\n");
+                return 1;
+            }
+        }
+
+        private static string JsonStringArray(List<string> values)
+        {
+            var sb = new StringBuilder("[");
+            for (var i = 0; i < values.Count; i++)
+            {
+                if (i > 0) sb.Append(",");
+                sb.Append(ArchiveDetect.JsonString(values[i]));
+            }
+            return sb.Append("]").ToString();
+        }
+
+        private static string BuildExtractTaskJson(ExtractionResult result, string status)
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\"status\":").Append(ArchiveDetect.JsonString(status))
+              .Append(",\"sources\":").Append(JsonStringArray(result.Sources))
+              .Append(",\"outputs\":").Append(JsonStringArray(result.Outputs))
+              .Append(",\"localOutputs\":").Append(JsonStringArray(result.LocalOutputs))
+              .Append(",\"copies\":[],\"errors\":[");
+            for (var i = 0; i < result.Errors.Count; i++)
+            {
+                if (i > 0) sb.Append(",");
+                sb.Append("{\"path\":").Append(ArchiveDetect.JsonString(result.Errors[i].Path))
+                  .Append(",\"message\":").Append(ArchiveDetect.JsonString(result.Errors[i].Message)).Append("}");
+            }
+            sb.Append("],\"skips\":[]}");
+            return sb.ToString();
         }
 
         private static List<string> LoadConfiguredExts()

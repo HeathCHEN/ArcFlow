@@ -52,6 +52,7 @@ namespace ArcFlow.Tests
             TestArchiveDetectSplit();
             TestArchiveDetectDetect();
             TestCliDetect();
+            TestCliExtract();
             TestZipProbe();
             TestPasswordLibrary();
             TestPasswordFilesAndMetadata();
@@ -440,6 +441,85 @@ namespace ArcFlow.Tests
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
+        private static void TestCliExtract()
+        {
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (!File.Exists(z7))
+            {
+                Check("cli extract skipped (7-Zip missing)", true);
+                return;
+            }
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Path.Combine(tmpDir, "app");
+            Directory.CreateDirectory(appDir);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var fx = Path.Combine(FixtureDir, "fixtures");
+
+            var out1 = Path.Combine(tmpDir, "out1");
+            Directory.CreateDirectory(out1);
+            var res1 = Path.Combine(tmpDir, "r1.json");
+            var r = RunProcess(exe, appDir, "x", "--output=" + out1, "--notify=off", "--open-folder=off", "--mojibake=off", "--result=" + res1, Path.Combine(fx, "sample.zip"));
+            Check("x sample exit/json", r.Exit == 0 && r.Err == "" && r.Out.StartsWith("{\"version\":1,\"command\":\"x\",\"status\":\"ok\",\"tasks\":[{\"status\":\"ok\",\"sources\":[") && r.Out.EndsWith("]}]}\n", StringComparison.Ordinal), "exit=" + r.Exit + " err=" + r.Err + " out=" + r.Out);
+            Check("x sample output", File.Exists(Path.Combine(out1, "a.txt")) && File.ReadAllText(Path.Combine(out1, "a.txt")).StartsWith("arcflow-test") && File.ReadAllText(res1, Encoding.UTF8).TrimEnd('\n') == r.Out.TrimEnd('\n'));
+            Check("x sample json fields", r.Out.Contains("\"outputs\":[\"" + Path.Combine(out1, "a.txt").Replace("\\", "\\\\") + "\"]") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out1, "a.txt").Replace("\\", "\\\\") + "\"]") && r.Out.Contains("\"errors\":[],\"skips\":[]"));
+
+            // Conflict numbering on second extraction.
+            var res1b = Path.Combine(tmpDir, "r1b.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out1, "--notify=off", "--open-folder=off", "--result=" + res1b, Path.Combine(fx, "sample.zip"));
+            Check("x conflict numbering", r.Exit == 0 && File.Exists(Path.Combine(out1, "a_1.txt")) && File.ReadAllText(res1b, Encoding.UTF8).Contains("a_1.txt"));
+
+            // Multi-file smart layout.
+            var out2 = Path.Combine(tmpDir, "out2");
+            Directory.CreateDirectory(out2);
+            var res2 = Path.Combine(tmpDir, "r2.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out2, "--notify=off", "--open-folder=off", "--result=" + res2, Path.Combine(fx, "multi.zip"));
+            Check("x multi smart", r.Exit == 0 && File.Exists(Path.Combine(out2, "a.txt")) && File.Exists(Path.Combine(out2, "b.txt")) && !Directory.Exists(Path.Combine(out2, "multi")) && r.Out.Contains("a.txt") && r.Out.Contains("b.txt"));
+
+            // Single top-level directory containing one file -> flattened to that file (SmartZip behavior).
+            var out3 = Path.Combine(tmpDir, "out3");
+            Directory.CreateDirectory(out3);
+            var res3 = Path.Combine(tmpDir, "r3.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out3, "--notify=off", "--open-folder=off", "--result=" + res3, Path.Combine(fx, "onedir.zip"));
+            Check("x onedir smart flatten", r.Exit == 0 && File.Exists(Path.Combine(out3, "c.txt")) && !Directory.Exists(Path.Combine(out3, "dir")) && File.ReadAllText(res3, Encoding.UTF8).Contains("c.txt"));
+
+            // Folder layouts.
+            var out4 = Path.Combine(tmpDir, "out4");
+            Directory.CreateDirectory(out4);
+            var res4 = Path.Combine(tmpDir, "r4.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out4, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + res4, Path.Combine(fx, "multi.zip"));
+            Check("x archive-name layout", r.Exit == 0 && Directory.Exists(Path.Combine(out4, "multi")) && File.Exists(Path.Combine(out4, "multi", "a.txt")) && File.Exists(Path.Combine(out4, "multi", "b.txt")) && r.Out.Contains("multi"));
+            r = RunProcess(exe, appDir, "x", "--output=" + out4, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + Path.Combine(tmpDir, "r4b.json"), Path.Combine(fx, "multi.zip"));
+            Check("x archive-name conflict", r.Exit == 0 && Directory.Exists(Path.Combine(out4, "multi_1")) && File.Exists(Path.Combine(out4, "multi_1", "a.txt")));
+
+            var out5 = Path.Combine(tmpDir, "out5");
+            Directory.CreateDirectory(out5);
+            r = RunProcess(exe, appDir, "x", "--output=" + out5, "--notify=off", "--open-folder=off", "--layout=archive-file-name", "--result=" + Path.Combine(tmpDir, "r5.json"), Path.Combine(fx, "multi.zip"));
+            Check("x archive-file-name layout", r.Exit == 0 && Directory.Exists(Path.Combine(out5, "multi.zip")) && File.Exists(Path.Combine(out5, "multi.zip", "a.txt")));
+
+            // Encrypted zip with --password.
+            var out6 = Path.Combine(tmpDir, "out6");
+            Directory.CreateDirectory(out6);
+            var res6 = Path.Combine(tmpDir, "r6.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out6, "--notify=off", "--open-folder=off", "--password=ArcFlowPass!", "--result=" + res6, Path.Combine(fx, "secret-aes.zip"));
+            Check("x encrypted aes with password", r.Exit == 0 && File.Exists(Path.Combine(out6, "secret.txt")) && File.ReadAllText(Path.Combine(out6, "secret.txt")).Contains("ArcFlow secret content"), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+            var out6b = Path.Combine(tmpDir, "out6b");
+            Directory.CreateDirectory(out6b);
+            r = RunProcess(exe, appDir, "x", "--output=" + out6b, "--notify=off", "--open-folder=off", "--password=wrong", "--result=" + Path.Combine(tmpDir, "r6b.json"), Path.Combine(fx, "secret-aes.zip"));
+            Check("x encrypted wrong password fails", r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"") && r.Out.Contains("\"errors\":["), "exit=" + r.Exit + " out=" + r.Out);
+
+            // CLI validation errors.
+            r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
+            Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
+            r = RunProcess(exe, appDir, "x", "--layout=bad", "--output=" + out1, Path.Combine(fx, "sample.zip"));
+            Check("x invalid layout choice", r.Exit == 2 && r.Err.Contains("SmartZip: --layout 可选值：smart|archive-name|archive-file-name|direct"), "exit=" + r.Exit + " err=" + r.Err);
+            r = RunProcess(exe, appDir, "x", "--output=" + out1, Path.Combine(tmpDir, "missing.zip"));
+            Check("x missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
         private sealed class CliResult
         {
             public int Exit;
@@ -447,13 +527,13 @@ namespace ArcFlow.Tests
             public string Err = "";
         }
 
-        private static CliResult RunCli(params string[] args)
+        private static CliResult RunProcess(string exe, string workingDir, params string[] args)
         {
-            var exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe");
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
                 Arguments = string.Join(" ", Array.ConvertAll(args, a => PathUtil.QuoteArg(a))),
+                WorkingDirectory = workingDir,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -468,6 +548,12 @@ namespace ArcFlow.Tests
                 p.WaitForExit();
                 return new CliResult { Exit = p.ExitCode, Out = stdout, Err = stderr };
             }
+        }
+
+        private static CliResult RunCli(params string[] args)
+        {
+            var exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe");
+            return RunProcess(exe, AppDomain.CurrentDomain.BaseDirectory, args);
         }
 
         private static void TestCliDetect()
