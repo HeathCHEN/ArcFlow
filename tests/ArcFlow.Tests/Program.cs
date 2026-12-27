@@ -454,7 +454,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(appDir);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\n", new UTF8Encoding(false));
             var exe = Path.Combine(appDir, "ArcFlow.exe");
             var fx = Path.Combine(FixtureDir, "fixtures");
 
@@ -526,6 +526,21 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(out8);
             r = RunProcess(exe2, appDir2, "x", "--output=" + out8, "--notify=off", "--open-folder=off", "--result=" + Path.Combine(tmpDir, "r8.json"), Path.Combine(fx, "secret-zipcrypto.zip"));
             Check("x reads zipcrypto password from ini library", r.Exit == 0 && File.Exists(Path.Combine(out8, "secret.txt")), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
+
+            // Nested extraction: default flattened final product, off keeps inner archive, folder layout keeps wrapper folder.
+            var out9 = Path.Combine(tmpDir, "out9");
+            Directory.CreateDirectory(out9);
+            var res9 = Path.Combine(tmpDir, "r9.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + out9, "--notify=off", "--open-folder=off", "--result=" + res9, Path.Combine(fx, "nested.zip"));
+            Check("x nested default", r.Exit == 0 && File.Exists(Path.Combine(out9, "deep.txt")) && !File.Exists(Path.Combine(out9, "inner.zip")) && !r.Out.Contains("inner.zip"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(out9)));
+            var out10 = Path.Combine(tmpDir, "out10");
+            Directory.CreateDirectory(out10);
+            r = RunProcess(exe, appDir, "x", "--output=" + out10, "--notify=off", "--open-folder=off", "--nested=off", "--result=" + Path.Combine(tmpDir, "r10.json"), Path.Combine(fx, "nested.zip"));
+            Check("x nested off", r.Exit == 0 && File.Exists(Path.Combine(out10, "inner.zip")) && !File.Exists(Path.Combine(out10, "deep.txt")), "exit=" + r.Exit + " files=" + string.Join(",", Directory.GetFileSystemEntries(out10)));
+            var out11 = Path.Combine(tmpDir, "out11");
+            Directory.CreateDirectory(out11);
+            r = RunProcess(exe, appDir, "x", "--output=" + out11, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + Path.Combine(tmpDir, "r11.json"), Path.Combine(fx, "nested.zip"));
+            Check("x nested folder layout", r.Exit == 0 && File.Exists(Path.Combine(out11, "nested", "deep.txt")) && !File.Exists(Path.Combine(out11, "nested", "inner.zip")) && r.Out.Contains(Path.Combine(out11, "nested").Replace("\\", "\\\\")) && !r.Out.Contains("deep.txt"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFiles(out11, "*", SearchOption.AllDirectories)));
 
             // CLI validation errors.
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));

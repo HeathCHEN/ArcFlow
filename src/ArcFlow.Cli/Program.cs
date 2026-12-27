@@ -246,6 +246,7 @@ namespace ArcFlow.Cli
             public string Password = "";
             public bool FolderOn;
             public bool FolderSet;
+            public string Nested = "";
         }
 
         private static int RunExtract(List<string> args)
@@ -354,6 +355,10 @@ namespace ArcFlow.Cli
                     opts.FolderSet = true;
                     opts.FolderOn = value == "on";
                 }
+                else if (key == "nested")
+                {
+                    opts.Nested = value;
+                }
                 else if (key == "layout")
                 {
                     opts.Layout = value;
@@ -408,6 +413,14 @@ namespace ArcFlow.Cli
                 var layout = opts.Layout;
                 if (layout == "")
                     layout = (opts.FolderSet ? opts.FolderOn : config.GetBool("extractToSameNameFolder")) ? "archive-name" : "smart";
+                var nesting = config.GetBool("nesting", false);
+                var nestingMuilt = config.GetBool("nestingMuilt", false);
+                if (opts.Nested != "")
+                {
+                    nesting = opts.Nested == "single" || opts.Nested == "all";
+                    nestingMuilt = opts.Nested == "top" || opts.Nested == "all";
+                }
+                var deleteIntermediate = config.GetBool("delIntermediate", true);
                 var zipDir = config.ResolvePath("zipDir");
                 var sevenZip = Path.Combine(zipDir, "7z.exe");
                 var tasks = new List<string>();
@@ -420,7 +433,8 @@ namespace ArcFlow.Cli
                     {
                         Config = config, SourcePath = source, OutputDir = outputDir,
                         Layout = layout, FolderName = opts.FolderName, Password = opts.Password,
-                        SevenZipExe = sevenZip
+                        SevenZipExe = sevenZip, Nesting = nesting, NestingMuilt = nestingMuilt,
+                        DeleteIntermediate = deleteIntermediate
                     });
                     var taskStatus = result.Success ? "ok" : "failed";
                     if (taskStatus == "ok") okCount++;

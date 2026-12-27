@@ -23,6 +23,9 @@ namespace ArcFlow.Core.Extraction
         public string SevenZipExe = "";
         public string SevenZipGExe = "";
         public VaultCredential Credential;
+        public bool Nesting;
+        public bool NestingMuilt;
+        public bool DeleteIntermediate = true;
         public Func<bool> Cancel;
     }
 
@@ -59,6 +62,16 @@ namespace ArcFlow.Core.Extraction
         public string DetectedFormat = "";
         public string Layout = "smart";
         public string FolderName = "";
+        public string OutputDir = "";
+        public bool IsNested;
+        public int NestingDepth;
+        public string OutputsPlanMode = "";
+        public List<string> OutputsPlanItems = new List<string>();
+        public string PrimaryOutput = "";
+        public bool PrimaryOutputIsDir;
+        public bool PrimarySingle;
+        public long OriginalSize;
+        public DateTime OriginalTime;
         public Func<bool> Cancel;
         public int TopLevelCount;
         public int FileCount;
@@ -93,11 +106,26 @@ namespace ArcFlow.Core.Extraction
 
         public void AddOutput(string path)
         {
-            if (string.IsNullOrEmpty(path)) return;
-            foreach (var p in Result.Outputs)
-                if (string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) return;
+            if (string.IsNullOrEmpty(path) || (!File.Exists(path) && !Directory.Exists(path))) return;
+            var full = Path.GetFullPath(path).TrimEnd('\\');
+            for (var i = 0; i < Result.Outputs.Count; i++)
+            {
+                var outPath = Result.Outputs[i];
+                var outFull = Path.GetFullPath(outPath).TrimEnd('\\');
+                if (string.Equals(outFull, full, StringComparison.OrdinalIgnoreCase)) return;
+                if (Directory.Exists(outPath) && full.StartsWith(outFull + "\\", StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+            if (Directory.Exists(path))
+            {
+                Result.Outputs.RemoveAll(p =>
+                {
+                    var pFull = Path.GetFullPath(p).TrimEnd('\\');
+                    return pFull.StartsWith(full + "\\", StringComparison.OrdinalIgnoreCase);
+                });
+            }
             Result.Outputs.Add(path);
-            Result.LocalOutputs.Add(path);
+            Result.LocalOutputs = new List<string>(Result.Outputs);
         }
 
         public void AddFailure(string path, string message)
@@ -342,14 +370,16 @@ namespace ArcFlow.Core.Extraction
             var single = frame.TopLevelCount == 1 || frame.FileCount == 1;
             if (!single)
             {
-                MoveDirectOutputs(frame.Archive, frame.TmpDir, Request.OutputDir);
+                var moved = MoveDirectOutputs(frame.Archive, frame.TmpDir, frame.OutputDir);
+                frame.OutputsPlanMode = "direct";
+                frame.OutputsPlanItems = moved;
                 return;
             }
             var source = frame.FileCount == frame.TopLevelCount ? frame.LastFile : frame.LastTopLevel;
             if (string.IsNullOrEmpty(source)) return;
             var isDir = Directory.Exists(source);
             var name = Path.GetFileName(source);
-            var dest = Path.Combine(Request.OutputDir, name);
+            var dest = Path.Combine(frame.OutputDir, name);
             var outFile = MoveItem(source, dest, isDir, false);
             if (string.Equals(outFile, source, StringComparison.OrdinalIgnoreCase))
             {
@@ -360,21 +390,28 @@ namespace ArcFlow.Core.Extraction
                 return;
             }
             AddOutput(outFile);
+            frame.PrimaryOutput = outFile;
+            frame.PrimaryOutputIsDir = isDir;
+            frame.PrimarySingle = true;
+            frame.OutputsPlanMode = "primary";
+            frame.OutputsPlanItems = new List<string> { outFile };
         }
 
         public void PlaceDirect(ExtractionFrameContext frame)
         {
-            MoveDirectOutputs(frame.Archive, frame.TmpDir, Request.OutputDir);
+            var moved = MoveDirectOutputs(frame.Archive, frame.TmpDir, frame.OutputDir);
+            frame.OutputsPlanMode = "direct";
+            frame.OutputsPlanItems = moved;
         }
 
         public void PlaceFolder(ExtractionFrameContext frame)
         {
             var folderName = ArchiveOutputFolderName(frame.DisplayPath, Request.Layout, Request.FolderName);
-            var archiveFolder = CreateNumberedFolder(Path.Combine(Request.OutputDir, folderName));
+            var archiveFolder = CreateNumberedFolder(Path.Combine(frame.OutputDir, folderName));
             if (archiveFolder == "")
             {
                 frame.Stop = true;
-                frame.FailReason = "无法创建同名文件夹：" + Request.OutputDir;
+                frame.FailReason = "无法创建同名文件夹：" + frame.OutputDir;
                 Result.ExitCode = -1;
                 AddFailure(frame.Archive, frame.FailReason);
                 return;
@@ -382,12 +419,13 @@ namespace ArcFlow.Core.Extraction
             var single = frame.TopLevelCount == 1 || frame.FileCount == 1;
             string source;
             bool isDir;
+            string outFile;
             if (single)
             {
                 source = frame.FileCount == frame.TopLevelCount ? frame.LastFile : frame.LastTopLevel;
                 isDir = Directory.Exists(source);
                 var dest = Path.Combine(archiveFolder, Path.GetFileName(source));
-                var outFile = MoveItem(source, dest, isDir, false);
+                outFile = MoveItem(source, dest, isDir, false);
                 if (string.Equals(outFile, source, StringComparison.OrdinalIgnoreCase))
                 {
                     try { Directory.Delete(archiveFolder, false); } catch { }
@@ -402,7 +440,7 @@ namespace ArcFlow.Core.Extraction
             {
                 source = frame.TmpDir;
                 isDir = true;
-                var outFile = MoveItem(source, archiveFolder, true, true);
+                outFile = MoveItem(source, archiveFolder, true, true);
                 if (string.Equals(outFile, source, StringComparison.OrdinalIgnoreCase))
                 {
                     try { Directory.Delete(archiveFolder, false); } catch { }
@@ -415,6 +453,11 @@ namespace ArcFlow.Core.Extraction
             }
             AddStep("移动: " + archiveFolder);
             AddOutput(archiveFolder);
+            frame.PrimaryOutput = outFile;
+            frame.PrimaryOutputIsDir = isDir;
+            frame.PrimarySingle = single;
+            frame.OutputsPlanMode = "primary";
+            frame.OutputsPlanItems = new List<string> { outFile };
         }
     }
 
@@ -445,8 +488,11 @@ namespace ArcFlow.Core.Extraction
                 var frame = ctx.NewFrame(request.SourcePath, request.SourcePath, tmpRoot, request.Cancel);
                 frame.Layout = request.Layout ?? "smart";
                 frame.FolderName = request.FolderName ?? "";
+                frame.OutputDir = request.OutputDir;
                 var pipeline = BuildPipeline();
                 pipeline.Run(ctx, frame, null);
+                ctx.Result.Outputs.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
+                ctx.Result.LocalOutputs.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
                 var ok = ctx.Result.Errors.Count == 0 && frame.ExtractSucceeded;
                 ctx.Result.Success = ok;
                 ctx.Result.Status = ok ? "ok" : "failed";
@@ -471,23 +517,24 @@ namespace ArcFlow.Core.Extraction
         private static Pipeline<ExtractionTaskContext, ExtractionFrameContext> BuildPipeline()
         {
             var p = new Pipeline<ExtractionTaskContext, ExtractionFrameContext>("extract");
+            p.Add("nested-mark", 1, NestedMarkDown, NestedMarkUp, (c, f) => f.IsNested);
             p.Add("frame-setup", 10, FrameSetupDown, FrameSetupUp);
             p.Add("archive-scan", 19, ArchiveScanDown);
             p.Add("embedded-extract", 22, ExtractDown);
             p.Add("output-rules", 28, OutputRulesDown);
             p.Add("layout-direct", 30, LayoutDirectDown, null, (c, f) => f.Layout == "direct");
-            p.Add("layout-folder", 30, LayoutFolderDown, null, (c, f) => f.Layout != "direct" && (f.Layout != "smart" || f.FolderName != ""));
-            p.Add("layout-smart", 30, LayoutSmartDown, null, (c, f) => f.Layout != "direct" && !(f.Layout != "smart" || f.FolderName != ""));
+            p.Add("layout-folder", 30, LayoutFolderDown, null, (c, f) => !f.IsNested && f.Layout != "direct" && (f.Layout != "smart" || f.FolderName != ""));
+            p.Add("layout-smart", 30, LayoutSmartDown, null, (c, f) => f.Layout != "direct" && (f.IsNested || !(f.Layout != "smart" || f.FolderName != "")));
+            p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => c.Request.Nesting || c.Request.NestingMuilt);
             return p;
         }
 
         private static void FrameSetupDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
-            frame.Layout = ctx.Request.Layout ?? "smart";
-            frame.FolderName = ctx.Request.FolderName ?? "";
             try
             {
-                if (Directory.Exists(frame.TmpDir)) Directory.Delete(frame.TmpDir, true);
+                frame.TmpDir = Path.Combine(frame.TmpRoot, "x");
+                if (Directory.Exists(frame.TmpRoot)) Directory.Delete(frame.TmpRoot, true);
                 Directory.CreateDirectory(frame.TmpDir);
             }
             catch (Exception ex)
@@ -636,6 +683,112 @@ namespace ArcFlow.Core.Extraction
         {
             if (frame.Stop || !frame.ExtractSucceeded) return;
             ctx.PlaceSmart(frame);
+        }
+
+        private static void NestedMarkDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            ctx.AddStep("嵌套: " + frame.Archive);
+            try
+            {
+                var fi = new FileInfo(frame.Archive);
+                if (fi.Exists)
+                {
+                    frame.OriginalSize = fi.Length;
+                    frame.OriginalTime = fi.LastWriteTime;
+                }
+            }
+            catch { }
+        }
+
+        private static void NestedMarkUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            ctx.AddStep("解压嵌套 <--> " + frame.Archive);
+            if (!ctx.Request.DeleteIntermediate || !frame.ExtractSucceeded) return;
+            try
+            {
+                if (!File.Exists(frame.Archive)) return;
+                var fi = new FileInfo(frame.Archive);
+                if (fi.Length == frame.OriginalSize && fi.LastWriteTime == frame.OriginalTime)
+                    File.Delete(frame.Archive);
+            }
+            catch { }
+        }
+
+        private static void NestedExpandDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            if (frame.OutputsPlanMode == "" || frame.Stop) return;
+            var depth = frame.NestingDepth + 1;
+            var candidates = new List<string>();
+            if (frame.OutputsPlanMode == "direct")
+            {
+                var count = frame.OutputsPlanItems.Count;
+                foreach (var path in frame.OutputsPlanItems)
+                {
+                    if (Directory.Exists(path))
+                    {
+                        if (count == 1 && ctx.Request.NestingMuilt)
+                        {
+                            try
+                            {
+                                foreach (var file in Directory.GetFiles(path))
+                                    candidates.Add(file);
+                            }
+                            catch { }
+                        }
+                    }
+                    else if (File.Exists(path))
+                    {
+                        if (count == 1 ? ctx.Request.Nesting : ctx.Request.NestingMuilt)
+                            candidates.Add(path);
+                    }
+                }
+            }
+            else if (frame.OutputsPlanItems.Count > 0)
+            {
+                var outFile = frame.OutputsPlanItems[0];
+                if (!frame.PrimaryOutputIsDir)
+                {
+                    if (ctx.Request.Nesting) candidates.Add(outFile);
+                }
+                else if (ctx.Request.NestingMuilt && Directory.Exists(outFile))
+                {
+                    try
+                    {
+                        foreach (var file in Directory.GetFiles(outFile))
+                            candidates.Add(file);
+                    }
+                    catch { }
+                }
+            }
+            foreach (var cand in candidates)
+            {
+                if (!File.Exists(cand)) continue;
+                if (depth > 8)
+                {
+                    ctx.AddStep("嵌套超过上限: " + cand);
+                    ctx.AddFailure(cand, "嵌套层数超过上限（8 层），未继续解压：" + Path.GetFileName(cand));
+                    continue;
+                }
+                var ext = Path.GetExtension(cand).TrimStart('.').ToLowerInvariant();
+                var isArchiveExt = ArchiveExtensions.IsArchiveExt(ext, ctx.Config.GetList("ext"));
+                if (!isArchiveExt && !ArchiveDetect.IsArchiveFile(cand) && ArchiveDetect.Volumes(cand).Kind == "single")
+                    continue;
+                var childTmp = Path.Combine(Path.GetTempPath(), "SmartZip-" + System.Diagnostics.Process.GetCurrentProcess().Id
+                    + "-" + Environment.TickCount + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                var child = new ExtractionFrameContext
+                {
+                    Archive = cand,
+                    DisplayPath = cand,
+                    TmpRoot = childTmp,
+                    IsNested = true,
+                    NestingDepth = depth,
+                    Layout = ctx.Request.Layout == "direct" ? "direct" : "smart",
+                    FolderName = "",
+                    OutputDir = Path.GetDirectoryName(cand) ?? "",
+                    Cancel = ctx.Request.Cancel
+                };
+                frame.Children.Add(child);
+            }
         }
     }
 }
