@@ -52,7 +52,7 @@ namespace ArcFlow.Core.Archives
     /// 分卷组检测（Volumes/InspectSplit）与完整 Detect 在下一阶段迁移。
     /// 无可变静态状态。
     /// </summary>
-    public static class ArchiveDetect
+    public static partial class ArchiveDetect
     {
         private static readonly byte[] Rar4Magic = { 0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00 };
         private static readonly byte[] Rar5Magic = { 0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00 };

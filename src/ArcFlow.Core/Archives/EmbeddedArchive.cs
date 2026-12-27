@@ -1340,6 +1340,8 @@ namespace ArcFlow.Core.Archives
             return table;
         }
 
+        internal static uint ComputeCrc32(byte[] buf, int start, int len) { return Crc32(buf, start, len); }
+
         private static uint Crc32(byte[] buf, int start, int len)
         {
             if (len < 1) return 0;

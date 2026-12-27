@@ -43,6 +43,7 @@ namespace ArcFlow.Tests
             TestEmbeddedArchive();
             TestEmbeddedSplitAndTail();
             TestArchiveDetectCore();
+            TestArchiveDetectSplit();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -333,6 +334,40 @@ namespace ArcFlow.Tests
             Check("sfx info", sfx != null && sfx.Found && sfx.Format == "ZIP" && sfx.Offset == overlay && sfx.End == peBytes.Length && sfx.EndKnown && !sfx.Encrypted && sfx.Sfx && sfx.SfxStub == "7-Zip SFX");
             Check("sfx archive file", ArchiveDetect.IsArchiveFile(sfxPath) && !ArchiveDetect.IsArchiveFile(junk));
             try { Directory.Delete(d, true); } catch { }
+        }
+
+        private static void TestArchiveDetectSplit()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures", "split");
+            var numFirst = Path.Combine(fx, "num.7z.001");
+            var rar1 = Path.Combine(fx, "part.part1.rar");
+            var rar2 = Path.Combine(fx, "part.part2.rar");
+
+            var vol = ArchiveDetect.Volumes(numFirst);
+            Check("numeric volume set", vol.Kind == "numeric" && vol.First == numFirst && vol.FirstExists && vol.IsFirst && vol.Complete && vol.Volumes.Count == 6 && vol.Missing.Count == 0 && vol.Zero.Count == 0, "kind=" + vol.Kind + " n=" + vol.Volumes.Count + " complete=" + vol.Complete);
+            var meta = ArchiveDetect.VolumeMetaOf(numFirst);
+            Check("numeric 7z meta", meta.Kind == "7z-split" && meta.Format == "7Z" && meta.IsVolume && meta.Index == 1 && meta.NeedsMore && meta.TotalBytes > new FileInfo(numFirst).Length);
+            var split = ArchiveDetect.InspectSplit(numFirst);
+            Check("numeric inspect split", split.IsVolume && split.Complete && split.Kind == "numeric" && split.First == numFirst && split.FirstExists && split.Format == "7Z" && split.Members.Count == 6 && split.Missing.Count == 0 && split.Reason == "" && split.Content.Format == "ZIP", "complete=" + split.Complete + " reason=" + split.Reason + " format=" + split.Format + " contentFormat=" + split.Content.Format);
+
+            vol = ArchiveDetect.Volumes(rar1);
+            Check("rar5 volume set first", vol.Kind == "rar-part" && vol.First == rar1 && vol.IsFirst && vol.Complete && vol.Volumes.Count == 8 && vol.Missing.Count == 0, "kind=" + vol.Kind + " n=" + vol.Volumes.Count + " complete=" + vol.Complete);
+            split = ArchiveDetect.InspectSplit(rar1);
+            Check("rar5 inspect split first", split.IsVolume && split.Complete && split.Kind == "rar5" && split.First == rar1 && split.FirstExists && split.Format == "RAR5" && split.Members.Count == 8 && split.Missing.Count == 0 && split.Reason == "" && split.Content.Format == "RAR5" && split.Content.IsVolume && split.Content.NeedsMoreVolumes, "complete=" + split.Complete + " reason=" + split.Reason + " content=" + split.Content.Format + " needsMore=" + split.Content.NeedsMoreVolumes);
+            split = ArchiveDetect.InspectSplit(rar2);
+            Check("rar5 inspect split second", split.IsVolume && split.Complete && split.Kind == "rar5" && split.First == rar1 && !split.Vol.IsFirst && split.Members.Count == 8, "first=" + split.First + " complete=" + split.Complete);
+
+            // Missing middle volume.
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            File.Copy(rar1, Path.Combine(tmpDir, "part.part1.rar"));
+            File.Copy(rar2, Path.Combine(tmpDir, "part.part2.rar"));
+            File.Copy(Path.Combine(fx, "part.part4.rar"), Path.Combine(tmpDir, "part.part4.rar"));
+            var missingSplit = ArchiveDetect.InspectSplit(Path.Combine(tmpDir, "part.part1.rar"));
+            Check("rar5 missing part detected", missingSplit.IsVolume && !missingSplit.Complete && missingSplit.Missing.Contains("part.part3.rar") && missingSplit.Reason.Contains("之后缺少后续分卷"), "missing=" + string.Join(",", missingSplit.Missing.ToArray()) + " reason=" + missingSplit.Reason);
+            try { Directory.Delete(tmpDir, true); } catch { }
+
+            var normal = ArchiveDetect.InspectSplit(Path.Combine(FixtureDir, "fixtures", "sample.zip"));
+            Check("single inspect split", !normal.IsVolume && normal.Kind == "single" && normal.FirstExists && normal.Format == "ZIP" && normal.First == Path.Combine(FixtureDir, "fixtures", "sample.zip"));
         }
 
         private static void TestConfigFreshParity()
