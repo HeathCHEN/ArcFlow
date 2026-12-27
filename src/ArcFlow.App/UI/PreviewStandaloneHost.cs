@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Execution;
 using ArcFlow.Core.Passwords;
 
 namespace SmartZip.Settings
@@ -166,6 +167,160 @@ namespace SmartZip.Settings
             Emit(message.ToArray());
         }
 
+        private string ActionDestination()
+        {
+            var destination = BuildDestination(currentArchive);
+            if (string.IsNullOrEmpty(destination)) destination = appDir;
+            Directory.CreateDirectory(destination);
+            return destination;
+        }
+
+        private static string UniquePath(string path)
+        {
+            if (!File.Exists(path) && !Directory.Exists(path)) return path;
+            var dir = Path.GetDirectoryName(path) ?? "";
+            var ext = Path.GetExtension(path);
+            var name = Path.GetFileNameWithoutExtension(path);
+            for (var i = 1; ; i++)
+            {
+                var candidate = Path.Combine(dir, name + "_" + i + ext);
+                if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+            }
+        }
+
+        private bool TryExtractEntries(string archive, IEnumerable<string> entries, string destination, out string error)
+        {
+            error = "";
+            var sevenZip = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
+            if (!File.Exists(sevenZip))
+            {
+                error = "找不到 7-Zip：" + sevenZip;
+                return false;
+            }
+            var attempts = new List<string> { "" };
+            var passwords = PasswordSession.Create(config, "", null);
+            var seen = new HashSet<string>(StringComparer.Ordinal) { "" };
+            foreach (var candidate in passwords.Candidates)
+                if (!string.IsNullOrEmpty(candidate) && seen.Add(candidate)) attempts.Add(candidate);
+            var entryList = new List<string>(entries);
+            var runner = new SevenZipRunner();
+            foreach (var password in attempts)
+            {
+                var args = "x -y -aoa -o" + QuoteArg(destination);
+                if (password != "") args += " " + QuoteArg("-p" + password);
+                args += " -- " + QuoteArg(archive);
+                foreach (var entry in entryList) args += " " + QuoteArg(entry);
+                string stdout, stderr;
+                var run = runner.RunCapture(sevenZip, args, true, out stdout, out stderr, null, null);
+                if (run.ExitCode == 0) return true;
+                error = !string.IsNullOrEmpty(stderr) && stderr.Trim() != "" ? stderr.Trim()
+                    : (!string.IsNullOrEmpty(stdout) && stdout.Trim() != "" ? stdout.Trim() : "7-Zip 退出码 " + run.ExitCode);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(error, "(?i)wrong password|encrypted|password"))
+                    break;
+            }
+            return false;
+        }
+
+        private void ExtractFileFromPreview(string[] data)
+        {
+            try
+            {
+                if (data.Length < 2) return;
+                var entryPath = data[1];
+                var displayName = data.Length > 2 ? data[2] : "";
+                var archive = data.Length > 3 && !string.IsNullOrEmpty(data[3]) ? data[3] : currentArchive;
+                var destination = ActionDestination();
+                var stage = Path.Combine(Path.GetTempPath(), "ArcFlow-extract-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + Environment.TickCount);
+                Directory.CreateDirectory(stage);
+                try
+                {
+                    string error;
+                    if (!TryExtractEntries(archive, new[] { entryPath }, stage, out error))
+                        throw new InvalidOperationException(error);
+                    var extracted = Path.Combine(stage, entryPath.Replace('/', '\\'));
+                    if (!File.Exists(extracted))
+                        extracted = Directory.GetFiles(stage, "*", SearchOption.AllDirectories).FirstOrDefault() ?? extracted;
+                    if (!File.Exists(extracted))
+                        throw new InvalidOperationException("7-Zip 未解出指定文件。");
+                    var fileName = !string.IsNullOrEmpty(displayName) ? displayName : Path.GetFileName(entryPath);
+                    var target = UniquePath(Path.Combine(destination, fileName));
+                    File.Move(extracted, target);
+                    Emit("status", "已解压此文件：" + target);
+                }
+                finally
+                {
+                    try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch { }
+                }
+            }
+            catch (Exception ex)
+            {
+                Emit("error", "解压此文件失败。\n" + ex.Message);
+            }
+        }
+
+        private void ExtractManyFromPreview(string[] data)
+        {
+            try
+            {
+                int count;
+                int.TryParse(data.Length > 1 ? data[1] : "0", out count);
+                if (count < 1) return;
+                var groups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                var index = 2;
+                for (var i = 0; i < count && index + 1 < data.Length; i++)
+                {
+                    var entry = data[index++];
+                    var archive = data[index++];
+                    if (entry == "") continue;
+                    if (string.IsNullOrEmpty(archive)) archive = currentArchive;
+                    List<string> list;
+                    if (!groups.TryGetValue(archive, out list)) { list = new List<string>(); groups[archive] = list; }
+                    list.Add(entry);
+                }
+                if (groups.Count == 0) return;
+                var destination = ActionDestination();
+                var total = 0;
+                foreach (var kv in groups)
+                {
+                    string error;
+                    if (!TryExtractEntries(kv.Key, kv.Value, destination, out error))
+                        throw new InvalidOperationException(error);
+                    total += kv.Value.Count;
+                }
+                Emit("status", "已解压 " + total + " 个文件到 " + destination);
+            }
+            catch (Exception ex)
+            {
+                Emit("error", "批量解压失败。\n" + ex.Message);
+            }
+        }
+
+        private void OpenFileFromPreview(string[] data)
+        {
+            try
+            {
+                if (data.Length < 2) return;
+                var entryPath = data[1];
+                var archive = data.Length > 3 && !string.IsNullOrEmpty(data[3]) ? data[3] : currentArchive;
+                var temp = Path.Combine(Path.GetTempPath(), "ArcFlow-open-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + Environment.TickCount);
+                Directory.CreateDirectory(temp);
+                string error;
+                if (!TryExtractEntries(archive, new[] { entryPath }, temp, out error))
+                    throw new InvalidOperationException(error);
+                var extracted = Path.Combine(temp, entryPath.Replace('/', '\\'));
+                if (!File.Exists(extracted))
+                    extracted = Directory.GetFiles(temp, "*", SearchOption.AllDirectories).FirstOrDefault() ?? extracted;
+                if (!File.Exists(extracted))
+                    throw new InvalidOperationException("7-Zip 未解出指定文件。");
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(extracted) { UseShellExecute = true });
+                Emit("status", "已打开：" + extracted);
+            }
+            catch (Exception ex)
+            {
+                Emit("error", "打开文件失败。\n" + ex.Message);
+            }
+        }
+
         private bool StartExtractProcess()
         {
             try
@@ -227,13 +382,17 @@ namespace SmartZip.Settings
                             Emit("error", "无法启动智能解压。");
                         break;
                     case "extract-file":
+                        ExtractFileFromPreview(data);
+                        break;
                     case "extract-many":
-                        Emit("status", "预览页按条目解压尚未迁移；可点击「智能解压」解压整个压缩包。");
+                        ExtractManyFromPreview(data);
                         break;
                     case "open-file":
+                        OpenFileFromPreview(data);
+                        break;
                     case "preview-inner":
                     case "more":
-                        Emit("state", "预览扩展功能尚未迁移", "内层压缩包预览/文件打开将在后续接入。", "", "1", "0", "1");
+                        Emit("status", "内层压缩包预览尚未迁移；可展开目录或勾选条目解压。");
                         break;
                     default:
                         break;

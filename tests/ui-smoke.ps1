@@ -107,6 +107,24 @@ try {
             [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')
         $treeItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $treeCond)
         if (!$treeItem) { throw '预览树未显示 a.txt' }
+        $treeItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 400
+        $oneCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, '解压此文件')))
+        $oneBtn = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $oneCond)
+        if (!$oneBtn -or !$oneBtn.Current.IsEnabled) { throw '预览「解压此文件」不可用' }
+        $oneBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $oneExtracted = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Test-Path -LiteralPath (Join-Path $outDir 'a.txt')) { $oneExtracted = $true; break }
+        }
+        if (!$oneExtracted) { throw '预览解压此文件未生成产物' }
+        Remove-Item -LiteralPath (Join-Path $outDir 'a.txt') -Force
         $extractCond = New-Object System.Windows.Automation.AndCondition(
             (New-Object System.Windows.Automation.PropertyCondition(
                 [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
