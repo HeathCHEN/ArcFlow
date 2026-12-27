@@ -859,6 +859,31 @@ namespace ArcFlow.Tests
             r = RunCli("detect", "--result=" + partialResult, Path.Combine(splitDir, "part.part1.rar"));
             Check("cli detect partial exit", r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && r.Out.Contains("\"complete\":false") && r.Out.Contains("\"missing\":[\"part.part3.rar\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
+            // Advanced detect options: verify / encoding / precheck / deep.
+            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            if (File.Exists(z7))
+            {
+                var appDir = Path.Combine(tmpDir, "appdetect");
+                Directory.CreateDirectory(appDir);
+                File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
+                File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+                File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+                var exe = Path.Combine(appDir, "ArcFlow.exe");
+                var preDir = Path.Combine(tmpDir, "pd");
+                Directory.CreateDirectory(preDir);
+                r = RunProcess(exe, appDir, "detect", "--verify=on", "--encoding=on", "--precheck=on", "--precheck-dir=" + preDir, Path.Combine(fx, "sample.zip"), Path.Combine(fx, "nested.zip"));
+                Check("detect advanced exit", r.Exit == 0 && r.Err == "", "exit=" + r.Exit + " err=" + r.Err);
+                Check("detect advanced verify", r.Out.Contains("\"verify\":{\"checked\":true,\"ok\":true,\"reason\":\"\",\"warning\":\"\",\"encrypted\":false,\"corrupt\":false,\"invalid\":false,\"incomplete\":false,\"missing\":[],\"volumes\":1,\"size\":158,\"code\":0}"));
+                Check("detect advanced encoding", r.Out.Contains("\"encoding\":{\"checked\":true,\"readable\":true,\"locked\":false,\"encrypted\":false,\"incomplete\":false,\"garbled\":false,\"codePage\":\"\",\"detectedCodePage\":\"\",\"recommendedCodePage\":\"\",\"entries\":1,\"reason\":\"未发现疑似乱码文件名\"}"));
+                Check("detect advanced precheck", r.Out.Contains("\"precheck\":{\"checked\":true,\"enough\":true,\"needBytes\":14,\"conflicts\":0,\"targetDir\":\"" + preDir.Replace("\\", "\\\\") + "\"") && r.Out.Contains("\"needBytes\":164,\"conflicts\":0,\"targetDir\":\"" + preDir.Replace("\\", "\\\\") + "\""));
+                Check("detect advanced order", r.Out.IndexOf("\"verify\":", StringComparison.Ordinal) < r.Out.IndexOf("\"encoding\":", StringComparison.Ordinal) && r.Out.IndexOf("\"encoding\":", StringComparison.Ordinal) < r.Out.IndexOf("\"precheck\":", StringComparison.Ordinal));
+
+                r = RunProcess(exe, appDir, "detect", "--deep=on", Path.Combine(fx, "nested.zip"), Path.Combine(fx, "sample.zip"));
+                Check("detect deep nested", r.Exit == 0 && r.Out.Contains("\"nested\":{\"checked\":true,\"readable\":true,\"count\":1,\"truncated\":false,\"entries\":[{\"path\":\"inner.zip\",\"name\":\"inner.zip\",\"extension\":\"zip\",\"size\":164,\"encrypted\":false,\"formatHint\":\"ZIP\"}],\"reason\":\"发现 1 个名称像压缩包的嵌套条目（仅按扩展名识别，未解包）\"}") && r.Out.Contains("\"nested\":{\"checked\":true,\"readable\":true,\"count\":0,\"truncated\":false,\"entries\":[],\"reason\":\"未发现名称像压缩包的嵌套条目\"}"), "exit=" + r.Exit + " out=" + r.Out);
+
+                r = RunProcess(exe, appDir, "detect", "--verify=on", "--encoding=on", "--password=ArcFlowPass!", Path.Combine(fx, "secret-aes.zip"));
+                Check("detect advanced encrypted", r.Exit == 0 && r.Out.Contains("\"verify\":{\"checked\":true,\"ok\":true") && r.Out.Contains("\"encoding\":{\"checked\":true,\"readable\":true,\"locked\":false,\"encrypted\":true,\"incomplete\":false,\"garbled\":false,\"codePage\":\"\",\"detectedCodePage\":\"\",\"recommendedCodePage\":\"\",\"entries\":1"), "exit=" + r.Exit + " out=" + r.Out);
+            }
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

@@ -2,6 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
+using ArcFlow.Core.Execution;
+using ArcFlow.Core.Mojibake;
+using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Util;
+using ArcFlow.Core.Verification;
 
 namespace ArcFlow.Core.Archives
 {
@@ -14,6 +20,92 @@ namespace ArcFlow.Core.Archives
         public string PrecheckDir = "";
         public string CodePage = "";
         public List<string> ConfiguredExts;
+        public ArcFlow.Core.Passwords.PasswordSession Passwords;
+        public string SevenZipExe = "";
+    }
+
+    public sealed class DetectVerifyInfo
+    {
+        public bool Checked;
+        public bool Ok;
+        public string Reason = "";
+        public string Warning = "";
+        public bool Encrypted;
+        public bool Corrupt;
+        public bool Invalid;
+        public bool Incomplete;
+        public List<string> Missing = new List<string>();
+        public int Volumes;
+        public long Size;
+        public int Code = -1;
+    }
+
+    public sealed class DetectEncodingInfo
+    {
+        public bool Checked;
+        public bool Readable;
+        public bool Locked;
+        public bool Encrypted;
+        public bool Incomplete;
+        public bool Garbled;
+        public string CodePage = "";
+        public string DetectedCodePage = "";
+        public string RecommendedCodePage = "";
+        public int Entries;
+        public string Reason = "";
+    }
+
+    public sealed class DetectPrecheckInfo
+    {
+        public bool Checked;
+        public bool Ok;
+        public bool Enough;
+        public long NeedBytes;
+        public int Conflicts;
+        public string TargetDir = "";
+        public long TargetFreeBytes;
+        public string TempDir = "";
+        public long TempFreeBytes;
+        public string Reason = "";
+    }
+
+    public sealed class DetectNestedEntry
+    {
+        public string Path = "";
+        public string Name = "";
+        public string Extension = "";
+        public long Size;
+        public bool Encrypted;
+        public string FormatHint = "";
+    }
+
+    public sealed class DetectNestedInfo
+    {
+        public bool Checked;
+        public bool Readable;
+        public int Count;
+        public bool Truncated;
+        public List<DetectNestedEntry> Entries = new List<DetectNestedEntry>();
+        public string Reason = "";
+    }
+
+    internal sealed class DetectListingEntry
+    {
+        public string Path = "";
+        public bool Folder;
+        public long Size;
+        public bool Encrypted;
+    }
+
+    internal sealed class DetectListingData
+    {
+        public bool Readable;
+        public bool Locked;
+        public bool Encrypted;
+        public bool Incomplete;
+        public int ExitCode = -1;
+        public string Error = "";
+        public List<DetectListingEntry> Entries = new List<DetectListingEntry>();
     }
 
     public sealed class DetectError
@@ -61,6 +153,10 @@ namespace ArcFlow.Core.Archives
         public string SfxStub = "";
         public DetectSplitInfo Split = new DetectSplitInfo();
         public EmbeddedInfo Embedded = new EmbeddedInfo();
+        public DetectVerifyInfo Verify;
+        public DetectEncodingInfo Encoding;
+        public DetectPrecheckInfo Precheck;
+        public DetectNestedInfo Nested;
         public string Reason = "";
         public List<DetectError> Errors = new List<DetectError>();
     }
@@ -299,9 +395,300 @@ namespace ArcFlow.Core.Archives
             else
                 reason = "未识别为压缩包，未发现内嵌压缩包";
 
+            if (options.Encoding || options.Deep)
+            {
+                var listingTarget = (isVol && vol.FirstExists) ? vol.First
+                    : ((splitRaw.FirstExists && !string.IsNullOrEmpty(splitRaw.First)) ? splitRaw.First : path);
+                var listing = ReadDetectListing(options.SevenZipExe, listingTarget, options.Passwords);
+                if (options.Encoding) item.Encoding = BuildEncodingInfo(listing, options.CodePage);
+                if (options.Deep) item.Nested = BuildNestedInfo(listing);
+            }
+            if (options.Verify)
+            {
+                item.Verify = BuildVerifyInfo(path, options);
+                if (!item.Verify.Ok)
+                {
+                    if (status == "ok") status = "partial";
+                    if (reason == "" || isVol) reason = item.Verify.Reason;
+                    item.Errors.Add(new DetectError { Path = path, Message = item.Verify.Reason });
+                }
+            }
+            if (options.Precheck)
+            {
+                var archivePath = (splitRaw.FirstExists && !string.IsNullOrEmpty(splitRaw.First)) ? splitRaw.First : path;
+                item.Precheck = BuildPrecheckInfo(archivePath, options);
+                if (item.Precheck.Checked && !item.Precheck.Enough)
+                {
+                    if (status == "ok") status = "partial";
+                    if (reason == "" || isVol) reason = item.Precheck.Reason;
+                    item.Errors.Add(new DetectError { Path = path, Message = item.Precheck.Reason });
+                }
+            }
+
             item.Status = status;
             item.Reason = reason;
             return item;
+        }
+
+        private static DetectListingData ReadDetectListing(string sevenZipExe, string target, PasswordSession passwords)
+        {
+            var data = new DetectListingData();
+            if (string.IsNullOrEmpty(sevenZipExe) || !File.Exists(sevenZipExe))
+            {
+                data.Error = "无法读取压缩包目录";
+                return data;
+            }
+            var attempts = new List<string> { "" };
+            if (passwords != null)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal) { "" };
+                foreach (var p in passwords.Candidates)
+                    if (!string.IsNullOrEmpty(p) && seen.Add(p)) attempts.Add(p);
+            }
+            var runner = new SevenZipRunner();
+            DetectListingData last = null;
+            foreach (var pw in attempts)
+            {
+                string stdout, stderr;
+                var run = runner.RunCapture(sevenZipExe,
+                    "l -slt -bsp1 " + PathUtil.QuoteArg("-p" + pw) + " " + PathUtil.QuoteArg(target),
+                    true, out stdout, out stderr, null, null);
+                var current = new DetectListingData { ExitCode = run.ExitCode };
+                var combined = (stdout ?? "") + "\n" + (stderr ?? "");
+                current.Locked = Regex.IsMatch(combined, "(?i)wrong password|can not open encrypted archive|cannot open encrypted archive|enter password|encrypted archive");
+                current.Incomplete = Regex.IsMatch(combined, "(?i)unexpected end of archive|missing volume");
+                if (run.ExitCode == 0)
+                {
+                    ParseDetectListing(stdout ?? "", current);
+                    current.Readable = true;
+                }
+                else
+                {
+                    current.Error = !string.IsNullOrEmpty(stderr) && stderr.Trim() != "" ? stderr.Trim()
+                        : "无法读取压缩包目录";
+                }
+                last = current;
+                if (current.Readable && !current.Locked)
+                {
+                    data = current;
+                    break;
+                }
+            }
+            if (last != null && (!data.Readable || data.Locked)) data = last;
+            return data;
+        }
+
+        private static void ParseDetectListing(string text, DetectListingData data)
+        {
+            var inEntries = false;
+            DetectListingEntry current = null;
+            foreach (var raw in (text ?? "").Split('\n'))
+            {
+                var line = raw.TrimEnd('\r');
+                if (line == "----------") { inEntries = true; continue; }
+                if (!inEntries) continue;
+                if (line.StartsWith("Path = ", StringComparison.Ordinal))
+                {
+                    if (current != null && current.Path != "") data.Entries.Add(current);
+                    current = new DetectListingEntry { Path = line.Substring(7) };
+                }
+                else if (current != null && line.StartsWith("Folder = ", StringComparison.Ordinal))
+                {
+                    current.Folder = line.Substring(9).Trim() == "+";
+                }
+                else if (current != null && line.StartsWith("Size = ", StringComparison.Ordinal))
+                {
+                    long size;
+                    long.TryParse(line.Substring(7).Trim(), out size);
+                    current.Size = size;
+                }
+                else if (current != null && line.StartsWith("Encrypted = ", StringComparison.Ordinal))
+                {
+                    current.Encrypted = line.Substring(12).Trim() == "+";
+                }
+            }
+            if (current != null && current.Path != "") data.Entries.Add(current);
+            foreach (var entry in data.Entries)
+                if (entry.Encrypted) data.Encrypted = true;
+        }
+
+        private static DetectEncodingInfo BuildEncodingInfo(DetectListingData listing, string requestedCodePage)
+        {
+            var info = new DetectEncodingInfo { Checked = true, CodePage = requestedCodePage ?? "" };
+            if (listing == null || !listing.Readable)
+            {
+                info.Locked = listing != null && listing.Locked;
+                info.Encrypted = listing != null && listing.Encrypted;
+                info.Incomplete = listing != null && listing.Incomplete;
+                if (info.Locked)
+                    info.Reason = "压缩包已加密，需要密码（可用 --password=... 或密码库）";
+                else
+                    info.Reason = listing != null && !string.IsNullOrEmpty(listing.Error) ? listing.Error : "无法读取压缩包目录";
+                return info;
+            }
+            info.Locked = listing.Locked;
+            info.Encrypted = listing.Encrypted;
+            info.Incomplete = listing.Incomplete;
+            if (listing.Locked)
+            {
+                info.Reason = "压缩包已加密，需要密码（可用 --password=... 或密码库）";
+                return info;
+            }
+            info.Readable = true;
+            info.Entries = listing.Entries.Count;
+            var garbled = false;
+            foreach (var entry in listing.Entries)
+                if (MojibakeService.IsGarbledName(Path.GetFileName((entry.Path ?? "").Replace('/', '\\'))))
+                { garbled = true; break; }
+            info.Garbled = garbled;
+            if (garbled)
+            {
+                info.Reason = (requestedCodePage ?? "") == ""
+                    ? "检测到疑似 GBK 乱码文件名；未能通过 UTF-8 重试修复，可尝试其它 --code-page"
+                    : "列表仍含疑似 GBK 乱码文件名，可尝试其它 --code-page";
+            }
+            else info.Reason = "未发现疑似乱码文件名";
+            return info;
+        }
+
+        private static DetectNestedInfo BuildNestedInfo(DetectListingData listing)
+        {
+            var info = new DetectNestedInfo { Checked = true };
+            if (listing == null || !listing.Readable || listing.Locked)
+            {
+                if (listing != null && listing.Locked)
+                    info.Reason = "压缩包已加密，需要密码（可用 --password=... 或密码库）";
+                else if (listing != null && !string.IsNullOrEmpty(listing.Error) && !listing.Readable)
+                    info.Reason = listing.Error;
+                else info.Reason = "无法读取压缩包目录（不是压缩包、格式不支持或文件已损坏）";
+                return info;
+            }
+            info.Readable = true;
+            const int limit = 200;
+            foreach (var entry in listing.Entries)
+            {
+                if (entry.Folder) continue;
+                var norm = (entry.Path ?? "").Replace('/', '\\');
+                var ext = Path.GetExtension(norm).TrimStart('.').ToLowerInvariant();
+                if (!ArchiveExtensions.IsArchiveExt(ext)) continue;
+                if (info.Entries.Count >= limit) { info.Truncated = true; break; }
+                info.Entries.Add(new DetectNestedEntry
+                {
+                    Path = entry.Path, Name = Path.GetFileName(norm), Extension = ext,
+                    Size = entry.Size, Encrypted = entry.Encrypted, FormatHint = ExpectedFormatForExt(ext)
+                });
+            }
+            info.Count = info.Entries.Count;
+            info.Reason = info.Count > 0
+                ? "发现 " + info.Count + " 个名称像压缩包的嵌套条目（仅按扩展名识别，未解包）"
+                : "未发现名称像压缩包的嵌套条目";
+            return info;
+        }
+
+        private static DetectVerifyInfo BuildVerifyInfo(string path, DetectOptions options)
+        {
+            var info = new DetectVerifyInfo { Checked = true };
+            var passwords = options.Passwords ?? PasswordSession.Create(null, "");
+            var service = new ArchiveCheckService(null, passwords, options.SevenZipExe, null);
+            var result = service.Check(path);
+            info.Ok = result.Ok;
+            info.Reason = result.Reason ?? "";
+            info.Warning = result.Warning ?? "";
+            info.Encrypted = result.Encrypted;
+            info.Corrupt = result.Corrupt;
+            info.Invalid = result.Invalid;
+            info.Incomplete = result.Incomplete;
+            info.Missing = new List<string>(result.Missing);
+            info.Volumes = result.Volumes;
+            info.Size = result.Size;
+            info.Code = result.Code;
+            return info;
+        }
+
+        private static long DetectFreeBytes(string path)
+        {
+            try
+            {
+                var root = Path.GetPathRoot(Path.GetFullPath(path));
+                if (string.IsNullOrEmpty(root)) return 0;
+                return new DriveInfo(root).AvailableFreeSpace;
+            }
+            catch { return 0; }
+        }
+
+        private static DetectPrecheckInfo BuildPrecheckInfo(string archivePath, DetectOptions options)
+        {
+            var info = new DetectPrecheckInfo
+            {
+                Checked = false, Ok = false, Enough = false, NeedBytes = 0, Conflicts = 0,
+                TargetDir = options.PrecheckDir != "" ? options.PrecheckDir : Directory.GetCurrentDirectory(),
+                TempDir = Path.GetTempPath().TrimEnd('\\', '/')
+            };
+            if (string.IsNullOrEmpty(archivePath) || !File.Exists(archivePath) || Directory.Exists(archivePath))
+            {
+                info.Reason = "路径不存在或不是文件";
+                return info;
+            }
+            if (info.TargetDir.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                info.Reason = "UNC 路径无法查询剩余空间";
+                return info;
+            }
+            if (string.IsNullOrEmpty(options.SevenZipExe) || !File.Exists(options.SevenZipExe))
+            {
+                info.Reason = "无法估算解压大小：找不到 7-Zip";
+                return info;
+            }
+            string stdout, stderr;
+            var runner = new SevenZipRunner();
+            runner.RunCapture(options.SevenZipExe,
+                "l -slt " + PathUtil.QuoteArg("-p") + " " + PathUtil.QuoteArg(archivePath),
+                true, out stdout, out stderr, null, null);
+            long size = 0;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var inEntries = false;
+            foreach (var raw in (stdout ?? "").Split('\n'))
+            {
+                var line = raw.TrimEnd('\r');
+                if (line == "----------") { inEntries = true; continue; }
+                if (!inEntries) continue;
+                var sm = Regex.Match(line, "^Size = (\\d+)$");
+                if (sm.Success)
+                {
+                    long v;
+                    if (long.TryParse(sm.Groups[1].Value, out v)) size += v;
+                    continue;
+                }
+                var pm = Regex.Match(line, "^Path = (.+)$");
+                if (pm.Success)
+                {
+                    var p = pm.Groups[1].Value;
+                    var idx = p.IndexOf('\\');
+                    var name = idx >= 0 ? p.Substring(0, idx) : p;
+                    if (name != "") names.Add(name);
+                }
+            }
+            if (size <= 0)
+            {
+                info.Reason = "未获取到解压后大小（可能为空包、无法读取或需要密码）";
+                return info;
+            }
+            var targetFree = DetectFreeBytes(info.TargetDir);
+            var tempFree = DetectFreeBytes(info.TempDir);
+            var conflicts = 0;
+            foreach (var name in names)
+                if (File.Exists(Path.Combine(info.TargetDir, name)) || Directory.Exists(Path.Combine(info.TargetDir, name)))
+                    conflicts++;
+            info.Checked = true;
+            info.Ok = true;
+            info.NeedBytes = size;
+            info.Conflicts = conflicts;
+            info.TargetFreeBytes = targetFree;
+            info.TempFreeBytes = tempFree;
+            info.Enough = targetFree >= size * 1.02 && tempFree >= size * 1.02;
+            if (!info.Enough)
+                info.Reason = "磁盘空间可能不足（目标盘或临时盘剩余空间小于预计解压大小的 1.02 倍）";
+            return info;
         }
 
         public static string ToDetectItemJson(ArchiveDetectItem item)
@@ -346,7 +733,72 @@ namespace ArcFlow.Core.Archives
               .Append(",\"damaged\":").Append(item.Embedded.Damaged)
               .Append(",\"failure\":").Append(JsonString(item.Embedded.Failure))
               .Append(",\"reason\":").Append(JsonString(item.Embedded.Reason))
-              .Append("},\"reason\":").Append(JsonString(item.Reason))
+              .Append("}");
+            if (item.Verify != null)
+            {
+                sb.Append(",\"verify\":{\"checked\":").Append(item.Verify.Checked ? "true" : "false")
+                  .Append(",\"ok\":").Append(item.Verify.Ok ? "true" : "false")
+                  .Append(",\"reason\":").Append(JsonString(item.Verify.Reason))
+                  .Append(",\"warning\":").Append(JsonString(item.Verify.Warning))
+                  .Append(",\"encrypted\":").Append(item.Verify.Encrypted ? "true" : "false")
+                  .Append(",\"corrupt\":").Append(item.Verify.Corrupt ? "true" : "false")
+                  .Append(",\"invalid\":").Append(item.Verify.Invalid ? "true" : "false")
+                  .Append(",\"incomplete\":").Append(item.Verify.Incomplete ? "true" : "false")
+                  .Append(",\"missing\":").Append(JsonArray(item.Verify.Missing))
+                  .Append(",\"volumes\":").Append(item.Verify.Volumes)
+                  .Append(",\"size\":").Append(item.Verify.Size)
+                  .Append(",\"code\":").Append(item.Verify.Code)
+                  .Append("}");
+            }
+            if (item.Encoding != null)
+            {
+                sb.Append(",\"encoding\":{\"checked\":").Append(item.Encoding.Checked ? "true" : "false")
+                  .Append(",\"readable\":").Append(item.Encoding.Readable ? "true" : "false")
+                  .Append(",\"locked\":").Append(item.Encoding.Locked ? "true" : "false")
+                  .Append(",\"encrypted\":").Append(item.Encoding.Encrypted ? "true" : "false")
+                  .Append(",\"incomplete\":").Append(item.Encoding.Incomplete ? "true" : "false")
+                  .Append(",\"garbled\":").Append(item.Encoding.Garbled ? "true" : "false")
+                  .Append(",\"codePage\":").Append(JsonString(item.Encoding.CodePage))
+                  .Append(",\"detectedCodePage\":").Append(JsonString(item.Encoding.DetectedCodePage))
+                  .Append(",\"recommendedCodePage\":").Append(JsonString(item.Encoding.RecommendedCodePage))
+                  .Append(",\"entries\":").Append(item.Encoding.Entries)
+                  .Append(",\"reason\":").Append(JsonString(item.Encoding.Reason))
+                  .Append("}");
+            }
+            if (item.Precheck != null)
+            {
+                sb.Append(",\"precheck\":{\"checked\":").Append(item.Precheck.Checked ? "true" : "false")
+                  .Append(",\"enough\":").Append(item.Precheck.Enough ? "true" : "false")
+                  .Append(",\"needBytes\":").Append(item.Precheck.NeedBytes)
+                  .Append(",\"conflicts\":").Append(item.Precheck.Conflicts)
+                  .Append(",\"targetDir\":").Append(JsonString(item.Precheck.TargetDir))
+                  .Append(",\"targetFreeBytes\":").Append(item.Precheck.TargetFreeBytes)
+                  .Append(",\"tempDir\":").Append(JsonString(item.Precheck.TempDir))
+                  .Append(",\"tempFreeBytes\":").Append(item.Precheck.TempFreeBytes)
+                  .Append(",\"reason\":").Append(JsonString(item.Precheck.Reason))
+                  .Append("}");
+            }
+            if (item.Nested != null)
+            {
+                sb.Append(",\"nested\":{\"checked\":").Append(item.Nested.Checked ? "true" : "false")
+                  .Append(",\"readable\":").Append(item.Nested.Readable ? "true" : "false")
+                  .Append(",\"count\":").Append(item.Nested.Count)
+                  .Append(",\"truncated\":").Append(item.Nested.Truncated ? "true" : "false")
+                  .Append(",\"entries\":[");
+                for (var ni = 0; ni < item.Nested.Entries.Count; ni++)
+                {
+                    if (ni > 0) sb.Append(",");
+                    var ne = item.Nested.Entries[ni];
+                    sb.Append("{\"path\":").Append(JsonString(ne.Path))
+                      .Append(",\"name\":").Append(JsonString(ne.Name))
+                      .Append(",\"extension\":").Append(JsonString(ne.Extension))
+                      .Append(",\"size\":").Append(ne.Size)
+                      .Append(",\"encrypted\":").Append(ne.Encrypted ? "true" : "false")
+                      .Append(",\"formatHint\":").Append(JsonString(ne.FormatHint)).Append("}");
+                }
+                sb.Append("],\"reason\":").Append(JsonString(item.Nested.Reason)).Append("}");
+            }
+            sb.Append(",\"reason\":").Append(JsonString(item.Reason))
               .Append(",\"errors\":[");
             for (var i = 0; i < item.Errors.Count; i++)
             {

@@ -50,6 +50,7 @@ namespace ArcFlow.Cli
             public string ResultPath = "";
             public string PrecheckDir = "";
             public string CodePage = "";
+            public string Password = "";
             public bool Verify;
             public bool Encoding;
             public bool Precheck;
@@ -170,6 +171,10 @@ namespace ArcFlow.Cli
                     }
                     opts.CodePage = value;
                 }
+                else if (key == "password")
+                {
+                    opts.Password = value;
+                }
             }
             for (var k = i; k < args.Count; k++) paths.Add(args[k]);
             foreach (var arg in paths)
@@ -206,11 +211,17 @@ namespace ArcFlow.Cli
             try
             {
                 var configuredExts = LoadConfiguredExts();
+                var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                var appDir = Path.GetDirectoryName(exePath) ?? "";
+                var config = ConfigService.Open(Path.Combine(appDir, "SmartZip.ini"), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var zipDir = config.ResolvePath("zipDir");
+                var sevenZip = Path.Combine(zipDir, "7z.exe");
+                var passwords = PasswordSession.Create(config, opts.Password, null);
                 var options = new DetectOptions
                 {
                     Verify = opts.Verify, Encoding = opts.Encoding, Precheck = opts.Precheck,
                     PrecheckDir = opts.PrecheckDir, Deep = opts.Deep, CodePage = opts.CodePage,
-                    ConfiguredExts = configuredExts
+                    ConfiguredExts = configuredExts, Passwords = passwords, SevenZipExe = sevenZip
                 };
                 var itemJson = new List<string>();
                 var okCount = 0;
