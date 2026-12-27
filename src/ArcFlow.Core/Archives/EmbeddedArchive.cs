@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace ArcFlow.Core.Archives
 {
@@ -20,11 +21,35 @@ namespace ArcFlow.Core.Archives
         public bool EndKnown { get; set; }
         public string Error { get; set; }
         public string Reason { get; set; }
+        public string SplitPart { get; set; }
 
         public EmbeddedProbeResult()
         {
-            Format = ""; Ext = ""; Failure = "no-candidate"; EndKnown = true; Error = ""; Reason = "";
+            Format = ""; Ext = ""; Failure = "no-candidate"; EndKnown = true; Error = ""; Reason = ""; SplitPart = "";
         }
+    }
+
+    public sealed class SplitVolumeInfoResult
+    {
+        public bool Detected;
+        public string Kind = "";
+        public string Format = "";
+        public long VolumeIndex = -1;
+        public long TotalVolumes;
+        public bool IsVolume;
+        public bool NeedsMoreVolumes;
+        public bool HeaderEncrypted;
+        public string Error = "";
+    }
+
+    public sealed class ZipTailInfoResult
+    {
+        public long EocdAbs, EocdEnd;
+        public int CommentLen;
+        public long Disk, CdDisk, EntDisk, EntTotal, CdSize, CdOff, CdAbs;
+        public bool Zip64;
+        public long Z64Abs = -1, Z64OffRel = -1;
+        public long ZipStart, ZipStartLoc = -1;
     }
 
     public sealed class EmbeddedConfirmInfo
@@ -103,7 +128,21 @@ namespace ArcFlow.Core.Archives
             {
                 fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 if (cancel != null && cancel()) { result.Failure = "cancelled"; result.Cancelled = true; return result; }
-                // TODO: SplitPartRejectInfo / FastTailZip 快路径在后续补齐。
+                var reject = SplitPartRejectInfo(path, fs, size);
+                if (reject != null)
+                {
+                    result.Failure = "split-part";
+                    result.Format = reject.Format;
+                    result.Offset = 0;
+                    result.SplitPart = reject.Kind;
+                    result.Reason = reject.Reason;
+                    return result;
+                }
+                if (size >= FastTailZipMinSize)
+                {
+                    var fast = FastTailZip(fs, size);
+                    if (fast != null) return fast;
+                }
                 var candidates = new List<EmbeddedCandidate>();
                 long basePos = 0;
                 while (basePos < size)
@@ -681,6 +720,561 @@ namespace ArcFlow.Core.Archives
             if (h.Length != 32 || !Matches(h, 0, SevenZipMagic)) return false;
             if (h[6] != 0 || h[7] > 4) return false;
             return Crc32(h, 12, 20) == U32(h, 8);
+        }
+
+        public static SplitVolumeInfoResult SplitVolumeInfo(string path)
+        {
+            var result = new SplitVolumeInfoResult();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return result;
+            long size;
+            try { size = new FileInfo(path).Length; } catch { return result; }
+            if (size < 8) return result;
+            FileStream f = null;
+            try
+            {
+                f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var head = ReadAt(f, 0, 8);
+                if (head.Length < 8) return result;
+                if (Matches(head, 0, Rar4Magic)) return Rar4VolumeInfo(f, size);
+                if (Matches(head, 0, Rar5Magic)) return Rar5VolumeInfo(f, size);
+                return ZipSplitInfo(f, size);
+            }
+            catch (Exception ex) { result.Error = ex.Message; return result; }
+            finally { if (f != null) f.Dispose(); }
+        }
+
+        public static ZipTailInfoResult ZipTailInfo(FileStream f, long size)
+        {
+            if (f == null || size < 22) return null;
+            var tailLen = (int)Math.Min(size, 65557);
+            var tailBase = size - tailLen;
+            var tail = ReadAt(f, tailBase, tailLen);
+            if (tail.Length != tailLen) return null;
+            for (var i = tailLen - 22; i >= 0; i--)
+            {
+                if (U32(tail, i) != 0x06054B50) continue;
+                var commentLen = U16(tail, i + 20);
+                if (i + 22 + commentLen <= tailLen)
+                {
+                    var info = ParseZipTailEocd(f, size, tail, tailBase, i, commentLen);
+                    if (info != null) return info;
+                }
+            }
+            return null;
+        }
+
+        public static ZipTailInfoResult ZipTailInfoFile(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return null;
+            try
+            {
+                using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    return ZipTailInfo(f, f.Length);
+            }
+            catch { return null; }
+        }
+
+        private static ZipTailInfoResult ParseZipTailEocd(FileStream f, long size, byte[] tail, long tailBase, int i, int commentLen)
+        {
+            var eocdAbs = tailBase + i;
+            var eocdEnd = eocdAbs + 22 + commentLen;
+            long disk = U16(tail, i + 4);
+            long cdDisk = U16(tail, i + 6);
+            long entDisk = U16(tail, i + 8);
+            long entTotal = U16(tail, i + 10);
+            long cdSize = U32(tail, i + 12);
+            long cdOff = U32(tail, i + 16);
+            bool zip64 = false;
+            long z64Abs = -1;
+            long z64OffRel = -1;
+            var locAbs = eocdAbs - 20;
+            if (locAbs >= 0)
+            {
+                var loc = ReadAt(f, locAbs, 20);
+                if (loc.Length == 20 && U32(loc, 0) == 0x07064B50)
+                {
+                    z64OffRel = (long)U64(loc, 8);
+                    z64Abs = FindZip64Record(f, locAbs, z64OffRel);
+                    if (z64Abs >= 0)
+                    {
+                        var z = ReadAt(f, z64Abs, 56);
+                        if (z.Length == 56 && U32(z, 0) == 0x06064B50)
+                        {
+                            disk = U32(z, 16);
+                            cdDisk = U32(z, 20);
+                            entDisk = (long)U64(z, 24);
+                            entTotal = (long)U64(z, 32);
+                            cdSize = (long)U64(z, 40);
+                            cdOff = (long)U64(z, 48);
+                            zip64 = true;
+                        }
+                    }
+                }
+            }
+            if (!zip64)
+            {
+                if (entTotal == 0 || entTotal == 0xFFFF || cdSize == 0xFFFFFFFF || cdOff == 0xFFFFFFFF
+                    || disk == 0xFFFF || cdDisk == 0xFFFF || entDisk == 0xFFFF)
+                    return null;
+            }
+            if (entTotal <= 0 || cdSize < 46 || cdSize > size || cdOff < 0) return null;
+            long cdAbs;
+            if (zip64)
+            {
+                if (z64Abs < 0 || z64Abs < cdSize) return null;
+                cdAbs = z64Abs - cdSize;
+            }
+            else
+            {
+                if (eocdAbs < cdSize) return null;
+                cdAbs = eocdAbs - cdSize;
+            }
+            if (cdAbs < 0 || cdAbs + 46 > size) return null;
+            var sig = ReadAt(f, cdAbs, 4);
+            if (sig.Length != 4 || U32(sig, 0) != 0x02014B50) return null;
+            var zipStart = cdAbs - cdOff;
+            long zipStartLoc = -1;
+            if (zip64 && z64OffRel >= 0)
+            {
+                var cand = z64Abs - z64OffRel;
+                if (cand >= 0) zipStartLoc = cand;
+            }
+            return new ZipTailInfoResult
+            {
+                EocdAbs = eocdAbs, EocdEnd = eocdEnd, CommentLen = commentLen,
+                Disk = disk, CdDisk = cdDisk, EntDisk = entDisk, EntTotal = entTotal,
+                CdSize = cdSize, CdOff = cdOff, CdAbs = cdAbs, Zip64 = zip64,
+                Z64Abs = z64Abs, Z64OffRel = z64OffRel, ZipStart = zipStart, ZipStartLoc = zipStartLoc
+            };
+        }
+
+        public static bool ValidZip64At(FileStream f, long locAbs, long z64Abs)
+        {
+            if (z64Abs < 0 || z64Abs + 12 > locAbs) return false;
+            var h = ReadAt(f, z64Abs, 12);
+            if (h.Length != 12 || U32(h, 0) != 0x06064B50) return false;
+            var recSize = (long)U64(h, 4);
+            return recSize >= 44 && z64Abs + 12 + recSize == locAbs;
+        }
+
+        public static long FindZip64Record(FileStream f, long locAbs, long z64OffRel)
+        {
+            if (locAbs >= 56 && ValidZip64At(f, locAbs, locAbs - 56)) return locAbs - 56;
+            var minPos = Math.Max(0, locAbs - 1048576);
+            for (var pos = locAbs - 57; pos >= minPos; pos--)
+            {
+                var h = ReadAt(f, pos, 4);
+                if (h.Length == 4 && U32(h, 0) == 0x06064B50 && ValidZip64At(f, locAbs, pos))
+                    return pos;
+            }
+            if (z64OffRel >= 0 && z64OffRel < locAbs && ValidZip64At(f, locAbs, z64OffRel))
+                return z64OffRel;
+            return -1;
+        }
+
+        private static EmbeddedProbeResult FastTailZip(FileStream f, long size)
+        {
+            var info = ZipTailInfo(f, size);
+            if (info == null) return null;
+            var starts = new List<long>();
+            if (info.ZipStart >= 0) starts.Add(info.ZipStart);
+            if (info.ZipStartLoc >= 0 && info.ZipStartLoc != info.ZipStart) starts.Add(info.ZipStartLoc);
+            foreach (var start in starts)
+            {
+                if (start < 0 || start + 30 > size) continue;
+                if (!ZipHeaderOk(f, size, start)) continue;
+                var zipCache = new ZipEocdCache();
+                if (ConfirmZip(f, size, start, zipCache) == null) continue;
+                return new EmbeddedProbeResult
+                {
+                    Found = true, Format = "ZIP", Ext = "zip", Offset = start, End = info.EocdEnd,
+                    Candidates = 1, Damaged = 0, Failure = "none", Encrypted = false, EndKnown = true, Cancelled = false
+                };
+            }
+            return null;
+        }
+
+        public static string SplitPartNameKind(string name)
+        {
+            if (Regex.IsMatch(name ?? "", "\\.z\\d\\d$", RegexOptions.IgnoreCase)) return "zip-split";
+            if (Regex.IsMatch(name ?? "", "\\.part\\d+\\.rar$", RegexOptions.IgnoreCase)) return "rar-part";
+            if (Regex.IsMatch(name ?? "", "\\.0\\d{2,}$", RegexOptions.IgnoreCase)) return "numeric";
+            if (Regex.IsMatch(name ?? "", "\\.[r-z]\\d\\d$", RegexOptions.IgnoreCase)) return "rar-old";
+            return "";
+        }
+
+        private static bool SplitPartHeadValid(FileStream f, long size)
+        {
+            if (f == null || size < 4) return false;
+            var h = ReadAt(f, 0, (int)Math.Min(size, 8));
+            if (h.Length < 4) return false;
+            var magic = U32(h, 0);
+            if (magic == 0x04034B50 || magic == 0x06054B50 || magic == 0x06064B50 || magic == 0x07064B50)
+                return true;
+            if (h.Length >= 8 && Matches(h, 0, Rar4Magic)) return true;
+            if (h.Length >= 8 && Matches(h, 0, Rar5Magic)) return true;
+            if (h.Length >= 6 && Matches(h, 0, SevenZipMagic)) return true;
+            return false;
+        }
+
+        private sealed class RejectInfo
+        {
+            public string Kind = "";
+            public long Offset;
+            public string Format = "";
+            public string Reason = "";
+        }
+
+        private static RejectInfo SplitPartRejectInfo(string path, FileStream f, long size)
+        {
+            var name = Path.GetFileName(path);
+            var kind = SplitPartNameKind(name);
+            if (kind == "") return null;
+            if (SplitPartHeadValid(f, size)) return null;
+            if (kind == "zip-split")
+            {
+                var h = ReadAt(f, 0, 2);
+                var isPk = h.Length == 2 && U16(h, 0) == 0x4B50;
+                if (!isPk && size < 1048576) return null;
+            }
+            return new RejectInfo
+            {
+                Kind = kind, Offset = 0, Format = "",
+                Reason = "分卷不齐全，停止解压：缺少主卷或分卷已损坏（" + name + " 头部不是有效的本地文件头/主卷结构，疑似孤儿或损坏分卷；已跳过整文件内嵌扫描）"
+            };
+        }
+
+        public static bool IsSplitZipPart(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return false;
+            try
+            {
+                if (new FileInfo(path).Length < 4) return false;
+                using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var head = ReadAt(f, 0, 4);
+                    if (head.Length < 4) return false;
+                    var magic = U32(head, 0);
+                    var isLocal = magic == 0x04034B50;
+                    var isDataDescriptor = magic == 0x08074B50;
+                    if (!isLocal && !isDataDescriptor) return false;
+                    return ZipTailInfo(f, f.Length) == null;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool ZipEntrySpansVolumes(FileStream f, long size, ZipTailInfoResult info)
+        {
+            if (info == null || info.CdAbs < 0 || info.CdAbs + 46 > size) return false;
+            var hdr = ReadAt(f, info.CdAbs, 46);
+            if (hdr.Length != 46 || U32(hdr, 0) != 0x02014B50) return false;
+            long compSize = U32(hdr, 20);
+            long uncompSize = U32(hdr, 24);
+            var nameLen = U16(hdr, 28);
+            var extraLen = U16(hdr, 30);
+            long diskStart = U16(hdr, 34);
+            long localOff = U32(hdr, 42);
+            if (diskStart > 0 && diskStart != 0xFFFF) return true;
+            if (extraLen > 0 && info.CdAbs + 46 + nameLen + extraLen <= size)
+            {
+                var extra = ReadAt(f, info.CdAbs + 46 + nameLen, Math.Min(extraLen, 65535));
+                var pos = 0;
+                while (pos + 4 <= extra.Length)
+                {
+                    var id = U16(extra, pos);
+                    var len = U16(extra, pos + 2);
+                    pos += 4;
+                    if (pos + len > extra.Length) break;
+                    if (id == 0x0001)
+                    {
+                        var p = pos;
+                        if (uncompSize == 0xFFFFFFFF && p + 8 <= pos + len)
+                        {
+                            uncompSize = (long)U64(extra, p); p += 8;
+                        }
+                        if (compSize == 0xFFFFFFFF && p + 8 <= pos + len)
+                        {
+                            compSize = (long)U64(extra, p); p += 8;
+                        }
+                        if (localOff == 0xFFFFFFFF && p + 8 <= pos + len)
+                        {
+                            localOff = (long)U64(extra, p); p += 8;
+                        }
+                        if (diskStart == 0xFFFF && p + 4 <= pos + len)
+                            diskStart = U32(extra, p);
+                        break;
+                    }
+                    pos += len;
+                }
+            }
+            if (diskStart > 0 && diskStart != 0xFFFF) return true;
+            if (compSize != 0xFFFFFFFF && localOff != 0xFFFFFFFF)
+            {
+                try
+                {
+                    if (localOff + 30 + nameLen + compSize > size) return true;
+                }
+                catch (OverflowException) { return true; }
+            }
+            return false;
+        }
+
+        private static SplitVolumeInfoResult ZipSplitInfo(FileStream f, long size)
+        {
+            var result = new SplitVolumeInfoResult { Format = "ZIP" };
+            var info = ZipTailInfo(f, size);
+            if (info == null) return result;
+            var disk = info.Disk;
+            var cdDisk = info.CdDisk;
+            var entDisk = info.EntDisk;
+            var entTotal = info.EntTotal;
+            var isSplit = disk > 0 || cdDisk > 0 || (entTotal > 0 && entDisk != entTotal);
+            var spans = false;
+            if (!isSplit)
+            {
+                spans = ZipEntrySpansVolumes(f, size, info);
+                isSplit = spans;
+            }
+            if (!isSplit) return result;
+            result.Detected = true;
+            result.Kind = "zip-split";
+            result.IsVolume = true;
+            var fracIndex = disk > 0 ? disk : (cdDisk > 0 ? cdDisk : 0);
+            if (fracIndex < 1 && spans) fracIndex = 1;
+            result.VolumeIndex = fracIndex;
+            var maxDisk = Math.Max(disk, cdDisk);
+            result.TotalVolumes = Math.Max(maxDisk + 1, fracIndex + 1);
+            result.NeedsMoreVolumes = result.VolumeIndex > 0;
+            return result;
+        }
+
+        private static SplitVolumeInfoResult Rar4VolumeInfo(FileStream f, long size)
+        {
+            var result = new SplitVolumeInfoResult { Kind = "rar4", Format = "RAR4" };
+            if (size < 8) return result;
+            var marker = ReadAt(f, 0, 8);
+            if (marker.Length != 8 || !Matches(marker, 0, Rar4Magic)) return result;
+            long pos = 7;
+            bool sawMain = false, isVolume = false, more = false, endFound = false;
+            while (true)
+            {
+                if (pos + 7 > size) break;
+                var head = ReadAt(f, pos, 7);
+                if (head.Length != 7) break;
+                var crc16 = U16(head, 0);
+                var type = head[2];
+                var flags = U16(head, 3);
+                var headSize = U16(head, 5);
+                if (headSize < 7 || headSize > MaxHeader || pos + headSize > size) break;
+                var block = ReadAt(f, pos, headSize);
+                if (block.Length != headSize) break;
+                if (crc16 != 0 && (Crc32(block, 2, headSize - 2) & 0xFFFF) != crc16) break;
+                long dataSize = 0;
+                if (type == 0x73)
+                {
+                    sawMain = true;
+                    if (headSize < 13) break;
+                    isVolume = (flags & 0x0001) != 0;
+                    if (!isVolume) break;
+                }
+                else if (type == 0x74)
+                {
+                    if (headSize < 32) break;
+                    var packSize = U32(block, 7);
+                    var nameLen = U16(block, 26);
+                    if (nameLen < 1 || nameLen > 4096 || 32 + nameLen > headSize || packSize > (ulong)size) break;
+                    if ((flags & 0x0002) != 0) more = true;
+                    dataSize = packSize;
+                }
+                else if (type == 0x7B)
+                {
+                    endFound = true;
+                    if ((flags & 0x0001) != 0) more = true;
+                    break;
+                }
+                else if ((flags & 0x8000) != 0)
+                {
+                    if (headSize < 11) break;
+                    dataSize = U32(block, 7);
+                }
+                var nextPos = pos + headSize + dataSize;
+                if (nextPos <= pos || nextPos > size) break;
+                pos = nextPos;
+            }
+            if (sawMain && isVolume)
+            {
+                result.Detected = true;
+                result.IsVolume = true;
+                result.VolumeIndex = 0;
+                result.NeedsMoreVolumes = more || !endFound;
+            }
+            return result;
+        }
+
+        private static SplitVolumeInfoResult Rar5VolumeInfo(FileStream f, long size)
+        {
+            var result = new SplitVolumeInfoResult { Kind = "rar5", Format = "RAR5" };
+            if (size < 8) return result;
+            var marker = ReadAt(f, 0, 8);
+            if (marker.Length != 8 || !Matches(marker, 0, Rar5Magic)) return result;
+            long pos = 8;
+            bool sawMain = false, isVolume = false, more = false, endFound = false;
+            var steps = 0;
+            while (true)
+            {
+                steps++;
+                if (steps > 2000) break;
+                if (pos + 6 > size) break;
+                var prefix = ReadAt(f, pos, (int)Math.Min(16, size - pos));
+                if (prefix.Length < 6) break;
+                var crc = U32(prefix, 0);
+                var hs = ReadVint(prefix, 4, prefix.Length);
+                if (hs == null) break;
+                var headerStart = pos + 4;
+                var headerEnd = headerStart + hs.Length + hs.Value;
+                if (hs.Value < 3 || hs.Value > MaxHeader || headerEnd > size) break;
+                var body = ReadAt(f, headerStart, (int)(headerEnd - headerStart));
+                if (body.Length != headerEnd - headerStart || Crc32(body, 0, body.Length) != crc) break;
+                var cur = hs.Length;
+                var tv = ReadVint(body, cur, body.Length);
+                if (tv == null) break;
+                var type = tv.Value;
+                cur += tv.Length;
+                var fv = ReadVint(body, cur, body.Length);
+                if (fv == null) break;
+                var flags = fv.Value;
+                cur += fv.Length;
+                long dataSize = 0;
+                if ((flags & 0x0001) != 0)
+                {
+                    var extra = ReadVint(body, cur, body.Length);
+                    if (extra == null) break;
+                    cur += extra.Length;
+                }
+                if ((flags & 0x0002) != 0)
+                {
+                    var data = ReadVint(body, cur, body.Length);
+                    if (data == null) break;
+                    dataSize = data.Value;
+                    cur += data.Length;
+                }
+                if (type == 4 && !sawMain)
+                {
+                    result.HeaderEncrypted = true;
+                    return result;
+                }
+                if (type == 1)
+                {
+                    sawMain = true;
+                    var archiveFlags = ReadVint(body, cur, body.Length);
+                    if (archiveFlags == null) break;
+                    cur += archiveFlags.Length;
+                    isVolume = (archiveFlags.Value & 0x0001) != 0;
+                    long volumeIndex = 0;
+                    if ((archiveFlags.Value & 0x0002) != 0)
+                    {
+                        var volNum = ReadVint(body, cur, body.Length);
+                        if (volNum != null) { volumeIndex = volNum.Value; cur += volNum.Length; }
+                        else volumeIndex = -1;
+                    }
+                    result.IsVolume = isVolume;
+                    result.VolumeIndex = volumeIndex;
+                    if (!isVolume) return result;
+                    result.Detected = true;
+                    result.Kind = "rar5";
+                    result.Format = "RAR5";
+                }
+                else if (type == 2)
+                {
+                    if ((flags & 0x0010) != 0) more = true;
+                }
+                else if (type == 5)
+                {
+                    endFound = true;
+                    if (sawMain)
+                    {
+                        var endFlags = ReadVint(body, cur, body.Length);
+                        if (endFlags != null && (endFlags.Value & 0x0001) != 0) more = true;
+                    }
+                    break;
+                }
+                else if (type != 3 && type != 4) break;
+                var nextPos = headerEnd + dataSize;
+                if (nextPos <= pos || nextPos > size) break;
+                pos = nextPos;
+            }
+            if (sawMain && isVolume)
+            {
+                result.Detected = true;
+                result.NeedsMoreVolumes = more || !endFound;
+            }
+            return result;
+        }
+
+        public static long SevenZipTotalSize(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return 0;
+            try
+            {
+                var size = new FileInfo(path).Length;
+                if (size < 32) return 0;
+                using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var h = ReadAt(f, 0, 32);
+                    if (h.Length != 32 || !Matches(h, 0, SevenZipMagic)) return 0;
+                    if (h[6] != 0 || h[7] > 4) return 0;
+                    if (Crc32(h, 12, 20) != U32(h, 8)) return 0;
+                    var nextOff = (long)U64(h, 12);
+                    var nextSize = (long)U64(h, 20);
+                    if (nextOff < 0 || nextSize < 1) return 0;
+                    long total;
+                    try { total = checked(32 + nextOff + nextSize); } catch (OverflowException) { return 0; }
+                    if (total < 32) return 0;
+                    return total;
+                }
+            }
+            catch { return 0; }
+        }
+
+        public static bool IsZipStart(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return false;
+            try
+            {
+                using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var h = ReadAt(f, 0, 4);
+                    if (h.Length != 4) return false;
+                    var magic = U32(h, 0);
+                    return magic == 0x04034B50 || magic == 0x06054B50 || magic == 0x06064B50 || magic == 0x07064B50;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool HasZipEndRecord(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return false;
+            try
+            {
+                var size = new FileInfo(path).Length;
+                if (size < 22) return false;
+                using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var tailLen = (int)Math.Min(size, 65557);
+                    var tail = ReadAt(f, size - tailLen, tailLen);
+                    if (tail.Length != tailLen) return false;
+                    for (var i = tailLen - 22; i >= 0; i--)
+                    {
+                        if (U32(tail, i) != 0x06054B50) continue;
+                        var commentLen = U16(tail, i + 20);
+                        if (i + 22 + commentLen <= tailLen) return true;
+                    }
+                    return false;
+                }
+            }
+            catch { return false; }
         }
 
         private static byte[] ReadAt(FileStream f, long pos, int count)

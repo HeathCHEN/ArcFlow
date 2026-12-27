@@ -41,6 +41,7 @@ namespace ArcFlow.Tests
             TestPathUtil();
             TestIniDocument();
             TestEmbeddedArchive();
+            TestEmbeddedSplitAndTail();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -193,6 +194,58 @@ namespace ArcFlow.Tests
             p = EmbeddedArchive.Probe(zip, () => true);
             Check("probe cancellation", !p.Found && p.Failure == "cancelled" && p.Cancelled);
             try { Directory.Delete(Path.GetDirectoryName(junk), true); } catch { }
+        }
+
+        private static void TestEmbeddedSplitAndTail()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var zip = Path.Combine(fx, "sample.zip");
+            var seven = Path.Combine(fx, "sample.7z");
+            var rar5 = Path.Combine(fx, "sample-rar5.rar");
+
+            Eq("split name zip-split", "zip-split", EmbeddedArchive.SplitPartNameKind("foo.z01"));
+            Eq("split name rar-part", "rar-part", EmbeddedArchive.SplitPartNameKind("foo.part12.rar"));
+            Eq("split name numeric", "numeric", EmbeddedArchive.SplitPartNameKind("foo.7z.001"));
+            Eq("split name rar-old", "rar-old", EmbeddedArchive.SplitPartNameKind("foo.r00"));
+            Eq("split name plain", "", EmbeddedArchive.SplitPartNameKind("foo.zip"));
+
+            var tail = EmbeddedArchive.ZipTailInfoFile(zip);
+            Check("zip tail info", tail != null && tail.EocdEnd == new FileInfo(zip).Length && tail.ZipStart == 0 && !tail.Zip64);
+            Eq("seven zip total size", new FileInfo(seven).Length, EmbeddedArchive.SevenZipTotalSize(seven));
+            Check("zip start/end record", EmbeddedArchive.IsZipStart(zip) && EmbeddedArchive.HasZipEndRecord(zip));
+            Check("normal zip not split part", !EmbeddedArchive.IsSplitZipPart(zip));
+            var rinfo = EmbeddedArchive.SplitVolumeInfo(rar5);
+            Check("rar5 single volume info", rinfo.Format == "RAR5" && !rinfo.IsVolume && !rinfo.Detected);
+
+            // >=8MB polyglot exercises FastTailZip path.
+            var big = TempPath("large-polyglot.mp4");
+            var prefix = 8388608L;
+            using (var outFs = new FileStream(big, FileMode.Create, FileAccess.Write))
+            {
+                outFs.SetLength(prefix);
+                outFs.Seek(prefix, SeekOrigin.Begin);
+                var zbytes = File.ReadAllBytes(zip);
+                outFs.Write(zbytes, 0, zbytes.Length);
+            }
+            var bp = EmbeddedArchive.Probe(big);
+            Check("large zip fast tail path", bp.Found && bp.Format == "ZIP" && bp.Offset == prefix && bp.End == prefix + new FileInfo(zip).Length && bp.Candidates == 1 && bp.Failure == "none", "found=" + bp.Found + " off=" + bp.Offset + " end=" + bp.End + " fail=" + bp.Failure);
+            Check("large polyglot not native", EmbeddedArchive.NativeAtZero(big) == null && EmbeddedArchive.NativeMagic(big) == "");
+
+            // Orphan .z01 with PK data-descriptor head should be rejected fast; plain small .z01 stays normal file.
+            var zdir = Path.GetDirectoryName(TempPath("x"));
+            var orphan = Path.Combine(zdir, "orphan.z01");
+            File.WriteAllBytes(orphan, new byte[] { 0x50, 0x4B, 0x07, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 });
+            var rp = EmbeddedArchive.Probe(orphan);
+            Check("orphan z01 rejected split-part", !rp.Found && rp.Failure == "split-part" && rp.SplitPart == "zip-split" && rp.Offset == 0 && rp.Format == "", "failure=" + rp.Failure + " part=" + rp.SplitPart);
+            var part = Path.Combine(zdir, "x.part1.rar");
+            File.WriteAllBytes(part, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26 });
+            rp = EmbeddedArchive.Probe(part);
+            Check("orphan rar-part rejected", !rp.Found && rp.Failure == "split-part" && rp.SplitPart == "rar-part");
+            var textZ01 = Path.Combine(zdir, "plain.z01");
+            File.WriteAllBytes(textZ01, Encoding.ASCII.GetBytes("not a zip, just a small text file"));
+            rp = EmbeddedArchive.Probe(textZ01);
+            Check("small non-pk z01 not rejected", !rp.Found && rp.Failure == "no-candidate");
+            try { Directory.Delete(zdir, true); } catch { }
         }
 
         private static void TestConfigFreshParity()
