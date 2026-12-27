@@ -250,6 +250,7 @@ namespace ArcFlow.Cli
             public bool CopyToSet;
             public string CopyToDir = "";
             public string CopySource = "";
+            public string SourceMode = "";
         }
 
         private static int RunExtract(List<string> args)
@@ -368,6 +369,10 @@ namespace ArcFlow.Cli
                 {
                     opts.Nested = value;
                 }
+                else if (key == "source")
+                {
+                    opts.SourceMode = value;
+                }
                 else if (key == "layout")
                 {
                     opts.Layout = value;
@@ -440,6 +445,13 @@ namespace ArcFlow.Cli
                 }
                 if (opts.CopySource != "")
                     delAfterCopy = opts.CopySource == "delete";
+                var delSource = config.GetBool("delSource", false);
+                var delWhenHasPass = config.GetBool("delWhenHasPass", false);
+                if (opts.SourceMode != "")
+                {
+                    delSource = opts.SourceMode == "delete";
+                    delWhenHasPass = opts.SourceMode == "delete-if-password";
+                }
                 var zipDir = config.ResolvePath("zipDir");
                 var sevenZip = Path.Combine(zipDir, "7z.exe");
                 var tasks = new List<string>();
@@ -454,7 +466,8 @@ namespace ArcFlow.Cli
                         Layout = layout, FolderName = opts.FolderName, Password = opts.Password,
                         SevenZipExe = sevenZip, Nesting = nesting, NestingMuilt = nestingMuilt,
                         DeleteIntermediate = deleteIntermediate,
-                        CopyTo = copyTo, CopyToDir = copyToDir, DelAfterCopy = delAfterCopy
+                        CopyTo = copyTo, CopyToDir = copyToDir, DelAfterCopy = delAfterCopy,
+                        DelSource = delSource, DelWhenHasPass = delWhenHasPass
                     });
                     var taskStatus = result.Success ? "ok" : "failed";
                     if (taskStatus == "ok") okCount++;

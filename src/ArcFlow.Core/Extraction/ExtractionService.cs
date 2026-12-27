@@ -30,6 +30,8 @@ namespace ArcFlow.Core.Extraction
         public string CopyToDir = "";
         public bool DelAfterCopy;
         public bool CopyCancelCleanup = true;
+        public bool DelSource;
+        public bool DelWhenHasPass;
         public Func<bool> Cancel;
     }
 
@@ -75,6 +77,7 @@ namespace ArcFlow.Core.Extraction
         public string FolderName = "";
         public string OutputDir = "";
         public bool IsNested;
+        public bool IsFinalize;
         public int NestingDepth;
         public string OutputsPlanMode = "";
         public List<string> OutputsPlanItems = new List<string>();
@@ -99,6 +102,10 @@ namespace ArcFlow.Core.Extraction
         public readonly SevenZipRunner Runner = new SevenZipRunner();
         public PasswordSession Passwords;
         public readonly HashSet<string> KeepOutputNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public readonly List<string> PendingDeleteSources = new List<string>();
+        public bool CopyFailed;
+        public bool CopySkipped;
+        public bool Cancelled;
 
         public ExtractionTaskContext(ExtractionRequest request)
         {
@@ -616,6 +623,7 @@ namespace ArcFlow.Core.Extraction
             foreach (var src in pending) if (!IsArchiveLikeOutput(src)) { allArchiveLike = false; break; }
             if (allArchiveLike && pending.Count > 0)
             {
+                CopySkipped = true;
                 AddStep("复制确认: 静默模式，结果仍以压缩包为主，已跳过复制");
                 return;
             }
@@ -672,6 +680,7 @@ namespace ArcFlow.Core.Extraction
                 catch (Exception ex)
                 {
                     copyFailed = true;
+                    CopyFailed = true;
                     AddStep("复制失败: " + dest + "（" + ex.Message + "）");
                     AddFailure(src, "复制到指定文件夹失败：" + ex.Message);
                 }
@@ -783,6 +792,8 @@ namespace ArcFlow.Core.Extraction
                 frame.OutputDir = request.OutputDir;
                 var pipeline = BuildPipeline();
                 pipeline.Run(ctx, frame, null);
+                var finalizeFrame = new ExtractionFrameContext { IsFinalize = true, IsNested = false, Cancel = request.Cancel };
+                pipeline.Run(ctx, finalizeFrame, null);
                 ctx.Result.Outputs.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
                 ctx.Result.LocalOutputs.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
                 var ok = ctx.Result.Errors.Count == 0 && frame.ExtractSucceeded;
@@ -809,17 +820,18 @@ namespace ArcFlow.Core.Extraction
         private static Pipeline<ExtractionTaskContext, ExtractionFrameContext> BuildPipeline()
         {
             var p = new Pipeline<ExtractionTaskContext, ExtractionFrameContext>("extract");
-            p.Add("nested-mark", 1, NestedMarkDown, NestedMarkUp, (c, f) => f.IsNested);
-            p.Add("frame-setup", 10, FrameSetupDown, FrameSetupUp);
-            p.Add("archive-scan", 19, ArchiveScanDown);
-            p.Add("embedded-extract", 22, ExtractDown);
-            p.Add("output-rules", 28, OutputRulesDown);
-            p.Add("layout-direct", 30, LayoutDirectDown, null, (c, f) => f.Layout == "direct");
-            p.Add("layout-folder", 30, LayoutFolderDown, null, (c, f) => !f.IsNested && f.Layout != "direct" && (f.Layout != "smart" || f.FolderName != ""));
-            p.Add("layout-smart", 30, LayoutSmartDown, null, (c, f) => f.Layout != "direct" && (f.IsNested || !(f.Layout != "smart" || f.FolderName != "")));
-            p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => c.Request.Nesting || c.Request.NestingMuilt);
-            p.Add("output-final-rename", 44, null, OutputFinalRenameUp, (c, f) => !f.IsNested);
-            p.Add("copy-outputs", 40, null, CopyOutputsUp, (c, f) => !f.IsNested && c.Request.CopyTo);
+            p.Add("nested-mark", 1, NestedMarkDown, NestedMarkUp, (c, f) => f.IsNested && !f.IsFinalize);
+            p.Add("frame-setup", 10, FrameSetupDown, FrameSetupUp, (c, f) => !f.IsFinalize);
+            p.Add("archive-scan", 19, ArchiveScanDown, null, (c, f) => !f.IsFinalize);
+            p.Add("embedded-extract", 22, ExtractDown, null, (c, f) => !f.IsFinalize);
+            p.Add("output-rules", 28, OutputRulesDown, null, (c, f) => !f.IsFinalize);
+            p.Add("layout-direct", 30, LayoutDirectDown, null, (c, f) => !f.IsFinalize && f.Layout == "direct");
+            p.Add("layout-folder", 30, LayoutFolderDown, null, (c, f) => !f.IsFinalize && !f.IsNested && f.Layout != "direct" && (f.Layout != "smart" || f.FolderName != ""));
+            p.Add("layout-smart", 30, LayoutSmartDown, null, (c, f) => !f.IsFinalize && f.Layout != "direct" && (f.IsNested || !(f.Layout != "smart" || f.FolderName != "")));
+            p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => !f.IsFinalize && (c.Request.Nesting || c.Request.NestingMuilt));
+            p.Add("output-final-rename", 44, null, OutputFinalRenameUp, (c, f) => !f.IsFinalize && !f.IsNested);
+            p.Add("copy-outputs", 40, null, CopyOutputsUp, (c, f) => !f.IsFinalize && !f.IsNested && c.Request.CopyTo);
+            p.Add("finalize-delete-sources", 120, FinalizeDeleteSourcesDown, null, (c, f) => f.IsFinalize && (c.Request.DelSource || c.Request.DelWhenHasPass));
             return p;
         }
 
@@ -943,6 +955,14 @@ namespace ArcFlow.Core.Extraction
             frame.ExtractSucceeded = true;
             frame.ExtractedPassword = passwordToUse;
             ctx.AddStep("[0] 解压 <--> " + frame.DisplayPath);
+            if (!frame.IsNested && (ctx.Request.DelSource || (passwordToUse != "" && ctx.Request.DelWhenHasPass))
+                && !string.IsNullOrEmpty(ctx.Request.SourcePath))
+            {
+                var key = ctx.Request.SourcePath.ToLowerInvariant();
+                var exists = false;
+                foreach (var old in ctx.PendingDeleteSources) if (old.ToLowerInvariant() == key) { exists = true; break; }
+                if (!exists) ctx.PendingDeleteSources.Add(ctx.Request.SourcePath);
+            }
         }
 
         private static void OutputRulesDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
@@ -987,6 +1007,53 @@ namespace ArcFlow.Core.Extraction
         private static void CopyOutputsUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.CopyOutputsToTarget();
+        }
+
+        private static void FinalizeDeleteSourcesDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            if (ctx.PendingDeleteSources.Count == 0) return;
+            var clean = ctx.Result.Errors.Count == 0 && !ctx.CopyFailed && !ctx.CopySkipped && !ctx.Cancelled;
+            if (clean)
+            {
+                foreach (var src in ctx.PendingDeleteSources)
+                {
+                    if (!File.Exists(src) && !Directory.Exists(src)) continue;
+                    var reason = "";
+                    try
+                    {
+                        var permanent = Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1";
+                        if (permanent)
+                        {
+                            if (Directory.Exists(src)) Directory.Delete(src, true);
+                            else File.Delete(src);
+                        }
+                        else
+                        {
+                            if (Directory.Exists(src))
+                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(src, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                            else
+                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(src, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                        }
+                    }
+                    catch (Exception ex) { reason = ex.Message; }
+                    if (File.Exists(src) || Directory.Exists(src))
+                    {
+                        if (string.IsNullOrEmpty(reason)) reason = "未知错误";
+                        var msg = (Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1"
+                            ? "永久删除失败（测试删除模式；文件被占用或权限不足）："
+                            : "回收站操作失败（文件被占用、权限不足或回收站不可用）：") + reason;
+                        ctx.AddStep("删除源文件失败: " + src + " / " + msg);
+                        ctx.AddFailure(src, "解压完成但删除源文件失败：" + msg);
+                    }
+                    else ctx.AddStep(src);
+                }
+            }
+            else
+            {
+                foreach (var src in ctx.PendingDeleteSources)
+                    ctx.AddStep("未删除源文件（本次任务存在失败/跳过/复制问题）: " + Path.GetFileName(src));
+            }
+            ctx.PendingDeleteSources.Clear();
         }
 
         private static void NestedMarkDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)

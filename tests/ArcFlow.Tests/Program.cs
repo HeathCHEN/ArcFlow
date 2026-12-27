@@ -604,6 +604,52 @@ namespace ArcFlow.Tests
             r = RunProcess(exe, appDir, "x", "--output=" + out19, "--notify=off", "--open-folder=off", "--nested=off", "--copy-to=" + copy19, "--result=" + Path.Combine(tmpDir, "r19.json"), Path.Combine(fx, "nested.zip"));
             Check("x copy skips archive-like", r.Exit == 0 && File.Exists(Path.Combine(out19, "inner.zip")) && !File.Exists(Path.Combine(copy19, "inner.zip")) && r.Out.Contains("\"copies\":[]") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out19, "inner.zip").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
+            // Source deletion settings (permanent test mode avoids touching real recycle bin).
+            var oldPerm = Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE");
+            Environment.SetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE", "1");
+            try
+            {
+                var src20Dir = Path.Combine(tmpDir, "src20");
+                Directory.CreateDirectory(src20Dir);
+                var src20 = Path.Combine(src20Dir, "sample.zip");
+                File.Copy(Path.Combine(fx, "sample.zip"), src20);
+                var out20 = Path.Combine(tmpDir, "out20");
+                Directory.CreateDirectory(out20);
+                r = RunProcess(exe, appDir, "x", "--output=" + out20, "--notify=off", "--open-folder=off", "--source=delete", "--result=" + Path.Combine(tmpDir, "r20.json"), src20);
+                Check("x source delete", r.Exit == 0 && File.Exists(Path.Combine(out20, "a.txt")) && !File.Exists(src20), "exit=" + r.Exit + " out=" + r.Out + " srcExists=" + File.Exists(src20));
+
+                var src21Dir = Path.Combine(tmpDir, "src21");
+                Directory.CreateDirectory(src21Dir);
+                var src21 = Path.Combine(src21Dir, "secret-aes.zip");
+                File.Copy(Path.Combine(fx, "secret-aes.zip"), src21);
+                var out21 = Path.Combine(tmpDir, "out21");
+                Directory.CreateDirectory(out21);
+                r = RunProcess(exe, appDir, "x", "--output=" + out21, "--notify=off", "--open-folder=off", "--password=ArcFlowPass!", "--source=delete-if-password", "--result=" + Path.Combine(tmpDir, "r21.json"), src21);
+                Check("x source delete with password", r.Exit == 0 && File.Exists(Path.Combine(out21, "secret.txt")) && !File.Exists(src21), "exit=" + r.Exit + " out=" + r.Out + " srcExists=" + File.Exists(src21));
+
+                var src22Dir = Path.Combine(tmpDir, "src22");
+                Directory.CreateDirectory(src22Dir);
+                var src22 = Path.Combine(src22Dir, "secret-aes.zip");
+                File.Copy(Path.Combine(fx, "secret-aes.zip"), src22);
+                var out22 = Path.Combine(tmpDir, "out22");
+                Directory.CreateDirectory(out22);
+                r = RunProcess(exe, appDir, "x", "--output=" + out22, "--notify=off", "--open-folder=off", "--password=wrong", "--source=delete", "--result=" + Path.Combine(tmpDir, "r22.json"), src22);
+                Check("x source kept on failure", r.Exit == 1 && File.Exists(src22) && File.ReadAllText(Path.Combine(tmpDir, "r22.json")).Contains("\"status\":\"failed\""));
+
+                var src23Dir = Path.Combine(tmpDir, "src23");
+                Directory.CreateDirectory(src23Dir);
+                var src23 = Path.Combine(src23Dir, "sample.zip");
+                File.Copy(Path.Combine(fx, "sample.zip"), src23);
+                var out23 = Path.Combine(tmpDir, "out23");
+                Directory.CreateDirectory(out23);
+                r = RunProcess(exe, appDir, "x", "--output=" + out23, "--notify=off", "--open-folder=off", "--source=keep", "--result=" + Path.Combine(tmpDir, "r23.json"), src23);
+                Check("x source keep", r.Exit == 0 && File.Exists(src23) && File.Exists(Path.Combine(out23, "a.txt")));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE", oldPerm);
+            }
+
             // CLI validation errors.
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
             Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
