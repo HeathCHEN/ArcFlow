@@ -125,6 +125,28 @@ try {
         }
         if (!$oneExtracted) { throw '预览解压此文件未生成产物' }
         Remove-Item -LiteralPath (Join-Path $outDir 'a.txt') -Force
+        $checkCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, '选择 a.txt')
+        $check = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $checkCond)
+        if (!$check) { throw '找不到预览文件勾选框' }
+        $check.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Start-Sleep -Milliseconds 400
+        $manyCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, '解压选中 (1)')))
+        $manyBtn = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $manyCond)
+        if (!$manyBtn -or !$manyBtn.Current.IsEnabled) { throw '预览「解压选中」不可用' }
+        $manyBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $manyExtracted = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Test-Path -LiteralPath (Join-Path $outDir 'a.txt')) { $manyExtracted = $true; break }
+        }
+        if (!$manyExtracted) { throw '预览批量解压未生成产物' }
+        Remove-Item -LiteralPath (Join-Path $outDir 'a.txt') -Force
         $extractCond = New-Object System.Windows.Automation.AndCondition(
             (New-Object System.Windows.Automation.PropertyCondition(
                 [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -142,6 +164,47 @@ try {
         if (!$extracted) { throw '预览智能解压未生成产物' }
         if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
     }
+
+    # 重置设置冒烟：从常规页触发并确认对话框，验证备份和重置生效。
+    $p = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList '--standalone' -WorkingDirectory $tmp -PassThru
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 250
+        $p.Refresh()
+        if ($p.HasExited) { throw '设置窗口重置测试提前退出' }
+        if ($p.MainWindowHandle -ne 0) { break }
+    }
+    $resetWin = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    $navCond = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, '常规')))
+    $generalNav = $resetWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $navCond)
+    if (!$generalNav) { throw '找不到「常规」设置页' }
+    $generalNav.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 500
+    $resetAllCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, '重置所有设置')
+    $resetAll = $resetWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $resetAllCond)
+    if (!$resetAll) { throw '找不到「重置所有设置」按钮' }
+    $resetAll.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 700
+    $confirmCond = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, '重置')))
+    $confirm = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
+        [System.Windows.Automation.TreeScope]::Descendants, $confirmCond)
+    if (!$confirm) { throw '找不到重置确认按钮' }
+    $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 900
+    $backups = @(Get-ChildItem -LiteralPath $tmp -Filter 'ArcFlow-重置前-*.ini' -ErrorAction SilentlyContinue)
+    if ($backups.Count -lt 1) { throw '重置设置未生成 ArcFlow 备份' }
+    $resetIni = Get-Content -LiteralPath (Join-Path $tmp 'ArcFlow.ini') -Raw -Encoding UTF8
+    if ($resetIni -match '(?m)^compactSettings=1\s*$') { throw '重置设置未恢复 compactSettings' }
     Write-Output 'UI SMOKE PASS'
 }
 finally {

@@ -103,11 +103,12 @@ namespace ArcFlow.Cli
         {
             var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
             var dir = Path.GetDirectoryName(exe) ?? "";
+            var iniPath = PathUtil.ConfigPath(dir);
             var info = "{\"version\":\"1.0.0\",\"app\":\"ArcFlow\",\"executable\":" + ArchiveDetect.JsonString(exe)
                 + ",\"scriptDir\":" + ArchiveDetect.JsonString(dir)
-                + ",\"iniPath\":" + ArchiveDetect.JsonString(Path.Combine(dir, "ArcFlow.ini"))
-                + ",\"iniExists\":" + (File.Exists(Path.Combine(dir, "ArcFlow.ini")) ? "true" : "false")
-                + ",\"resultVersion\":1,\"commands\":[\"detect\",\"info\"]}";
+                + ",\"iniPath\":" + ArchiveDetect.JsonString(iniPath)
+                + ",\"iniExists\":" + (File.Exists(iniPath) ? "true" : "false")
+                + ",\"resultVersion\":1,\"commands\":[\"x\",\"a\",\"copy\",\"t\",\"plan\",\"list\",\"detect\",\"info\",\"watch\"]}";
             WriteStdout(info + "\n");
             return 0;
         }
@@ -555,6 +556,7 @@ namespace ArcFlow.Cli
             public string CustomName = "";
             public string OutputDir = "";
             public string ResultPath = "";
+            public List<string> Excludes = new List<string>();
             public List<string> LogOptions = new List<string>();
         }
 
@@ -881,6 +883,26 @@ namespace ArcFlow.Cli
                     }
                     opts.Volume = value;
                 }
+                else if (key == "exclude-ext")
+                {
+                    var extPattern = "[a-zA-Z0-9_+\\-]{1,24}";
+                    var normalized = value.TrimStart('.').ToLowerInvariant();
+                    if (!Regex.IsMatch(normalized, "^" + extPattern + "$"))
+                    {
+                        WriteStderr("SmartZip: 无效的扩展名：" + normalized + "\n");
+                        return 2;
+                    }
+                    opts.Excludes.Add("\"-x!*." + normalized + "\"");
+                }
+                else if (key == "exclude-name")
+                {
+                    if (Regex.IsMatch(value, "[*?<>:/\\\\|]"))
+                    {
+                        WriteStderr("SmartZip: --exclude-name 需要文件名中的普通文字。\n");
+                        return 2;
+                    }
+                    opts.Excludes.Add("\"-x!*" + value + "*\"");
+                }
                 else if (key == "password") opts.Password = value;
                 else if (key == "format") opts.Format = value;
                 else if (key == "solid") opts.Solid = value;
@@ -931,6 +953,7 @@ namespace ArcFlow.Cli
                     DeleteSource = opts.DeleteSource,
                     CustomName = opts.CustomName, OutputDir = opts.OutputDir,
                     CurrentDir = Environment.CurrentDirectory, Sources = sources, SevenZipExe = sevenZip,
+                    ExtraExcludes = new List<string>(opts.Excludes),
                     LogOptions = new List<string>(opts.LogOptions)
                 });
                 try

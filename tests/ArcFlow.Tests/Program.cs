@@ -62,6 +62,7 @@ namespace ArcFlow.Tests
             TestCliCompress();
             TestCliList();
             TestCliCopy();
+            TestCliInfo();
             TestCliCheck();
             TestCliWatch();
             TestZipProbe();
@@ -813,6 +814,21 @@ namespace ArcFlow.Tests
             Check("x log older entry parsed", logEntryOld != null && logEntryOld.File.EndsWith("sample.zip") && logEntryOld.Result == "成功" && logEntryOld.Outputs.Count == 1);
 
             // CLI validation errors.
+            // Multiple inputs in one CLI task list.
+            var out32 = Path.Combine(tmpDir, "out32");
+            Directory.CreateDirectory(out32);
+            r = RunProcess(exe, appDir, "x", "--output=" + out32, "--notify=off", "--open-folder=off", "--result=" + Path.Combine(tmpDir, "r32.json"), Path.Combine(fx, "sample.zip"), Path.Combine(fx, "multi.zip"));
+            Check("x multiple inputs tasks", r.Exit == 0 && r.Out.Contains("\"sources\":[\"" + Path.Combine(fx, "sample.zip").Replace("\\", "\\\\") + "\"]") && r.Out.Contains("\"sources\":[\"" + Path.Combine(fx, "multi.zip").Replace("\\", "\\\\") + "\"]") && File.Exists(Path.Combine(out32, "a.txt")), "exit=" + r.Exit + " out=" + r.Out);
+            var out33 = Path.Combine(tmpDir, "out33");
+            Directory.CreateDirectory(out33);
+            r = RunProcess(exe, appDir, "x", "--output=" + out33, "--folder-name=Custom", "--notify=off", "--open-folder=off", Path.Combine(fx, "sample.zip"));
+            Check("x folder-name layout", r.Exit == 0 && File.Exists(Path.Combine(out33, "Custom", "a.txt")), "exit=" + r.Exit + " files=" + string.Join(",", Directory.GetFileSystemEntries(out33, "*", SearchOption.AllDirectories)));
+            var out34 = Path.Combine(tmpDir, "out34");
+            Directory.CreateDirectory(out34);
+            r = RunProcess(exe, appDir, "x", "--output=" + out34, "--layout=direct", "--notify=off", "--open-folder=off", Path.Combine(fx, "multi.zip"));
+            var directFiles = Directory.GetFiles(out34, "*", SearchOption.AllDirectories).Select(f => f.Substring(out34.Length).TrimStart('\\')).OrderBy(x => x).ToArray();
+            Check("x layout direct", r.Exit == 0 && directFiles.SequenceEqual(new[] { "a.txt", "b.txt" }), "exit=" + r.Exit + " files=" + string.Join(",", directFiles));
+
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
             Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
             r = RunProcess(exe, appDir, "x", "--layout=bad", "--output=" + out1, Path.Combine(fx, "sample.zip"));
@@ -986,6 +1002,45 @@ namespace ArcFlow.Tests
             var aEntries = logBlocks.Select(TaskLog.Parse).Where(e => e != null && e.Action == "a").ToList();
             Check("a task log action", aEntries.Count >= 4 && aEntries[0].File.EndsWith("a.txt") && aEntries[0].Options.Contains("--format=zip") && aEntries[aEntries.Count - 1].Options.Contains("--name=secret") && !aEntries[aEntries.Count - 1].Options.Any(o => o.StartsWith("--password=")), "count=" + aEntries.Count);
 
+            File.WriteAllText(Path.Combine(srcDir, "c.log"), "log");
+            File.WriteAllText(Path.Combine(srcDir, "skipme.txt"), "skip");
+            var res5 = Path.Combine(tmpDir, "a5.json");
+            r = RunProcess(exe, srcDir, "a", "--format=zip", "--name=excl", "--exclude-ext=log", "--exclude-name=skipme", "--output=" + outDir, "--result=" + res5, Path.Combine(srcDir, "a.txt"), Path.Combine(srcDir, "b.txt"), Path.Combine(srcDir, "c.log"), Path.Combine(srcDir, "skipme.txt"));
+            var exclPath = Path.Combine(outDir, "excl.zip");
+            Check("a exclude options accepted", r.Exit == 0 && File.Exists(exclPath), "exit=" + r.Exit + " out=" + r.Out);
+            var verify5 = Path.Combine(tmpDir, "verify5");
+            Directory.CreateDirectory(verify5);
+            r = RunProcess(exe, appDir, "x", "--output=" + verify5, "--notify=off", "--open-folder=off", exclPath);
+            var verify5Files = Directory.GetFiles(verify5, "*", SearchOption.AllDirectories).Select(Path.GetFileName).OrderBy(x => x).ToArray();
+            Check("a exclude options entries", r.Exit == 0 && verify5Files.SequenceEqual(new[] { "a.txt", "b.txt" }), "exit=" + r.Exit + " files=" + string.Join(",", verify5Files));
+
+            var delSrc = Path.Combine(tmpDir, "delete-me.txt");
+            File.WriteAllText(delSrc, "delete");
+            r = RunProcess(exe, srcDir, "a", "--format=zip", "--name=del", "--delete-source=on", "--output=" + outDir, delSrc);
+            Check("a delete-source removes source", r.Exit == 0 && File.Exists(Path.Combine(outDir, "del.zip")) && !File.Exists(delSrc), "exit=" + r.Exit + " out=" + r.Out);
+
+            var encSrc = Path.Combine(tmpDir, "enc-src.txt");
+            File.WriteAllText(encSrc, "encrypted-body");
+            var res6 = Path.Combine(tmpDir, "a6.json");
+            r = RunProcess(exe, srcDir, "a", "--format=7z", "--name=enc7", "--password=ArcFlowPass!", "--encrypt-header=on", "--output=" + outDir, "--result=" + res6, encSrc);
+            var encPath = Path.Combine(outDir, "enc7.7z");
+            Check("a encrypted 7z header created", r.Exit == 0 && File.Exists(encPath), "exit=" + r.Exit + " out=" + r.Out);
+            Directory.CreateDirectory(Path.Combine(tmpDir, "verify6bad"));
+            r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "verify6bad"), "--notify=off", "--open-folder=off", encPath);
+            Check("a encrypted 7z needs password", r.Exit == 1, "exit=" + r.Exit + " out=" + r.Out);
+            var verify6 = Path.Combine(tmpDir, "verify6");
+            Directory.CreateDirectory(verify6);
+            r = RunProcess(exe, appDir, "x", "--output=" + verify6, "--notify=off", "--open-folder=off", "--password=ArcFlowPass!", encPath);
+            Check("a encrypted 7z roundtrip", r.Exit == 0 && File.Exists(Path.Combine(verify6, "enc-src.txt")) && File.ReadAllText(Path.Combine(verify6, "enc-src.txt")) == "encrypted-body", "exit=" + r.Exit + " out=" + r.Out);
+
+            var bigSrc = Path.Combine(tmpDir, "big.bin");
+            var bigBytes = new byte[4096];
+            new Random(12345).NextBytes(bigBytes);
+            File.WriteAllBytes(bigSrc, bigBytes);
+            r = RunProcess(exe, srcDir, "a", "--format=7z", "--name=vol", "--volume=1k", "--output=" + outDir, bigSrc);
+            var volumeFiles = Directory.GetFiles(outDir, "vol.7z.*").Select(Path.GetFileName).OrderBy(x => x).ToArray();
+            Check("a volume split", r.Exit == 0 && File.Exists(Path.Combine(outDir, "vol.7z.001")) && volumeFiles.Length >= 2 && r.Out.Contains("vol.7z.001"), "exit=" + r.Exit + " files=" + string.Join(",", volumeFiles) + " out=" + r.Out);
+
             r = RunProcess(exe, srcDir, "a", "--format=rar", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
             Check("a invalid format", r.Exit == 2 && r.Err.Contains("SmartZip: --format 可选值：zip|7z|tar"));
             r = RunProcess(exe, srcDir, "a", "--level=10", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
@@ -1079,6 +1134,18 @@ namespace ArcFlow.Tests
             r = RunProcess(exe, tmpDir, "copy", "--to=" + dst);
             Check("cli copy no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestCliInfo()
+        {
+            var r = RunCli("info");
+            Check("cli info exit", r.Exit == 0 && r.Err == "", "exit=" + r.Exit + " err=" + r.Err);
+            Check("cli info fields", r.Out.Contains("\"app\":\"ArcFlow\"") && r.Out.Contains("\"executable\":") && r.Out.Contains("\"iniPath\":") && r.Out.Contains("\"resultVersion\":1"), r.Out);
+            Check("cli info commands", r.Out.Contains("\"commands\":[\"x\",\"a\",\"copy\",\"t\",\"plan\",\"list\",\"detect\",\"info\",\"watch\"]"));
+            var exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe");
+            var dir = Path.GetDirectoryName(exe);
+            var expectedIni = PathUtil.ConfigPath(dir);
+            Check("cli info ini path", r.Out.Contains("\"iniPath\":\"" + expectedIni.Replace("\\", "\\\\") + "\""));
         }
 
         private static void TestCliCheck()
@@ -2257,6 +2324,24 @@ namespace ArcFlow.Tests
 
             var legacy = TaskLog.Parse("[2025-01-01 00:00:00] C:\\work\\old.zip\n  移动: C:\\work\\old\\a.txt\n  复制: …\\copy\\b.txt");
             Check("tasklog legacy parse", legacy.Id == "" && legacy.Action == "x" && legacy.Sources.Count == 1 && legacy.Sources[0] == "C:\\work\\old.zip" && legacy.Outputs.Count == 1 && legacy.Outputs[0] == "C:\\work\\copy\\b.txt" && legacy.Steps.Count == 2);
+
+            // TaskLogWriter primary ArcFlow.log and legacy SmartZip.log compatibility.
+            var tmpBase = Path.GetDirectoryName(TempPath("x"));
+            var primaryDir = Path.Combine(tmpBase, "log-primary-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(primaryDir);
+            var entryNew = TaskLog.Parse(block);
+            TaskLogWriter.AppendEntry(primaryDir, 100, null, entryNew);
+            Check("tasklog writer primary arcflow log", File.Exists(Path.Combine(primaryDir, "ArcFlow.log")) && !File.Exists(Path.Combine(primaryDir, "SmartZip.log")) && File.ReadAllText(Path.Combine(primaryDir, "ArcFlow.log"), Encoding.UTF8).Contains("===== ArcFlow log ====="));
+            var legDir = Path.Combine(tmpBase, "log-legacy-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legDir);
+            File.WriteAllText(Path.Combine(legDir, "SmartZip.log"), block + "\n===== SmartZip log =====\n", new UTF8Encoding(false));
+            TaskLogWriter.AppendEntry(legDir, 100, null, entryNew);
+            var legText = File.ReadAllText(Path.Combine(legDir, "SmartZip.log"), Encoding.UTF8);
+            Check("tasklog writer legacy log compatible", File.Exists(Path.Combine(legDir, "SmartZip.log")) && !File.Exists(Path.Combine(legDir, "ArcFlow.log")) && TaskLogWriter.SplitBlocks(legText).Length == 2 && legText.Contains("===== ArcFlow log ====="));
+            var legacyBlock = File.ReadAllText(Path.Combine(FixtureDir, "fixtures", "tasklog-smartzip416.log"), Encoding.UTF8);
+            Check("tasklog split legacy divider", TaskLogWriter.SplitBlocks(legacyBlock).Length == 1);
+            try { Directory.Delete(primaryDir, true); } catch { }
+            try { Directory.Delete(legDir, true); } catch { }
         }
 
         private static void TestConfigFreshParity()
