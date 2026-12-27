@@ -10,12 +10,20 @@ $core = Join-Path $Artifacts 'ArcFlow.Core.dll'
 if (!(Test-Path $exe) -or !(Test-Path $core)) { throw '找不到 ArcFlow.Settings.exe / ArcFlow.Core.dll，请先运行 build.ps1。' }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('arcflow-ui-smoke-' + [guid]::NewGuid().ToString('N'))
 $tmp = [IO.Path]::GetFullPath($tmp)
+$p = $null
+$preview = $null
 try {
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     Copy-Item -LiteralPath $exe, $core -Destination $tmp
     $freshIni = Join-Path $PSScriptRoot 'SmartZip416-fresh.ini'
     if (Test-Path -LiteralPath $freshIni) {
         Copy-Item -LiteralPath $freshIni -Destination (Join-Path $tmp 'SmartZip.ini')
+        if (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe') {
+            $iniPath = Join-Path $tmp 'SmartZip.ini'
+            $iniText = [IO.File]::ReadAllText($iniPath)
+            $iniText = [regex]::Replace($iniText, '(?m)^zipDir=.*$', 'zipDir=C:\Program Files\7-Zip')
+            [IO.File]::WriteAllText($iniPath, $iniText, (New-Object Text.UTF8Encoding($false)))
+        }
         $pw = "`r`n[password]`r`n1=secret-one`r`n2=secret-two`r`n`r`n[passwordSort]`r`n1=3`r`n2=0`r`n`r`n[passwordCategories]`r`nlastId=1`r`n1=Work`r`n`r`n[passwordCategory]`r`n2=1`r`n"
         [IO.File]::AppendAllText((Join-Path $tmp 'SmartZip.ini'), $pw, (New-Object Text.UTF8Encoding($false)))
     }
@@ -74,9 +82,33 @@ try {
     if ($p.HasExited) { throw '保存后设置窗口异常退出' }
     $p.CloseMainWindow() | Out-Null
     if (!$p.WaitForExit(4000)) { try { $p.Kill() } catch { } }
+
+    # 预览窗口独立冒烟：读取 sample.zip 并显示 a.txt。
+    $sampleZip = Join-Path $root 'tests\fixtures\sample.zip'
+    if (Test-Path -LiteralPath $sampleZip) {
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $sampleZip) -WorkingDirectory $tmp -PassThru
+        $previewReady = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $preview.Refresh()
+            if ($preview.HasExited) { throw '预览窗口提前退出' }
+            if ($preview.MainWindowHandle -ne 0) { $previewReady = $true; break }
+        }
+        if (!$previewReady) { throw '未找到预览窗口' }
+        if ($preview.MainWindowTitle -ne 'SmartZip - 解压前预览') { throw "预览窗口标题不符：$($preview.MainWindowTitle)" }
+        $previewWin = [System.Windows.Automation.AutomationElement]::FromHandle($preview.MainWindowHandle)
+        $treeCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')
+        $treeItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $treeCond)
+        if (!$treeItem) { throw '预览树未显示 a.txt' }
+        $preview.CloseMainWindow() | Out-Null
+        if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
+    }
     Write-Output 'UI SMOKE PASS'
 }
 finally {
-    if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }
+    foreach ($proc in @($p, $preview)) {
+        if ($proc -and -not $proc.HasExited) { try { $proc.Kill() } catch { } }
+    }
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }

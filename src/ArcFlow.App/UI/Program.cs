@@ -20,6 +20,11 @@ namespace SmartZip.Settings
         [STAThread]
         private static void Main(string[] args)
         {
+            if (args.Length >= 2 && args[0] == "--preview")
+            {
+                RunStandalonePreview(args.Skip(1).ToArray());
+                return;
+            }
             if (args.Length == 0 || (args.Length == 1 && args[0] == "--standalone"))
             {
                 RunStandalone();
@@ -99,6 +104,44 @@ namespace SmartZip.Settings
             });
             host.Start();
             app.Run(window);
+        }
+
+        private static void RunStandalonePreview(string[] archives)
+        {
+            var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
+            var iniPath = Path.Combine(appDir, "SmartZip.ini");
+            string appearance = "";
+            string language = "";
+            ArcFlow.Core.Config.ConfigSnapshot snapshot = null;
+            try
+            {
+                snapshot = ArcFlow.Core.Config.ConfigService.Open(iniPath,
+                    new ArcFlow.Core.Config.ConfigOptions(appDir, true, 174)).Snapshot();
+                appearance = snapshot.Get("appearance");
+                language = snapshot.Get("language");
+            }
+            catch { }
+            Localization.SetCurrent(language);
+            var app = LoadApplication();
+            try
+            {
+                SettingsTheme.SetMode(SettingsTheme.ParseMode(appearance));
+                SettingsTheme.Apply(app, SettingsTheme.EffectiveDark);
+            }
+            catch { }
+            PreviewStandaloneHost host = null;
+            var preview = new PreviewWindow(archives, values =>
+            {
+                if (host != null) host.HandleUiMessage(values);
+            });
+            host = new PreviewStandaloneHost(archives, appDir, snapshot, values =>
+            {
+                if (preview.Window.Dispatcher.CheckAccess()) preview.Receive(values);
+                else preview.Window.Dispatcher.BeginInvoke(new Action(() => preview.Receive(values)));
+            });
+            Localization.Attach(preview.Window);
+            host.SelectArchive(1);
+            app.Run(preview.Window);
         }
 
         internal static Application LoadApplication()
