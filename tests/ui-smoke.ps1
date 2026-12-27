@@ -224,9 +224,9 @@ try {
     }
 
     # 加密压缩包预览：应显示锁定状态和输入密码入口。
-    $hpFixture = Join-Path $root 'tests\fixtures\sample-rar5-hp.rar'
+    $hpFixture = Join-Path $root 'tests\fixtures\secret-header.7z'
     if (Test-Path -LiteralPath $hpFixture) {
-        $hpZip = Join-Path $tmp 'sample-rar5-hp.rar'
+        $hpZip = Join-Path $tmp 'secret-header.7z'
         Copy-Item -LiteralPath $hpFixture -Destination $hpZip -Force
         $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $hpZip) -WorkingDirectory $tmp -PassThru
         for ($i = 0; $i -lt 40; $i++) {
@@ -249,6 +249,36 @@ try {
                 [System.Windows.Automation.AutomationElement]::NameProperty, '输入密码预览')))
         $unlockBtn = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $unlockCond)
         if (!$unlockBtn) { throw '加密预览缺少输入密码入口' }
+        $unlockBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 700
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $pwEditCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Edit)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, '密码')))
+        $pwEdit = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $pwEditCond)
+        if (!$pwEdit) { throw '找不到预览密码输入框' }
+        $pwEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ArcFlowPass!')
+        $okCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, '确定')))
+        $okBtn = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $okCond)
+        if (!$okBtn) { throw '找不到密码确认按钮' }
+        $okBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $unlockedItem = $null
+        for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 200
+            $unlockedCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')
+            $unlockedItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $unlockedCond)
+            if ($unlockedItem) { break }
+        }
+        if (!$unlockedItem) { throw '密码解锁后未显示目录条目' }
         $preview.CloseMainWindow() | Out-Null
         if (!$preview.WaitForExit(4000)) { try { $preview.Kill() } catch { } }
     }
