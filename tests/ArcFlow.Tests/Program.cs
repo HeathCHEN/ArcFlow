@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Util;
 
@@ -39,6 +40,7 @@ namespace ArcFlow.Tests
         {
             TestPathUtil();
             TestIniDocument();
+            TestEmbeddedArchive();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -142,6 +144,55 @@ namespace ArcFlow.Tests
                 if (e != a) { firstDiff = i; break; }
             }
             Check(name, firstDiff < 0, firstDiff < 0 ? "" : ("line " + firstDiff + " expected=[" + (firstDiff < expected.Count ? expected[firstDiff] : "<EOF>") + "] actual=[" + (firstDiff < actual.Count ? actual[firstDiff] : "<EOF>") + "]"));
+        }
+
+        private static void TestEmbeddedArchive()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var zip = Path.Combine(fx, "sample.zip");
+            var seven = Path.Combine(fx, "sample.7z");
+            var rar5 = Path.Combine(fx, "sample-rar5.rar");
+            var rar5hp = Path.Combine(fx, "sample-rar5-hp.rar");
+            var rar5r32 = Path.Combine(fx, "sample-rar5.r32");
+            var polyZip = Path.Combine(fx, "polyglot.zip.mp4");
+            var poly7z = Path.Combine(fx, "polyglot.7z.bin");
+
+            var p = EmbeddedArchive.Probe(zip);
+            Check("embedded zip found", p.Found && p.Format == "ZIP" && p.Ext == "zip" && p.Offset == 0 && p.End == new FileInfo(zip).Length && p.Candidates == 1 && p.Failure == "none");
+            Check("native zip at zero", EmbeddedArchive.NativeAtZero(zip) != null && EmbeddedArchive.NativeMagic(zip) == "ZIP");
+
+            p = EmbeddedArchive.Probe(seven);
+            Check("embedded 7z found", p.Found && p.Format == "7z" && p.Ext == "7z" && p.Offset == 0 && p.End == new FileInfo(seven).Length && p.Candidates == 1);
+            Check("native 7z at zero", EmbeddedArchive.NativeAtZero(seven) != null && EmbeddedArchive.NativeMagic(seven) == "7z");
+
+            p = EmbeddedArchive.Probe(rar5);
+            Check("embedded rar5 found", p.Found && p.Format == "RAR5" && p.Ext == "rar" && p.Offset == 0 && p.End == new FileInfo(rar5).Length && !p.Encrypted && p.EndKnown);
+            Check("native rar5 at zero", EmbeddedArchive.NativeAtZero(rar5) != null && EmbeddedArchive.NativeMagic(rar5) == "RAR5");
+
+            p = EmbeddedArchive.Probe(rar5hp);
+            Check("embedded rar5 header-encrypted found", p.Found && p.Format == "RAR5" && p.Offset == 0 && p.End == new FileInfo(rar5hp).Length && p.Encrypted && !p.EndKnown);
+            Check("native rar5 hp at zero", EmbeddedArchive.NativeAtZero(rar5hp) != null && EmbeddedArchive.Rar5HeaderEncrypted(rar5hp));
+
+            p = EmbeddedArchive.Probe(rar5r32);
+            Check("rar5 renamed .r32 detected", p.Found && p.Format == "RAR5" && p.Offset == 0 && p.End == new FileInfo(rar5r32).Length && !EmbeddedArchive.Rar5HeaderEncrypted(rar5r32));
+
+            p = EmbeddedArchive.Probe(polyZip);
+            Check("polyglot zip offset/end", p.Found && p.Format == "ZIP" && p.Offset == 4096 && p.End == new FileInfo(polyZip).Length && p.Candidates == 1);
+            Check("polyglot zip not native at zero", EmbeddedArchive.NativeAtZero(polyZip) == null && EmbeddedArchive.NativeMagic(polyZip) == "");
+            var sliced = TempPath("sliced.zip");
+            Check("slice polyglot zip", EmbeddedArchive.Slice(polyZip, p.Offset, p.End, sliced) && new FileInfo(sliced).Length == p.End - p.Offset && EmbeddedArchive.NativeAtZero(sliced) != null);
+            try { Directory.Delete(Path.GetDirectoryName(sliced), true); } catch { }
+
+            p = EmbeddedArchive.Probe(poly7z);
+            Check("polyglot 7z offset/end", p.Found && p.Format == "7z" && p.Offset == 100 && p.End == new FileInfo(poly7z).Length && p.Candidates == 1);
+
+            var junk = TempPath("junk.bin");
+            File.WriteAllBytes(junk, Encoding.ASCII.GetBytes("this is not an archive at all, just some plain text data"));
+            p = EmbeddedArchive.Probe(junk);
+            Check("non archive no candidate", !p.Found && p.Failure == "no-candidate" && p.Candidates == 0 && EmbeddedArchive.NativeAtZero(junk) == null);
+            p = EmbeddedArchive.Probe(zip, () => true);
+            Check("probe cancellation", !p.Found && p.Failure == "cancelled" && p.Cancelled);
+            try { Directory.Delete(Path.GetDirectoryName(junk), true); } catch { }
         }
 
         private static void TestConfigFreshParity()
