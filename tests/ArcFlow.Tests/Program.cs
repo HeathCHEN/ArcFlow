@@ -47,6 +47,7 @@ namespace ArcFlow.Tests
             TestArchiveDetectSplit();
             TestArchiveDetectDetect();
             TestCliDetect();
+            TestZipProbe();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -494,6 +495,40 @@ namespace ArcFlow.Tests
             Check("cli detect partial exit", r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && r.Out.Contains("\"complete\":false") && r.Out.Contains("\"missing\":[\"part.part3.rar\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
             try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void TestZipProbe()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var zip = Path.Combine(fx, "sample.zip");
+            var aesZip = Path.Combine(fx, "secret-aes.zip");
+            var cryptoZip = Path.Combine(fx, "secret-zipcrypto.zip");
+            const string pass = "ArcFlowPass!";
+
+            var info = ZipProbe.ParseZipEncryption(aesZip);
+            Check("zip probe aes parse", info != null && info.Kind == "aes" && info.KeyLen == 32 && info.SaltLen == 16 && info.Salt != null && info.Salt.Length == 16, info == null ? "null" : info.Kind + "/" + info.KeyLen + "/" + info.SaltLen);
+            Check("zip probe aes password", info != null && ZipProbe.CheckZipAesPassword(info, pass) && !ZipProbe.CheckZipAesPassword(info, "wrong-pass") && !ZipProbe.CheckZipAesPassword(info, ""));
+            Check("zip probe aes not zipcrypto", info != null && !ZipProbe.CheckZipCryptoPassword(info, pass));
+
+            info = ZipProbe.ParseZipEncryption(cryptoZip);
+            Check("zip probe zipcrypto parse", info != null && info.Kind == "zipcrypto" && info.Header != null && info.Header.Length == 12, info == null ? "null" : info.Kind);
+            Check("zip probe zipcrypto password", info != null && ZipProbe.CheckZipCryptoPassword(info, pass) && !ZipProbe.CheckZipCryptoPassword(info, "wrong-pass") && !ZipProbe.CheckZipCryptoPassword(info, ""));
+            Check("zip probe zipcrypto not aes", info != null && !ZipProbe.CheckZipAesPassword(info, pass));
+
+            Check("zip probe plain zip not encrypted", ZipProbe.ParseZipEncryption(zip) == null);
+
+            var tail = ZipProbe.ParseZipTail(zip);
+            Check("zip probe tail sample", tail != null && tail.Entries.Count == 1 && !tail.Encrypted && tail.Entries[0].Path == "a.txt" && !tail.Entries[0].Folder && !tail.Entries[0].Encrypted && tail.Entries[0].Size > 0 && tail.Entries[0].ZipStart == 0);
+            tail = ZipProbe.ParseZipTail(aesZip);
+            Check("zip probe tail aes encrypted", tail != null && tail.Entries.Count == 1 && tail.Encrypted && tail.Entries[0].Path == "secret.txt" && tail.Entries[0].Encrypted);
+
+            var utf8Name = Encoding.UTF8.GetBytes("中文.txt");
+            Eq("zip probe decode utf8", "中文.txt", ZipProbe.DecodeZipEntryName(utf8Name, 0x800));
+            var cp936 = Encoding.GetEncoding(936).GetBytes("中文.txt");
+            Eq("zip probe decode cp936", "中文.txt", ZipProbe.DecodeZipEntryName(cp936, 0));
+
+            Check("zip probe wildcard match", ZipProbe.WildcardMatch("foo.txt", "*.txt") && ZipProbe.WildcardMatch("FOO.TXT", "*.txt") && ZipProbe.WildcardMatch("foo1txt", "foo?txt") && ZipProbe.WildcardMatch("a+b", "a+b") && !ZipProbe.WildcardMatch("foo.bin", "*.txt"));
+            Check("zip probe archive head", ZipProbe.HasArchiveHead(zip) && ZipProbe.HasArchiveHead(Path.Combine(fx, "sample.7z")) && ZipProbe.HasArchiveHead(Path.Combine(fx, "sample-rar5.rar")) && !ZipProbe.HasArchiveHead(Path.Combine(fx, "polyglot.zip.mp4")));
         }
 
         private static void TestConfigFreshParity()
