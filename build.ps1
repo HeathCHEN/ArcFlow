@@ -10,6 +10,10 @@ $coreDll = Join-Path $artifacts 'ArcFlow.Core.dll'
 $coreFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Core') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 & $csc /nologo /target:library /optimize+ /codepage:65001 "/out:$coreDll" /r:System.dll /r:System.Core.dll @coreFiles
 if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Core build failed' }
+$cliExe = Join-Path $artifacts 'ArcFlow.exe'
+$cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
+& $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$cliExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @cliFiles
+if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
 $testExe = Join-Path $artifacts 'ArcFlow.Tests.exe'
 $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\ArcFlow.Tests') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 & $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$testExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @testFiles

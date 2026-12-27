@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -45,6 +46,7 @@ namespace ArcFlow.Tests
             TestArchiveDetectCore();
             TestArchiveDetectSplit();
             TestArchiveDetectDetect();
+            TestCliDetect();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -422,6 +424,75 @@ namespace ArcFlow.Tests
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             it = ArchiveDetect.Detect(tmpDir);
             Check("detect directory rejected", it.Status == "failed" && it.IsDirectory && it.Reason == "仅支持检测文件路径（输入是文件夹）" && it.Errors.Count == 1);
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private sealed class CliResult
+        {
+            public int Exit;
+            public string Out = "";
+            public string Err = "";
+        }
+
+        private static CliResult RunCli(params string[] args)
+        {
+            var exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe");
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = string.Join(" ", Array.ConvertAll(args, a => PathUtil.QuoteArg(a))),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false)
+            };
+            using (var p = Process.Start(psi))
+            {
+                var stdout = p.StandardOutput.ReadToEnd();
+                var stderr = p.StandardError.ReadToEnd();
+                p.WaitForExit();
+                return new CliResult { Exit = p.ExitCode, Out = stdout, Err = stderr };
+            }
+        }
+
+        private static void TestCliDetect()
+        {
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var zip = Path.Combine(fx, "sample.zip");
+            var polyZip = Path.Combine(fx, "polyglot.zip.mp4");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var resultPath = Path.Combine(tmpDir, "detect-result.json");
+            var r = RunCli("detect", "--result=" + resultPath, zip, polyZip);
+            Check("cli detect exit ok", r.Exit == 0 && r.Err == "", "exit=" + r.Exit + " err=" + r.Err);
+            Check("cli detect stdout json", r.Out.StartsWith("{\"version\":1,\"command\":\"detect\",\"status\":\"ok\",\"items\":[") && r.Out.EndsWith("]}\n", StringComparison.Ordinal));
+            Check("cli detect result file", File.Exists(resultPath) && File.ReadAllText(resultPath, Encoding.UTF8).TrimEnd('\n') == r.Out.TrimEnd('\n'));
+            var json = File.ReadAllText(resultPath, Encoding.UTF8);
+            Check("cli detect result content", json.Contains("\"name\":\"sample.zip\"") && json.Contains("\"name\":\"polyglot.zip.mp4\"") && json.Contains("\"offset\":4096") && json.Contains("\"status\":\"ok\"") && json.Contains("\"errors\":[]"));
+
+            r = RunCli("detect", "--result=" + resultPath, zip);
+            Check("cli detect existing result rejected", r.Exit == 2 && r.Err.Contains("--result 需要尚不存在的 .json 绝对路径，且父目录须已存在。") && r.Out == "", "exit=" + r.Exit + " err=" + r.Err);
+
+            r = RunCli("detect", Path.Combine(tmpDir, "missing.zip"));
+            Check("cli detect missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在：") && r.Out == "", "exit=" + r.Exit + " err=" + r.Err);
+
+            r = RunCli("detect", "--bad=x", zip);
+            Check("cli detect invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"), "exit=" + r.Exit + " err=" + r.Err);
+
+            r = RunCli("detect");
+            Check("cli detect no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"), "exit=" + r.Exit + " err=" + r.Err);
+
+            // Partial split group => exit 1 + status partial.
+            var splitDir = Path.Combine(tmpDir, "split");
+            Directory.CreateDirectory(splitDir);
+            File.Copy(Path.Combine(fx, "split", "part.part1.rar"), Path.Combine(splitDir, "part.part1.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part2.rar"), Path.Combine(splitDir, "part.part2.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part4.rar"), Path.Combine(splitDir, "part.part4.rar"));
+            var partialResult = Path.Combine(tmpDir, "detect-partial.json");
+            r = RunCli("detect", "--result=" + partialResult, Path.Combine(splitDir, "part.part1.rar"));
+            Check("cli detect partial exit", r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && r.Out.Contains("\"complete\":false") && r.Out.Contains("\"missing\":[\"part.part3.rar\"]"), "exit=" + r.Exit + " out=" + r.Out);
+
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
