@@ -50,6 +50,7 @@ namespace ArcFlow.Tests
             TestCliDetect();
             TestZipProbe();
             TestPasswordLibrary();
+            TestPasswordVault();
             TestConfigFreshParity();
             TestConfigLegacyMigrationParity();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
@@ -564,6 +565,68 @@ namespace ArcFlow.Tests
         {
             try { action(); return false; }
             catch { return true; }
+        }
+
+        private static bool ThrowsMessage(Action action, string expectedMessage)
+        {
+            try { action(); return false; }
+            catch (Exception ex) { return ex.Message == expectedMessage; }
+        }
+
+        private static void TestPasswordVault()
+        {
+            var salt = new byte[16];
+            for (var i = 0; i < 16; i++) salt[i] = (byte)(i + 1);
+            var cred = PasswordVault.Derive("VaultPass123", salt);
+            Check("vault derive", cred != null && cred.Salt.Length == 16 && cred.Key.Length == 32 && cred.Id == PasswordVault.Id(salt) && System.Text.RegularExpressions.Regex.IsMatch(cred.Id, "^[0-9A-F]{32}$"), cred == null ? "null" : cred.Id);
+
+            const string libraryText = "[password]\r\n1=alpha\r\n2=beta\r\n\r\n[passwordSort]\r\n1=3\r\n2=1\r\n\r\n[passwordCategories]\r\nlastId=1\r\n1=Work\r\n\r\n[passwordCategory]\r\n1=1\r\n\r\n[temp]\r\nlastPass=beta\r\n";
+            var sealedAsk = PasswordVault.Seal(libraryText, cred, "ask");
+            Check("vault seal format", sealedAsk.StartsWith("[passwordVault]\r\nversion=1\r\nmode=ask\r\ndata1=") && sealedAsk.Contains("\r\n") && sealedAsk.EndsWith("\r\n"));
+            var vault = PasswordVault.Parse(sealedAsk);
+            Check("vault parse", vault != null && vault.Mode == "ask" && vault.Id == cred.Id && vault.Data.Length > 44);
+            var plain = PasswordVault.Open(vault, cred);
+            Eq("vault seal/open roundtrip", libraryText, plain);
+
+            var data = PasswordLibrary.ParsePasswordLibrary(sealedAsk, cred);
+            Check("vault library parse via credential", data.Values.Count == 2 && data.Values[0] == "alpha" && data.Values[1] == "beta" && data.Counts[0] == 3 && data.Counts[1] == 1 && data.Categories[1] == "Work" && data.Memberships["alpha"] == 1 && data.LastPass == "beta");
+            Check("vault library requires credential", ThrowsMessage(() => PasswordLibrary.ParsePasswordLibrary(sealedAsk), "请先解锁密码库。"));
+
+            var wrongCred = PasswordVault.Derive("WrongPass456", salt);
+            Check("vault wrong credential id rejected", wrongCred.Id == cred.Id && ThrowsMessage(() => PasswordVault.Open(vault, wrongCred), "解锁密码不正确，或加密文件已损坏。"));
+            var wrongSaltCred = PasswordVault.Derive("VaultPass123", new byte[16]);
+            Check("vault credential mismatch", wrongSaltCred.Id != cred.Id && ThrowsMessage(() => PasswordVault.Open(vault, wrongSaltCred), "请先解锁密码库。"));
+
+            var unlocked = PasswordVault.Unlock(vault, "VaultPass123");
+            Eq("vault unlock", libraryText, PasswordVault.Open(vault, unlocked));
+
+            // Fixture sealed by the real SmartZip 4.16 PasswordVault.ahk (bcrypt AES-GCM/PBKDF2).
+            var parityPath = Path.Combine(FixtureDir, "fixtures", "vault-smartzip416-ask.txt");
+            var parityText = File.ReadAllText(parityPath, Encoding.UTF8);
+            var parityVault = PasswordVault.Parse(parityText);
+            Check("vault SmartZip 4.16 fixture parse", parityVault != null && parityVault.Mode == "ask" && parityVault.Data.Length > 44);
+            var parityCred = PasswordVault.Unlock(parityVault, "ParityPass!");
+            Eq("vault SmartZip 4.16 fixture open", "[password]\r\n1=alpha\r\n2=beta\r\n\r\n[temp]\r\nlastPass=beta\r\n", PasswordVault.Open(parityVault, parityCred));
+            var parityLib = PasswordLibrary.ParsePasswordLibrary(parityText, parityCred);
+            Check("vault SmartZip 4.16 library parse", parityLib.Values.Count == 2 && parityLib.Values[0] == "alpha" && parityLib.Values[1] == "beta" && parityLib.LastPass == "beta");
+            Check("vault SmartZip 4.16 wrong password", ThrowsMessage(() => PasswordVault.Unlock(parityVault, "not-this-one"), "解锁密码不正确，或加密文件已损坏。"));
+
+            var sealedRestart = PasswordVault.Seal("secret text", cred, "restart");
+            var vaultRestart = PasswordVault.Parse(sealedRestart);
+            Check("vault restart mode", vaultRestart.Mode == "restart" && PasswordVault.Open(vaultRestart, cred) == "secret text");
+            var vaultData = PasswordVault.Parse("no vault here");
+            Check("vault no section", vaultData == null);
+            Check("vault malformed version", ThrowsMessage(() => PasswordVault.Parse("[passwordVault]\r\nmode=ask\r\ndata1=AAAA\r\n"), "密码库加密格式无法读取。"));
+            Check("vault malformed mode", ThrowsMessage(() => PasswordVault.Parse("[passwordVault]\r\nversion=1\r\ndata1=AAAA\r\n"), "密码库加密格式无法读取。"));
+            Check("vault malformed data", ThrowsMessage(() => PasswordVault.Parse("[passwordVault]\r\nversion=1\r\nmode=ask\r\ndata1=AAAA\r\n"), "加密的密码库数据不完整。"));
+            Check("vault short data", ThrowsMessage(() => PasswordVault.Parse("[passwordVault]\r\nversion=1\r\nmode=ask\r\ndata1=" + Convert.ToBase64String(new byte[44]) + "\r\n"), "加密的密码库数据不完整。"));
+            Check("vault bad derive length", ThrowsMessage(() => PasswordVault.Derive(""), "请输入 1 到 256 个字符的解锁密码。") && ThrowsMessage(() => PasswordVault.Derive(new string('x', 257)), "请输入 1 到 256 个字符的解锁密码。"));
+
+            // Tampered ciphertext/tag should fail authentication.
+            var tampered = vault.Data.Clone() as byte[];
+            tampered[tampered.Length - 1] ^= 0xFF;
+            var tamperedVault = new VaultData { Mode = vault.Mode, Salt = vault.Salt, Id = vault.Id, Data = tampered };
+            Check("vault tampered rejected", ThrowsMessage(() => PasswordVault.Open(tamperedVault, cred), "解锁密码不正确，或加密文件已损坏。"));
         }
 
         private static void TestConfigFreshParity()

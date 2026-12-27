@@ -175,13 +175,17 @@ namespace ArcFlow.Core.Passwords
             return a.ToString("X8") + b.ToString("X8");
         }
 
-        public static PasswordLibraryData ParsePasswordLibrary(string text)
+        public static PasswordLibraryData ParsePasswordLibrary(string text, VaultCredential credential = null)
         {
             const int maxPasswords = 2000;
             var res = new PasswordLibraryData();
             text = text ?? "";
             if (HasVaultSection(text))
-                throw new InvalidOperationException("加密的密码库需要先解锁（PasswordVault 模块未迁移）。");
+            {
+                var vault = PasswordVault.Parse(text);
+                if (vault != null)
+                    text = PasswordVault.Open(vault, credential);
+            }
             var section = "";
             var kept = new List<KeyValuePair<int, string>>();
             var seen = new HashSet<string>(StringComparer.Ordinal);

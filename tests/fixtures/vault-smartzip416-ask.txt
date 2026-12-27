@@ -1,0 +1,4 @@
+[passwordVault]
+version=1
+mode=ask
+data1=+JAp2v55ExOhGJN4sOV6MpzBLXYOi1+UY03aTA9kY3jClEKQyyhfBRoB5Zhwgq1dISbGKLXqi7X5Mb0PiE97Feb2yekB2tD4ewTztphyrNpy5ktmAQ6lG7st+BJtY77WpL0=
