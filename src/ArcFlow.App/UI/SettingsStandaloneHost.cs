@@ -1144,8 +1144,8 @@ namespace ArcFlow.Settings
             else if (key == "ini") OpenFile(iniPath);
             else if (key == "debug") OpenFile(Path.Combine(appDir, "log.txt"));
             else if (key == "command") OpenFile(Path.Combine(appDir, "cmdLog.txt"));
-            else if (key == "github") OpenUrl("https://github.com/HeathCHEN/SmartZip");
-            else if (key == "feedback") OpenUrl("https://github.com/HeathCHEN/SmartZip/issues/new/choose");
+            else if (key == "github") OpenUrl("https://github.com/HeathCHEN/ArcFlow");
+            else if (key == "feedback") OpenUrl("https://github.com/HeathCHEN/ArcFlow/issues/new/choose");
             else OpenDirectory(appDir);
         }
 
