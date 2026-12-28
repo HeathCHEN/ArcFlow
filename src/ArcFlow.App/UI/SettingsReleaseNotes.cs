@@ -14,6 +14,7 @@ namespace ArcFlow.Settings
         private static readonly Regex ReleaseHeading = new Regex(
             @"(?m)^={3,}[ \t]*\nArcFlow[ \t]+(?<version>\d[^\n]*)\n={3,}[ \t]*(?:\n|$)");
         private static readonly Regex VersionKey = new Regex(@"^\d+(?:\.\d+)?");
+        private static readonly Regex VersionMarker = new Regex(@"^\[\d+(?:\.\d+)*\]$");
         private static readonly Regex CategoryHeading = new Regex(@"^(?:【(?<category>[^】]+)】|\[(?<categoryEn>New|Fixes|Changes|Other)\])$");
         private static readonly string[] NoteCategories = { "新增", "修复", "调整", "其他" };
         private static readonly Dictionary<string, string> NoteTags = new Dictionary<string, string> {
@@ -40,6 +41,7 @@ namespace ArcFlow.Settings
         private sealed class ReleaseGroup
         {
             internal string Version;
+            internal string DisplayVersion;
             internal readonly List<ReleaseNote> Notes = new List<ReleaseNote>();
         }
 
@@ -80,7 +82,7 @@ namespace ArcFlow.Settings
                     ? groups[groups.Count - 1] : null;
                 if (group == null)
                 {
-                    group = new ReleaseGroup { Version = series };
+                    group = new ReleaseGroup { Version = series, DisplayVersion = version };
                     groups.Add(group);
                 }
                 group.Notes.AddRange(ParseNotes(source.Substring(start, end - start)));
@@ -118,7 +120,7 @@ namespace ArcFlow.Settings
                         DockPanel.SetDock(current, Dock.Right);
                         header.Children.Add(current);
                     }
-                    var name = Text("ArcFlow " + group.Version, 20, FontWeights.SemiBold);
+                    var name = Text("ArcFlow " + group.DisplayVersion, 20, FontWeights.SemiBold);
                     name.VerticalAlignment = VerticalAlignment.Center;
                     header.Children.Add(name);
                     highlight.Children.Add(header);
@@ -143,10 +145,10 @@ namespace ArcFlow.Settings
                 var content = CategorizedNotes(group.Notes);
                 content.Margin = new Thickness(13, 1, 13, 6);
                 var release = new Expander {
-                    Header = Text(group.Version, 14, FontWeights.SemiBold), Content = content,
+                    Header = Text(group.DisplayVersion, 14, FontWeights.SemiBold), Content = content,
                     Style = (Style)Application.Current.FindResource("NavigationGroup")
                 };
-                AutomationProperties.SetName(release, "ArcFlow " + group.Version);
+                AutomationProperties.SetName(release, "ArcFlow " + group.DisplayVersion);
                 var card = Card(release);
                 card.Margin = new Thickness(0, 0, 0, 6);
                 releaseNotes.Children.Add(card);
@@ -170,6 +172,8 @@ namespace ArcFlow.Settings
             {
                 string trimmed = line.Trim();
                 if (trimmed.Length == 0)
+                    continue;
+                if (VersionMarker.IsMatch(trimmed))
                     continue;
                 Match heading = CategoryHeading.Match(trimmed);
                 if (heading.Success)

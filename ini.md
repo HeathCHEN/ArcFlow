@@ -1,7 +1,7 @@
-> **ArcFlow 说明**：本文对应 ArcFlow 4.16.0（SmartZip 4.16.0 移植基线）；默认值以首次运行生成的 `ArcFlow.ini` 为准，同时兼容读取旧 `SmartZip.ini`。原始文档保留在 `docs/smartzip-4.16/ini.md`。
+> **ArcFlow 说明**：本文对应 ArcFlow 1.0.0（SmartZip 4.16.0 移植基线）；默认值以首次运行生成的 `ArcFlow.ini` 为准，同时兼容读取旧 `SmartZip.ini`。原始文档保留在 `docs/smartzip-4.16/ini.md`。
 
 ## INI设置
-本文对应 ArcFlow 4.16.0（build 174）；默认值以首次运行生成的 `ArcFlow.ini` 和程序迁移逻辑为准。
+本文对应 ArcFlow 1.0.0（build 174）；默认值以首次运行生成的 `ArcFlow.ini` 和程序迁移逻辑为准。
 
 - 直接运行 `ArcFlow.exe` 会弹出设置
 - 推荐设置

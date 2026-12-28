@@ -1,6 +1,6 @@
-ArcFlow 4.16.0（build 174）使用说明：本文件由 SmartZip 4.16 使用说明适配；主程序/配置/路径已改为 ArcFlow，旧 SmartZip 路径仍可兼容回退。原始文本见 docs/smartzip-4.16/packaging/使用说明.txt。
+ArcFlow 1.0.0（SmartZip 4.16 移植基线）使用说明：本文件由 SmartZip 4.16 使用说明适配；主程序/配置/路径已改为 ArcFlow，旧 SmartZip 路径仍可兼容回退。原始文本见 docs/smartzip-4.16/packaging/使用说明.txt。
 
-ArcFlow 4.16.0（build 174）使用说明
+ArcFlow 1.0.0 使用说明
 
 本项目基于 vvyoko/SmartZip 二次开发，由 HeathCHEN/SmartZip 维护；原始版权归 vvyoko 所有，项目使用 MIT License，详见同目录功能说明.md、README.md 与仓库 LICENSE；本仓库的修改与新增部分版权归 HeathCHEN 及对应贡献者所有。完整功能用法、示例和实际效果见同目录的 功能说明.md。
 

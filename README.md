@@ -1,6 +1,6 @@
 # ArcFlow
 
-ArcFlow 是 SmartZip 4.16（4.16.0, build 174）的纯 C# / .NET Framework 4.8 WPF 迁移项目。
+ArcFlow 1.0.0 是 SmartZip 4.15~4.16 全部更新（基线 4.16.0, build 174）的纯 C# / .NET Framework 4.8 WPF 迁移项目。
 
 - 保留 SmartZip 的 WPF 设置界面、预览界面、主题与本地化资源；
 - 运行时不再依赖 AutoHotkey；

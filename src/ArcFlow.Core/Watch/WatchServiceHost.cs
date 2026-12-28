@@ -65,7 +65,7 @@ namespace ArcFlow.Core.Watch
             WriteModeFile();
             if (registerOwner)
             {
-                try { WatchOwnership.WriteOwner("4.16.0", 174); ownsOwner = true; } catch { ownsOwner = false; }
+                try { WatchOwnership.WriteOwner("1.0.0", 174); ownsOwner = true; } catch { ownsOwner = false; }
             }
             store.Log("目录监视已启动");
             stopping = false;

@@ -73,7 +73,7 @@ namespace ArcFlow.Settings
             EmitRules("watchDirs", "watchDirs", text);
             EmitRules("passFiles", "passFiles", text);
             var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
-            Emit("meta", "4.16.0", "", appDir,
+            Emit("meta", "1.0.0", "", appDir,
                 File.Exists(Path.Combine(appDir, "log.txt")) ? "1" : "0",
                 File.Exists(Path.Combine(appDir, "cmdLog.txt")) ? "1" : "0",
                 exe, "");
@@ -351,7 +351,7 @@ namespace ArcFlow.Settings
                     }
                     catch { }
                 }
-                return WatchStateStore.StatusText(false, enabled, auto, interval, silent, running, owner, mode, "4.16.0", 174, dirs);
+                return WatchStateStore.StatusText(false, enabled, auto, interval, silent, running, owner, mode, "1.0.0", 174, dirs);
             }
             catch { return "已启用，但监视进程未运行。保存设置或重新登录后会启动。"; }
         }
