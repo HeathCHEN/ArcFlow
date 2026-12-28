@@ -626,6 +626,7 @@
     </Style>
     <!-- 可收纳设置行的标题区域：整块可点击展开/收起，不改变右侧开关。 -->
     <Style x:Key="SettingExpandHeader" TargetType="ToggleButton">
+        <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Cursor" Value="Hand"/>

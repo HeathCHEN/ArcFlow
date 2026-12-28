@@ -2293,6 +2293,7 @@ namespace ArcFlow.Settings
         private TextBlock SettingTitle(string label, string description)
         {
             var title = Text(label);
+            title.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
             title.HorizontalAlignment = HorizontalAlignment.Left;
             title.Background = Brushes.Transparent;
             title.ToolTip = new ToolTip { Content = Text(description, 13), MaxWidth = 360 };
