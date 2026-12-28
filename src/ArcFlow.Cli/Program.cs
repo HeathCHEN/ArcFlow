@@ -62,11 +62,8 @@ namespace ArcFlow.Cli
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length == 0)
-            {
-                WriteStderr("SmartZip: 缺少输入路径。用法：SmartZip.exe xc [选项] <文件路径>\n");
-                return 2;
-            }
+            if (args.Length == 0 || (args.Length == 1 && (args[0] == "--settings" || args[0] == "--standalone")))
+                return LaunchSettings();
             var command = args[0];
             var rest = new List<string>();
             var known = new HashSet<string> { "x", "xc", "xto", "xhere", "a", "o", "copy", "preview", "t", "plan", "list", "detect", "info", "watch" };
@@ -111,6 +108,32 @@ namespace ArcFlow.Cli
                 return RunInfo(rest);
             WriteStderr("SmartZip: ArcFlow CLI 尚未迁移命令：" + command + "\n");
             return 2;
+        }
+
+        private static int LaunchSettings()
+        {
+            var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            var appDir = Path.GetDirectoryName(exe) ?? "";
+            var settings = Path.Combine(appDir, "ArcFlow.Settings.exe");
+            if (!File.Exists(settings))
+            {
+                WriteStderr("ArcFlow: 找不到设置窗口程序：ArcFlow.Settings.exe\n");
+                return 2;
+            }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(settings, "--standalone")
+                {
+                    WorkingDirectory = appDir,
+                    UseShellExecute = false
+                });
+                return 0;
+            }
+            catch (Exception error)
+            {
+                WriteStderr("ArcFlow: 启动设置窗口失败：" + error.Message + "\n");
+                return 2;
+            }
         }
 
         private static int RunInfo(List<string> args)

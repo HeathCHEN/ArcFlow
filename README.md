@@ -8,28 +8,74 @@ ArcFlow 1.0.0 是 SmartZip 4.15~4.16 全部更新（基线 4.16.0, build 174）�
 - 所有任务、帧、扫描、密码会话、配置快照和宿主状态均归各自上下文对象所有，不使用全局可变静态任务状态；
 - 对外主名称/路径为 ArcFlow，同时兼容读取旧 SmartZip 路径、占位符、日志分隔符和注册表归属标记。
 
+## 程序入口
+
+- **正式入口是 `ArcFlow.exe`**：
+  - 双击（无参数）或执行 `ArcFlow.exe --settings` 打开 WPF 设置窗口；
+  - 命令行与任务宿主也由同一个 `ArcFlow.exe` 承担，例如 `ArcFlow.exe x "a.zip"`、`ArcFlow.exe detect "a.zip"`、`ArcFlow.exe info`。
+- `ArcFlow.Settings.exe` 是设置与预览窗口的内部宿主，由 `ArcFlow.exe` 自动启动；一般不需要手动运行。
+- `ArcFlow.Core.dll` 是两者共用的核心库，必须与 `ArcFlow.exe` 放在同一目录。
+
+## 仓库与构建产物
+
+源码仓库只包含源码、打包文档和开发/测试脚本，构建结果单独输出，不写回源码目录：
+
+| 路径 | 用途 | 是否入库 |
+| --- | --- | --- |
+| `src/` | C# 源码：`ArcFlow.Core`、`ArcFlow.Cli`、`ArcFlow.App` | 是 |
+| `packaging/` | 随发布包分发的文档、模板和工具 | 是 |
+| `tests/`、`tools/` | 回归测试与开发脚本 | 是 |
+| `docs/` | 迁移与设计文档（含 SmartZip 4.16 原始文档归档） | 是 |
+| `artifacts/` | 构建中间产物和测试程序 `ArcFlow.Tests.exe`（不随发布包分发） | 否（已忽略） |
+| `Releases/ArcFlow_<版本>/` | 可直接运行/分发的绿色版程序目录（`ArcFlow.exe` 为入口） | 否（已忽略） |
+| `Releases/ArcFlow_<版本>.zip` | 发布压缩包 | 否（已忽略） |
+
 ## 构建
 
-要求 Windows 自带 .NET Framework 4.8 编译器（`C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe`），无需 dotnet SDK。
+要求 Windows 自带 .NET Framework 4.8 编译器（`C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe`），无需 dotnet SDK。发布包默认会尝试通过 `tools/get-7zip-zstd.ps1` 准备 7-Zip ZS；已有本地 7-Zip ZS 目录时可用 `-SevenZipSource` 指定，避免重复下载。
 
 ```powershell
 pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1
 ```
 
-只构建不运行测试：
+只构建并打包、不运行测试：
 
 ```powershell
 pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun
 ```
 
-构建产物位于 `artifacts/`：
+指定本机已有的 7-Zip ZS 目录：
 
-- `ArcFlow.Core.dll`
-- `ArcFlow.exe`（CLI/任务宿主）
-- `ArcFlow.Settings.exe`（WPF 设置与预览独立宿主）
-- `ArcFlow.Tests.exe`（行为回归测试）
-- `ArcFlow.ini`（默认配置）
-- 随包文档/Agent/工具：`ArcFlow-Agent.md`、`功能说明.md`、`使用说明.txt`、`更新说明.txt`、`ReleaseNotes.en.txt`、`ArcFlow-default.ini.template`、`日文乱码处理软件.exe`、`LICENSE`
+```powershell
+pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun -SevenZipSource 'D:\Tools\7-zip-zstd'
+```
+
+构建完成后：
+
+- 发布目录：`Releases\ArcFlow_1.0.0\`（可直接双击其中的 `ArcFlow.exe` 使用）
+- 发布压缩包：`Releases\ArcFlow_1.0.0.zip`（构建脚本会输出 SHA-256）
+- 中间产物与测试程序仍在 `artifacts/`，不会混入发布目录
+
+发布目录 `Releases\ArcFlow_1.0.0\` 的内容：
+
+```text
+ArcFlow.exe                  ← 正式入口（双击打开设置，也支持命令行）
+ArcFlow.Settings.exe         ← 设置/预览内部宿主（由 ArcFlow.exe 启动）
+ArcFlow.Core.dll
+ArcFlow.ini                  ← 默认配置（首次运行会自动补全）
+ArcFlow-default.ini.template
+7-zip\                       ← 内置 7-Zip ZS（7z.exe / 7zG.exe / 7zFM.exe 等）
+tar.exe                      ← bsdtar 兜底
+ArcFlow-Agent.md             ← AI Agent 命令行参考
+功能说明.md
+使用说明.txt
+更新说明.txt
+ReleaseNotes.en.txt
+日文乱码处理软件.exe
+README.md
+ini.md
+LICENSE
+```
 
 ## 回归测试
 
