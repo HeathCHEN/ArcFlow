@@ -42,6 +42,28 @@ namespace ArcFlow.Cli
         [DllImport("kernel32.dll")]
         private static extern int IsValidCodePage(uint codePage);
 
+        [DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int processId);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetStdHandle(int handleId);
+
+        private const int StdOutputHandle = -11;
+        private const int StdErrorHandle = -12;
+        private const int AttachParentProcess = -1;
+
+        private static void EnsureConsoleForCli()
+        {
+            try
+            {
+                // 发布程序是 winexe（双击不弹控制台窗口）；命令行模式下若 stdout/stderr 都未被
+                // 重定向，则附加到父进程控制台，让交互式命令行仍能看到输出。
+                if (GetStdHandle(StdOutputHandle) == IntPtr.Zero && GetStdHandle(StdErrorHandle) == IntPtr.Zero)
+                    AttachConsole(AttachParentProcess);
+            }
+            catch { }
+        }
+
         private static bool IsTaskPath(string path)
         {
             return !string.IsNullOrEmpty(path) && Regex.IsMatch(path, "^(?:[a-z]:\\\\|\\\\\\\\)[^\"\\r\\n]*$", RegexOptions.IgnoreCase);
@@ -64,6 +86,7 @@ namespace ArcFlow.Cli
         {
             if (args.Length == 0 || (args.Length == 1 && (args[0] == "--settings" || args[0] == "--standalone")))
                 return LaunchSettings();
+            EnsureConsoleForCli();
             var command = args[0];
             var rest = new List<string>();
             var known = new HashSet<string> { "x", "xc", "xto", "xhere", "a", "o", "copy", "preview", "t", "plan", "list", "detect", "info", "watch" };

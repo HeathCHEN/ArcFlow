@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Core build failed' }
 $cliExe = Join-Path $artifacts 'ArcFlow.exe'
 $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
 $cliArgs = @(
-    '/nologo', '/target:exe', '/optimize+', '/codepage:65001', "/out:$cliExe",
+    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$cliExe",
     "/win32icon:$icon",
     '/r:System.dll', '/r:System.Core.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$coreDll"
 ) + $cliFiles
