@@ -1029,7 +1029,8 @@ namespace ArcFlow.Cli
             {
                 var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 var appDir = Path.GetDirectoryName(exePath) ?? "";
-                var config = ConfigService.Open(PathUtil.ConfigPath(appDir), new ConfigOptions(appDir, true, 174)).Snapshot();
+                var iniPath = PathUtil.ConfigPath(appDir);
+                var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174)).Snapshot();
                 if (!config.GetBool("watchEnabled", false))
                 {
                     WriteStderr("SmartZip: 下载监视未启用。\n");
@@ -1053,7 +1054,7 @@ namespace ArcFlow.Cli
                         WriteStderr("SmartZip: 未能启动下载监视（已有监视实例在运行或互斥量不可用）。\n");
                         return 1;
                     }
-                    RunWatchTray(host, appDir, config);
+                    RunWatchTray(host, appDir, iniPath, config);
                     host.Stop();
                 }
                 return 0;
@@ -1081,7 +1082,7 @@ namespace ArcFlow.Cli
             catch { }
         }
 
-        private static void RunWatchTray(WatchServiceHost host, string appDir, ConfigSnapshot config)
+        private static void RunWatchTray(WatchServiceHost host, string appDir, string iniPath, ConfigSnapshot config)
         {
             var language = config.Get("language") ?? "";
             var english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
@@ -1121,6 +1122,40 @@ namespace ArcFlow.Cli
                     }
                     host.RequestScan();
                 };
+                var copyItem = new System.Windows.Forms.ToolStripMenuItem(T("自动复制解压结果", "Auto-copy extracted results"));
+                copyItem.Checked = host.AutoCopyEnabled;
+                copyItem.Click += (sender, args) =>
+                {
+                    var target = !copyItem.Checked;
+                    try
+                    {
+                        host.SetAutoCopy(iniPath, appDir, target);
+                        copyItem.Checked = target;
+                        try
+                        {
+                            icon.ShowBalloonTip(1500, T("ArcFlow 下载监视", "ArcFlow download watch"),
+                                target ? T("已开启自动复制解压结果", "Auto-copying extracted results: on")
+                                    : T("已关闭自动复制解压结果", "Auto-copying extracted results: off"),
+                                System.Windows.Forms.ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                    catch (Exception ex)
+                    {
+                        try
+                        {
+                            icon.ShowBalloonTip(2000, T("ArcFlow 下载监视", "ArcFlow download watch"),
+                                T("切换自动复制失败：", "Failed to toggle auto-copy: ") + ex.Message,
+                                System.Windows.Forms.ToolTipIcon.Warning);
+                        }
+                        catch { }
+                    }
+                };
+                menu.Opening += (sender, args) =>
+                {
+                    pauseItem.Checked = host.Paused;
+                    copyItem.Checked = host.AutoCopyEnabled;
+                };
                 var exitItem = new System.Windows.Forms.ToolStripMenuItem(T("退出下载监视", "Exit download watch"));
                 exitItem.Click += (sender, args) =>
                 {
@@ -1130,6 +1165,8 @@ namespace ArcFlow.Cli
                 menu.Items.Add(openItem);
                 menu.Items.Add(pauseItem);
                 menu.Items.Add(scanItem);
+                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                menu.Items.Add(copyItem);
                 menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
                 menu.Items.Add(exitItem);
                 try

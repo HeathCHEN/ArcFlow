@@ -30,6 +30,15 @@ namespace ArcFlow.Core.Watch
 
         public bool Paused { get { return paused; } }
 
+        public bool AutoCopyEnabled { get { return core.Config.GetBool("copyTo", false); } }
+
+        public void SetAutoCopy(string iniPath, string appDir, bool enabled)
+        {
+            var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
+            service.Set("copyTo", enabled ? "1" : "0");
+            core.Config = service.Snapshot();
+        }
+
         public void SetPaused(bool value)
         {
             paused = value;

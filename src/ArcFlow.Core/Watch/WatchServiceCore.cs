@@ -30,7 +30,7 @@ namespace ArcFlow.Core.Watch
             public DateTime Since;
         }
 
-        public readonly ConfigSnapshot Config;
+        public ConfigSnapshot Config;
         public readonly WatchStateStore Store;
         public readonly List<string> WatchDirs;
         public readonly string SevenZipExe;
