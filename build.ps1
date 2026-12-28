@@ -71,6 +71,12 @@ if (!$NoPackage) {
     }
     $releases = Join-Path $root 'Releases'
     New-Item -ItemType Directory -Path $releases -Force | Out-Null
+    $latest = Join-Path $releases 'latest'
+    if (Test-Path -LiteralPath $latest) {
+        $latestItem = Get-Item -LiteralPath $latest -Force
+        if ($latestItem.LinkType) { [IO.Directory]::Delete($latest, $false) }
+        else { Remove-Item -LiteralPath $latest -Recurse -Force }
+    }
     $package = Join-Path $releases ("ArcFlow_" + $Version)
     if (Test-Path -LiteralPath $package) { Remove-Item -LiteralPath $package -Recurse -Force }
     New-Item -ItemType Directory -Path $package -Force | Out-Null
@@ -120,10 +126,12 @@ if (!$NoPackage) {
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($package, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    New-Item -ItemType Junction -Path $latest -Target $package | Out-Null
     Write-Host "版本: $Version"
     Write-Host "构建中间产物（含测试程序）: $artifacts"
     Write-Host "发布目录: $package"
-    Write-Host "程序入口: $(Join-Path $package 'ArcFlow.exe')"
+    Write-Host "最新版链接: $latest -> $package"
+    Write-Host "程序入口: $(Join-Path $latest 'ArcFlow.exe')"
     Write-Host "压缩包: $zipPath"
     Write-Host ("SHA256: " + (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash)
 }

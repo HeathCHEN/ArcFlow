@@ -29,6 +29,7 @@ ArcFlow 1.0.0 是 SmartZip 4.15~4.16 全部更新（基线 4.16.0, build 174）�
 | `artifacts/` | 构建中间产物和测试程序 `ArcFlow.Tests.exe`（不随发布包分发） | 否（已忽略） |
 | `Releases/ArcFlow_<版本>/` | 可直接运行/分发的绿色版程序目录（`ArcFlow.exe` 为入口） | 否（已忽略） |
 | `Releases/ArcFlow_<版本>.zip` | 发布压缩包 | 否（已忽略） |
+| `Releases/latest` | 目录联接（Junction），始终指向最新构建的 `ArcFlow_<版本>`，入口 `Releases\latest\ArcFlow.exe` | 否（已忽略） |
 
 ## 构建
 
@@ -53,6 +54,7 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun -SevenZipSource 'D:\
 构建完成后：
 
 - 发布目录：`Releases\ArcFlow_1.0.0\`（可直接双击其中的 `ArcFlow.exe` 使用）
+- 最新版链接：`Releases\latest\` 是指向本次构建发布目录的目录联接（Junction），每次构建自动更新；快捷方式可固定指向 `Releases\latest\ArcFlow.exe`
 - 发布压缩包：`Releases\ArcFlow_1.0.0.zip`（构建脚本会输出 SHA-256）
 - 中间产物与测试程序仍在 `artifacts/`，不会混入发布目录
 
