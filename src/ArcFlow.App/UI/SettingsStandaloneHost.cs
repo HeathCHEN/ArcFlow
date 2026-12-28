@@ -83,7 +83,8 @@ namespace ArcFlow.Settings
             Emit(menuLabelMessage.ToArray());
             Emit("classic-menu-status", ShellMenuService.ClassicMenuActive() ? "1" : "0");
             EmitMenuState(menuLabels);
-            Emit("watch-status", BuildWatchStatus(snapshot));
+            EnsureWatcherOnStartup(snapshot);
+            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
             Emit("update-status", "unavailable", "", "ArcFlow 独立设置模式。");
             RenderTasks();
             Emit("ready");
@@ -358,15 +359,42 @@ namespace ArcFlow.Settings
 
         private void StopWatcherProcess()
         {
+            try { WatchOwnership.StopLegacyWatcher(); } catch { }
             try
             {
                 var owner = WatchOwnership.ReadOwner();
+                if (owner != null && !string.IsNullOrEmpty(owner.Exe))
+                {
+                    // 只停止同一程序目录下的 ArcFlow 监视进程，避免测试副本/其它版本互相误杀。
+                    try
+                    {
+                        var ownerDir = Path.GetDirectoryName(Path.GetFullPath(owner.Exe));
+                        var myDir = Path.GetFullPath(appDir);
+                        if (!string.Equals((ownerDir ?? "").TrimEnd('\\'), myDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                            owner = null;
+                    }
+                    catch { }
+                }
                 if (owner != null)
                 {
                     WatchOwnership.StopOwnerProcess(owner);
                     WatchOwnership.ClearOwner(owner.Pid);
                     System.Threading.Thread.Sleep(150);
                 }
+            }
+            catch { }
+        }
+
+        private void EnsureWatcherOnStartup(ConfigSnapshot snapshot)
+        {
+            try
+            {
+                if (!snapshot.GetBool("watchEnabled", false)) { StopWatcherProcess(); return; }
+                var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
+                if (!dirs.Any(d => Directory.Exists(d))) return;
+                if (WatchOwnership.ReadOwner() != null) return;
+                WatchOwnership.StopLegacyWatcher();
+                StartWatcherProcess();
             }
             catch { }
         }

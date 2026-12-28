@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Util;
 using Microsoft.Win32;
@@ -234,6 +235,79 @@ namespace ArcFlow.Core.Watch
                 return p.WaitForExit(3000);
             }
             catch { return true; }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowW(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>停止仍在运行的旧 SmartZip 下载监视进程（先 WM_CLOSE 隐藏窗口，再兜底结束其 pid 和通知宿主）。</summary>
+        public static void StopLegacyWatcher()
+        {
+            var dataDir = "";
+            WatchOwnerInfo legacy = null;
+            try
+            {
+                dataDir = GlobalDataDir();
+                legacy = LegacyOwner(dataDir);
+                if (legacy != null && !string.IsNullOrEmpty(legacy.Exe)
+                    && string.Equals(Path.GetFileName(legacy.Exe), "ArcFlow.exe", StringComparison.OrdinalIgnoreCase))
+                    legacy = null;
+            }
+            catch { legacy = null; }
+            try
+            {
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    var hwnd = FindWindowW(null, "SmartZip 目录监视");
+                    if (hwnd == IntPtr.Zero) break;
+                    PostMessageW(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                    System.Threading.Thread.Sleep(400);
+                }
+            }
+            catch { }
+            try
+            {
+                if (legacy != null && legacy.Pid > 0)
+                {
+                    try
+                    {
+                        var p = Process.GetProcessById(legacy.Pid);
+                        if (!p.HasExited)
+                        {
+                            if (!p.WaitForExit(1500))
+                            {
+                                try { p.Kill(); p.WaitForExit(1500); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                    if (!string.IsNullOrEmpty(dataDir)) ClearGlobalPid(dataDir, legacy.Pid);
+                }
+            }
+            catch { }
+            try
+            {
+                // 旧 SmartZip 的 --watch-notify 隐藏通知宿主是独立进程，旧 watcher 退出时不会带走它；
+                // 它注册的托盘图标没有右键菜单，长期残留会让人误以为新监视器没响应。只清理没有可见窗口的旧 SmartZip.exe。
+                foreach (var p in Process.GetProcessesByName("SmartZip"))
+                {
+                    try
+                    {
+                        if (p.MainWindowHandle != IntPtr.Zero) continue;
+                        var exe = "";
+                        try { exe = p.MainModule.FileName; } catch { }
+                        if (!string.IsNullOrEmpty(exe) && string.Equals(Path.GetFileName(exe), "SmartZip.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { p.Kill(); p.WaitForExit(1500); } catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
     }
 }

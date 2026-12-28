@@ -78,7 +78,17 @@ if (!$NoPackage) {
         else { Remove-Item -LiteralPath $latest -Recurse -Force }
     }
     $package = Join-Path $releases ("ArcFlow_" + $Version)
-    if (Test-Path -LiteralPath $package) { Remove-Item -LiteralPath $package -Recurse -Force }
+    $preservedDir = Join-Path ([IO.Path]::GetTempPath()) ("arcflow-state-" + [guid]::NewGuid().ToString('N'))
+    if (Test-Path -LiteralPath $package) {
+        $preservedFiles = @(Get-ChildItem -LiteralPath $package -File | Where-Object {
+            $_.Name -match '^(ArcFlow|SmartZip)\.ini($|\.)|^(ArcFlow|SmartZip)\.log$|^(log|cmdLog)\.txt$'
+        })
+        if ($preservedFiles.Count -gt 0) {
+            New-Item -ItemType Directory -Path $preservedDir -Force | Out-Null
+            foreach ($f in $preservedFiles) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $preservedDir $f.Name) -Force }
+        }
+        Remove-Item -LiteralPath $package -Recurse -Force
+    }
     New-Item -ItemType Directory -Path $package -Force | Out-Null
     foreach ($name in @('ArcFlow.exe', 'ArcFlow.Settings.exe', 'ArcFlow.Core.dll')) {
         Copy-Item -LiteralPath (Join-Path $artifacts $name) -Destination (Join-Path $package $name) -Force
@@ -126,6 +136,12 @@ if (!$NoPackage) {
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($package, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    if (Test-Path -LiteralPath $preservedDir) {
+        foreach ($f in Get-ChildItem -LiteralPath $preservedDir -File) {
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $package $f.Name) -Force
+        }
+        Remove-Item -LiteralPath $preservedDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
     New-Item -ItemType Junction -Path $latest -Target $package | Out-Null
     Write-Host "版本: $Version"
     Write-Host "构建中间产物（含测试程序）: $artifacts"

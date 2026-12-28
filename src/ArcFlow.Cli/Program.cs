@@ -1053,15 +1053,7 @@ namespace ArcFlow.Cli
                         WriteStderr("SmartZip: 未能启动下载监视（已有监视实例在运行或互斥量不可用）。\n");
                         return 1;
                     }
-                    using (var stop = new System.Threading.ManualResetEvent(false))
-                    {
-                        Console.CancelKeyPress += (sender, e) =>
-                        {
-                            e.Cancel = true;
-                            stop.Set();
-                        };
-                        stop.WaitOne();
-                    }
+                    RunWatchTray(host, appDir, config);
                     host.Stop();
                 }
                 return 0;
@@ -1070,6 +1062,92 @@ namespace ArcFlow.Cli
             {
                 WriteStderr("SmartZip: " + ex.Message + "\n");
                 return 1;
+            }
+        }
+
+        private static void OpenSettingsFromWatch(string appDir)
+        {
+            try
+            {
+                var exe = Path.Combine(appDir, "ArcFlow.exe");
+                if (!File.Exists(exe)) return;
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "--settings")
+                {
+                    WorkingDirectory = appDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+            }
+            catch { }
+        }
+
+        private static void RunWatchTray(WatchServiceHost host, string appDir, ConfigSnapshot config)
+        {
+            var language = config.Get("language") ?? "";
+            var english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+            Func<string, string, string> T = (zh, en) => english ? en : zh;
+            var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            var menu = new System.Windows.Forms.ContextMenuStrip();
+            var icon = new System.Windows.Forms.NotifyIcon();
+            try
+            {
+                var openItem = new System.Windows.Forms.ToolStripMenuItem(T("打开 ArcFlow 设置", "Open ArcFlow Settings"));
+                openItem.Font = new System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold);
+                openItem.Click += (sender, args) => OpenSettingsFromWatch(appDir);
+                var pauseItem = new System.Windows.Forms.ToolStripMenuItem(T("暂停监视", "Pause monitoring"));
+                Action updateTooltip = () =>
+                {
+                    try
+                    {
+                        icon.Text = host.Paused ? T("ArcFlow 下载监视（已暂停）", "ArcFlow download watch (paused)")
+                            : T("ArcFlow 下载监视", "ArcFlow download watch");
+                    }
+                    catch { }
+                };
+                pauseItem.Click += (sender, args) =>
+                {
+                    host.SetPaused(!host.Paused);
+                    pauseItem.Checked = host.Paused;
+                    updateTooltip();
+                };
+                var scanItem = new System.Windows.Forms.ToolStripMenuItem(T("立即扫描", "Scan now"));
+                scanItem.Click += (sender, args) =>
+                {
+                    if (host.Paused)
+                    {
+                        host.SetPaused(false);
+                        pauseItem.Checked = false;
+                        updateTooltip();
+                    }
+                    host.RequestScan();
+                };
+                var exitItem = new System.Windows.Forms.ToolStripMenuItem(T("退出下载监视", "Exit download watch"));
+                exitItem.Click += (sender, args) =>
+                {
+                    try { icon.Visible = false; } catch { }
+                    System.Windows.Forms.Application.Exit();
+                };
+                menu.Items.Add(openItem);
+                menu.Items.Add(pauseItem);
+                menu.Items.Add(scanItem);
+                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                menu.Items.Add(exitItem);
+                try
+                {
+                    var iconHandle = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
+                    if (iconHandle != null) icon.Icon = iconHandle;
+                }
+                catch { }
+                icon.ContextMenuStrip = menu;
+                icon.DoubleClick += (sender, args) => OpenSettingsFromWatch(appDir);
+                updateTooltip();
+                icon.Visible = true;
+                System.Windows.Forms.Application.Run();
+            }
+            finally
+            {
+                try { icon.Visible = false; icon.Dispose(); } catch { }
+                try { menu.Dispose(); } catch { }
             }
         }
 

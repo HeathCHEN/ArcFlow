@@ -24,8 +24,17 @@ namespace ArcFlow.Core.Watch
         private Thread thread;
         private Mutex mutex;
         private volatile bool stopping;
+        private volatile bool paused;
         private bool started;
         private bool ownsOwner;
+
+        public bool Paused { get { return paused; } }
+
+        public void SetPaused(bool value)
+        {
+            paused = value;
+            if (!value) wake.Set();
+        }
 
         public WatchServiceHost(ConfigSnapshot config, string dataDir, string sevenZipExe, string mutexName = null, bool registerOwner = true)
         {
@@ -61,6 +70,7 @@ namespace ArcFlow.Core.Watch
             store.EnsureDir();
             store.EnsureRecordsMigrated();
             try { if (File.Exists(store.LogPath)) File.Delete(store.LogPath); } catch { }
+            try { WatchOwnership.StopLegacyWatcher(); } catch { }
             store.WritePid();
             WriteModeFile();
             if (registerOwner)
@@ -92,7 +102,7 @@ namespace ArcFlow.Core.Watch
             {
                 try
                 {
-                    core.ScanOnce(DateTime.Now);
+                    if (!paused) core.ScanOnce(DateTime.Now);
                 }
                 catch (Exception ex)
                 {
