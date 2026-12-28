@@ -114,6 +114,7 @@ namespace ArcFlow.Core.Util
         public static string ConfigPath(string appDir)
         {
             var dir = appDir ?? "";
+            try { ArcFlow.Core.Config.ConfigMigration.EnsureMigrated(dir); } catch { }
             var primary = Path.Combine(dir, "ArcFlow.ini");
             var legacy = Path.Combine(dir, "SmartZip.ini");
             if (File.Exists(primary)) return primary;

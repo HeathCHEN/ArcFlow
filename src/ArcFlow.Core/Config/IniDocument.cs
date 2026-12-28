@@ -158,6 +158,27 @@ namespace ArcFlow.Core.Config
             return Find(section, key) >= 0;
         }
 
+        public Dictionary<string, string> AllValues()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string current = "";
+            foreach (var line in lines)
+            {
+                string name;
+                if (IsSectionLine(line, out name))
+                {
+                    current = name;
+                    continue;
+                }
+                var p = line.IndexOf('=');
+                if (p <= 0) continue;
+                var key = line.Substring(0, p).Trim();
+                if (key.Length == 0) continue;
+                map[current + "." + key] = line.Substring(p + 1).Trim(' ', '\t');
+            }
+            return map;
+        }
+
         public void Set(string section, string key, string value)
         {
             SetInternal(section, key, value ?? "", false);

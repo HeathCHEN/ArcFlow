@@ -125,6 +125,15 @@ namespace ArcFlow.Core.Config
             return doc;
         }
 
+        public static IniDocument CreateDefaultDocument(string path, ConfigOptions options)
+        {
+            var doc = IniDocument.Empty(path);
+            WriteNew(doc, options);
+            EnsureCoreDefaults(doc);
+            Set(doc, "version", options.BuildVersion.ToString());
+            return doc;
+        }
+
         private static void WriteNew(IniDocument doc, ConfigOptions options)
         {
             doc.Set("set", "zipDir", "%ArcFlowDir%\\7-zip");

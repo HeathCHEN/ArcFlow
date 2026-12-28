@@ -1,6 +1,7 @@
 # ArcFlow 独立设置窗口冒烟测试：启动 WPF 界面、切换一个设置、确认写入 ArcFlow.ini 后关闭。
 param([string]$Artifacts = '')
 $ErrorActionPreference = 'Stop'
+$env:ARCFLOW_DISABLE_LEGACY_DISCOVERY = '1'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $root = Split-Path -Parent $PSScriptRoot

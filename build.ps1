@@ -87,10 +87,6 @@ if (!$NoPackage) {
         $source = Join-Path $packagingDir $name
         if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $package $name) -Force }
     }
-    $defaultIni = Join-Path $packagingDir 'ArcFlow-default.ini.template'
-    if (Test-Path -LiteralPath $defaultIni) {
-        Copy-Item -LiteralPath $defaultIni -Destination (Join-Path $package 'ArcFlow.ini') -Force
-    }
     $license = Join-Path $root 'LICENSE'
     if (Test-Path -LiteralPath $license) {
         Copy-Item -LiteralPath $license -Destination (Join-Path $package 'LICENSE') -Force

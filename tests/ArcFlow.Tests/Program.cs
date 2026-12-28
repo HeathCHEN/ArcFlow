@@ -50,6 +50,7 @@ namespace ArcFlow.Tests
 
         private static int Main()
         {
+            Environment.SetEnvironmentVariable("ARCFLOW_DISABLE_LEGACY_DISCOVERY", "1");
             TestPathUtil();
             TestIniDocument();
             TestEmbeddedArchive();
@@ -90,6 +91,7 @@ namespace ArcFlow.Tests
             TestShellMenu();
             TestTaskLog();
             TestConfigLegacyMigrationParity();
+            TestConfigSmartZipAutoMigration();
             Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
             return failures == 0 ? 0 : 1;
         }
@@ -2456,6 +2458,55 @@ namespace ArcFlow.Tests
             ConfigBootstrapper.LoadOrCreate(path, new ConfigOptions(@"C:\Apps\ArcFlow", true, 174));
             CompareFiles("config fresh parity with SmartZip 4.16", Path.Combine(FixtureDir, "SmartZip416-fresh.ini"), path, true);
             try { Directory.Delete(Path.GetDirectoryName(path), true); } catch { }
+        }
+
+        private static void TestConfigSmartZipAutoMigration()
+        {
+            var baseDir = Path.GetDirectoryName(TempPath("x"));
+            var dir = Path.Combine(baseDir, "migrate-seed-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                File.WriteAllText(Path.Combine(dir, "ArcFlow.ini"), "[set]\r\nzipDir=%ArcFlowDir%\\7-zip\r\nicon=\r\n", new UTF8Encoding(false));
+                var legacyText = "[set]\r\nzipDir=%SmartZipDir%\\7-zip\r\nicon=%SmartZipDir%\\SmartZip.exe\r\nnesting=1\r\ncustomKey=oldValue\r\n\r\n[password]\r\n1=oldpass\r\n";
+                File.WriteAllText(Path.Combine(dir, "SmartZip.ini"), legacyText, new UTF8Encoding(false));
+                var path = PathUtil.ConfigPath(dir);
+                Eq("config auto migrate seed path", Path.Combine(dir, "ArcFlow.ini"), path);
+                var doc = IniDocument.Load(path);
+                Eq("config auto migrate placeholder", "%ArcFlowDir%\\7-zip", doc.Get("set", "zipDir"));
+                Eq("config auto migrate icon", "%ArcFlowDir%\\ArcFlow.exe", doc.Get("set", "icon"));
+                Eq("config auto migrate custom key", "oldValue", doc.Get("set", "customKey"));
+                Eq("config auto migrate password", "oldpass", doc.Get("password", "1"));
+                Check("config auto migrate keeps legacy file", File.ReadAllText(Path.Combine(dir, "SmartZip.ini"), Encoding.UTF8) == legacyText);
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+
+            var dir2 = Path.Combine(baseDir, "migrate-default-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir2);
+            try
+            {
+                var primary = Path.Combine(dir2, "ArcFlow.ini");
+                ConfigBootstrapper.CreateDefaultDocument(primary, new ConfigOptions(dir2, true, 174)).Save();
+                File.WriteAllText(Path.Combine(dir2, "SmartZip.ini"), "[set]\r\nzipDir=%SmartZipDir%\\7-zip\r\ncustomKey=legacyFull\r\n", new UTF8Encoding(false));
+                var path = PathUtil.ConfigPath(dir2);
+                Eq("config auto migrate full default path", primary, path);
+                Eq("config auto migrate full default key", "legacyFull", IniDocument.Load(path).Get("set", "customKey"));
+            }
+            finally { try { Directory.Delete(dir2, true); } catch { } }
+
+            var dir3 = Path.Combine(baseDir, "migrate-custom-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir3);
+            try
+            {
+                var primary = Path.Combine(dir3, "ArcFlow.ini");
+                var doc = ConfigBootstrapper.CreateDefaultDocument(primary, new ConfigOptions(dir3, true, 174));
+                doc.Set("set", "customKey", "keepMe");
+                doc.Save();
+                File.WriteAllText(Path.Combine(dir3, "SmartZip.ini"), "[set]\r\nzipDir=%SmartZipDir%\\7-zip\r\ncustomKey=legacyShouldNotWin\r\n", new UTF8Encoding(false));
+                var path = PathUtil.ConfigPath(dir3);
+                Eq("config auto migrate keeps custom ArcFlow", "keepMe", IniDocument.Load(path).Get("set", "customKey"));
+            }
+            finally { try { Directory.Delete(dir3, true); } catch { } }
         }
 
         private static void TestConfigLegacyMigrationParity()

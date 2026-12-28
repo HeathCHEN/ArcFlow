@@ -62,7 +62,6 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun -SevenZipSource 'D:\
 ArcFlow.exe                  ← 正式入口（双击打开设置，也支持命令行）
 ArcFlow.Settings.exe         ← 设置/预览内部宿主（由 ArcFlow.exe 启动）
 ArcFlow.Core.dll
-ArcFlow.ini                  ← 默认配置（首次运行会自动补全）
 ArcFlow-default.ini.template
 7-zip\                       ← 内置 7-Zip ZS（7z.exe / 7zG.exe / 7zFM.exe 等）
 tar.exe                      ← bsdtar 兜底
@@ -102,7 +101,7 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\tools\run-regression.ps1 -Profile ful
 
 ## 已迁移功能
 
-- 配置：`ArcFlow.ini` 主路径与 `SmartZip.ini` 兼容回退、默认值、旧版配置迁移、配置导入/导出/重置、密码库加密与保护。
+- 配置：`ArcFlow.ini` 主路径与 `SmartZip.ini` 兼容回退、首次运行自动迁移旧 `SmartZip.ini`（同目录或从旧 SmartZip 右键菜单注册表定位旧安装目录；旧文件不改动）、默认值、旧版配置迁移、配置导入/导出/重置、密码库加密与保护。
 - 执行：解压、压缩、复制、检查、计划、列目录、格式/编码/预检/深层检测、信息查询；7-Zip 失败后的 WinRAR/UnRAR/bsdtar 回退。
 - CLI：`x`、`xhere`、`xc`、`a`、`copy`、`o`、`t`、`plan`、`list`、`detect`、`info`、`watch`、`preview`、`xto`；JSON 结果文件与任务日志。
 - 任务日志：解析/格式化/兼容旧分隔符/筛选/密码条目/阶段解析；`x`、`a`、`copy`、`t` 等任务写入。
