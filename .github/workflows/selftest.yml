@@ -1,0 +1,25 @@
+name: Selftest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install 7-Zip
+        shell: pwsh
+        run: |
+          choco install 7zip -y --no-progress
+          if (!(Test-Path 'C:\Program Files\7-Zip')) { throw '7-Zip install failed' }
+
+      - name: Build package and run core regression
+        shell: pwsh
+        run: |
+          .\build.ps1

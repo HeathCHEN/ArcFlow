@@ -62,12 +62,11 @@ if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Tests build failed' }
 if (!$NoPackage) {
     if (!$SevenZipSource) {
         $fetcher = Join-Path $root 'tools\get-7zip-zstd.ps1'
-        if (Test-Path -LiteralPath $fetcher) {
-            try { $SevenZipSource = & $fetcher | Select-Object -Last 1 }
-            catch { Write-Warning ('准备 7-Zip ZS 失败：' + $_.Exception.Message) }
-        }
+        if (!(Test-Path -LiteralPath $fetcher)) { throw "缺少 7-Zip ZS 准备脚本：$fetcher" }
+        try { $SevenZipSource = & $fetcher | Select-Object -Last 1 }
+        catch { throw ("准备 7-Zip ZS 失败：" + $_.Exception.Message + "；可用 -SevenZipSource 指定包含 7z.exe 的目录。") }
     }
-    if ($SevenZipSource -and !(Test-Path -LiteralPath (Join-Path $SevenZipSource '7z.exe'))) {
+    if (!$SevenZipSource -or !(Test-Path -LiteralPath (Join-Path $SevenZipSource '7z.exe'))) {
         throw "7-Zip 目录无效（缺少 7z.exe）：$SevenZipSource"
     }
     $releases = Join-Path $root 'Releases'
@@ -114,8 +113,6 @@ if (!$NoPackage) {
         Copy-Item -LiteralPath $SevenZipSource -Destination $dest7 -Recurse -Force
         Remove-Item -LiteralPath (Join-Path $dest7 'Uninstall.exe') -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $dest7 'descript.ion') -Force -ErrorAction SilentlyContinue
-    } else {
-        Write-Warning '未获取到 7-Zip ZS，发布包未包含 7-zip 文件夹；可用 -SevenZipSource 指定包含 7z.exe 的目录。'
     }
     $tarSource = Join-Path ([Environment]::GetFolderPath('Windows')) 'System32\tar.exe'
     if (Test-Path -LiteralPath $tarSource) {

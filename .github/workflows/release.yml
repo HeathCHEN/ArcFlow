@@ -1,0 +1,78 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install 7-Zip
+        shell: pwsh
+        run: |
+          choco install 7zip -y --no-progress
+          if (!(Test-Path 'C:\Program Files\7-Zip')) { throw '7-Zip install failed' }
+
+      - name: Validate version and release notes
+        shell: pwsh
+        run: |
+          $info = Get-Content src\ArcFlow.Cli\AssemblyInfo.cs -Raw -Encoding UTF8
+          $version = [regex]::Match($info, 'AssemblyInformationalVersion\("([^"]+)"\)').Groups[1].Value
+          if (-not $version) { throw 'Cannot read AssemblyInformationalVersion from src\ArcFlow.Cli\AssemblyInfo.cs' }
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+            if ($tag -ne $version) { throw "Tag '$tag' does not match version '$version'" }
+          }
+          $notes = Join-Path $env:RUNNER_TEMP 'arcflow-release-notes.md'
+          .\tools\get-release-notes.ps1 -Version $version | Set-Content -LiteralPath $notes -Encoding UTF8
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "RELEASE_NOTES=$notes" >> $env:GITHUB_ENV
+
+      - name: Check existing release
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v$env:VERSION" --json tagName *> $null
+          if ($LASTEXITCODE -eq 0) {
+            "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release v$env:VERSION already exists; skipping build."
+          } else {
+            "exists=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Release v$env:VERSION does not exist; will build and release."
+          }
+          exit 0
+
+      - name: Build package
+        if: steps.check.outputs.exists != 'true'
+        shell: pwsh
+        run: |
+          .\build.ps1
+          $src = "Releases/ArcFlow_$env:VERSION.zip"
+          if (!(Test-Path -LiteralPath $src)) { throw "Missing $src" }
+          $hash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath ($src + '.sha256') -Value ("$hash  " + (Split-Path $src -Leaf)) -Encoding ASCII
+          "ASSET=$src" >> $env:GITHUB_ENV
+
+      - name: Create GitHub Release and tag
+        if: steps.check.outputs.exists != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: "ArcFlow v${{ env.VERSION }}"
+          files: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+          target_commitish: ${{ github.sha }}
+          body_path: ${{ env.RELEASE_NOTES }}

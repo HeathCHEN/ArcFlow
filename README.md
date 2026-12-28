@@ -92,6 +92,12 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\tools\run-regression.ps1 -Profile ful
 
 核心测试以 `ALL PASS` 结束；UI 冒烟以 `UI SMOKE PASS` 结束；分层入口以 `ARCFLOW REGRESSION PASS` 结束。
 
+## CI 与发布
+
+- `.github/workflows/release.yml`：推送 `v*` tag 时触发（tag 必须与 `src/ArcFlow.Cli/AssemblyInfo.cs` 的 `AssemblyInformationalVersion` 一致）。校验版本与 `packaging/更新说明.txt` 中对应版本段落，执行 `build.ps1`（核心回归 + 打包），生成 `Releases/ArcFlow_<版本>.zip` 和同名 `.sha256`，并创建 GitHub Release，Release 正文由 `tools/get-release-notes.ps1 -Version <版本>` 从 `packaging/更新说明.txt` 提取。
+- `.github/workflows/selftest.yml`：仅支持手动触发，执行 `build.ps1` 构建并跑核心回归。
+- `.github/dependabot.yml`：每周检查 GitHub Actions 依赖更新。
+
 原始 SmartZip 4.16 回归脚本、AHK 单测和辅助工具已归档到 `tests/smartzip-4.16/` 与 `tools/smartzip-4.16/`，详见各自目录的 `README.md`；原始回归设计文档见 `docs/smartzip-4.16/`。
 
 ## 已迁移功能
