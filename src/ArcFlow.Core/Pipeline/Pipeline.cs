@@ -19,10 +19,48 @@ namespace ArcFlow.Core.Pipeline
         public Func<TCtx, TFrame, bool> When;
     }
 
+    // Compatibility hook for trusted callers that need the concrete frame.
+    // Progress consumers should use PipelineProgress.Observe instead.
     public interface IPipelineObserver
     {
         void Event(string eventName, PipelineFrame frame, PipelineStepMarker step);
         void Steps(PipelineFrame frame, IList<string> stepIds);
+    }
+
+    public sealed class PipelineProgress
+    {
+        public readonly string EventName;
+        public readonly string StepId;
+        public readonly bool Stopped;
+        public readonly IList<string> StepIds;
+        private static readonly IList<string> Empty = Array.AsReadOnly(new string[0]);
+
+        private PipelineProgress(string name, PipelineFrame frame, string id, IList<string> ids)
+        {
+            EventName = name;
+            StepId = id ?? "";
+            Stopped = frame != null && frame.Stop;
+            StepIds = ids == null ? Empty : new List<string>(ids).AsReadOnly();
+        }
+
+        public static IPipelineObserver Observe(Action<PipelineProgress> publish)
+        {
+            return publish == null ? null : new SnapshotObserver(publish);
+        }
+
+        private sealed class SnapshotObserver : IPipelineObserver
+        {
+            private readonly Action<PipelineProgress> publish;
+            internal SnapshotObserver(Action<PipelineProgress> publish) { this.publish = publish; }
+            public void Event(string name, PipelineFrame frame, PipelineStepMarker step)
+            {
+                publish(new PipelineProgress(name, frame, step == null ? null : step.Id, null));
+            }
+            public void Steps(PipelineFrame frame, IList<string> ids)
+            {
+                publish(new PipelineProgress("frame-steps", frame, null, ids));
+            }
+        }
     }
 
     public sealed class PipelineStepMarker
@@ -50,6 +88,17 @@ namespace ArcFlow.Core.Pipeline
 
         public List<PipelineStep<TCtx, TFrame>> ActiveSteps(TCtx ctx, TFrame frame)
         {
+            // Keep the old query signature without handing out the registered delegates' slots.
+            return SelectSteps(ctx, frame).ConvertAll(s => new PipelineStep<TCtx, TFrame>
+            {
+                Id = s.Id, Order = s.Order, Down = s.Down, Up = s.Up, When = s.When
+            });
+        }
+
+        // Preserve eager, reverse push-order selection. Predicates must only inspect
+        // inputs fixed before the sibling group is pushed, never earlier siblings' results.
+        private List<PipelineStep<TCtx, TFrame>> SelectSteps(TCtx ctx, TFrame frame)
+        {
             var list = new List<PipelineStep<TCtx, TFrame>>();
             foreach (var step in steps)
             {
@@ -71,12 +120,14 @@ namespace ArcFlow.Core.Pipeline
             return list;
         }
 
+        private enum Phase { Enter, Children, Leave }
+
         private sealed class RunNode
         {
             public TFrame Frame;
             public List<PipelineStep<TCtx, TFrame>> Steps;
             public int Index;
-            public int Phase;
+            public Phase Phase;
             public List<PipelineStep<TCtx, TFrame>> Entered = new List<PipelineStep<TCtx, TFrame>>();
         }
 
@@ -102,7 +153,7 @@ namespace ArcFlow.Core.Pipeline
             while (stack.Count > 0)
             {
                 var top = stack[stack.Count - 1];
-                if (top.Phase == 0)
+                if (top.Phase == Phase.Enter)
                 {
                     if (top.Index <= top.Steps.Count)
                     {
@@ -118,18 +169,19 @@ namespace ArcFlow.Core.Pipeline
                             top.Index = top.Steps.Count + 1;
                         }
                     }
-                    else top.Phase = 1;
+                    else top.Phase = Phase.Children;
                 }
-                else if (top.Phase == 1)
+                else if (top.Phase == Phase.Children)
                 {
-                    top.Phase = 2;
+                    top.Phase = Phase.Leave;
                     if (top.Frame.Children != null && top.Frame.Children.Count > 0)
                     {
                         for (var ci = top.Frame.Children.Count - 1; ci >= 0; ci--)
                         {
                             var child = top.Frame.Children[ci] as TFrame;
-                            if (child != null)
-                                stack.Add(NewNode(ctx, child, observer));
+                            if (child == null)
+                                throw new InvalidOperationException("Invalid child frame in pipeline " + Name + ", expected " + typeof(TFrame).Name);
+                            stack.Add(NewNode(ctx, child, observer));
                         }
                     }
                 }
@@ -155,12 +207,13 @@ namespace ArcFlow.Core.Pipeline
 
         private RunNode NewNode(TCtx ctx, TFrame frame, IPipelineObserver observer)
         {
-            var node = new RunNode { Frame = frame, Steps = ActiveSteps(ctx, frame), Index = 1, Phase = 0 };
+            var node = new RunNode { Frame = frame, Steps = SelectSteps(ctx, frame), Index = 1, Phase = Phase.Enter };
             if (observer != null)
             {
                 var ids = new List<string>();
                 foreach (var s in node.Steps) ids.Add(s.Id);
-                observer.Steps(frame, ids);
+                try { observer.Steps(frame, ids.AsReadOnly()); }
+                catch (Exception ex) { ObserverFailure("frame-steps", ex); }
             }
             return node;
         }
@@ -169,7 +222,17 @@ namespace ArcFlow.Core.Pipeline
         {
             if (observer == null) return;
             try { observer.Event(eventName, frame, step == null ? null : new PipelineStepMarker(step.Id, step.Order)); }
-            catch { }
+            catch (Exception ex) { ObserverFailure(eventName, ex); }
+        }
+
+        // Diagnostics must never turn a completed operation into a retry. Do not log payloads.
+        public event Action<string, Type> ObserverFault;
+        private void ObserverFailure(string name, Exception error)
+        {
+            var sink = ObserverFault;
+            if (sink == null) return;
+            try { sink(name, error.GetType()); }
+            catch (Exception) { /* Last-resort diagnostic sink. */ }
         }
     }
 }
