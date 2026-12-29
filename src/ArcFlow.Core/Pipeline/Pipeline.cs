@@ -6,6 +6,7 @@ namespace ArcFlow.Core.Pipeline
     /// <summary>步骤注册 + 洋葱回溯 + 显式帧栈执行器（SmartZip 4.16 modules/Pipeline.ahk 迁移）。</summary>
     public class PipelineFrame
     {
+        internal string ProgressLabel = "";
         public List<PipelineFrame> Children = new List<PipelineFrame>();
         public bool Stop;
     }
@@ -31,6 +32,7 @@ namespace ArcFlow.Core.Pipeline
     {
         public readonly string EventName;
         public readonly string StepId;
+        public readonly string FrameLabel;
         public readonly bool Stopped;
         public readonly IList<string> StepIds;
         private static readonly IList<string> Empty = Array.AsReadOnly(new string[0]);
@@ -39,6 +41,7 @@ namespace ArcFlow.Core.Pipeline
         {
             EventName = name;
             StepId = id ?? "";
+            FrameLabel = frame == null ? "" : frame.ProgressLabel;
             Stopped = frame != null && frame.Stop;
             StepIds = ids == null ? Empty : new List<string>(ids).AsReadOnly();
         }

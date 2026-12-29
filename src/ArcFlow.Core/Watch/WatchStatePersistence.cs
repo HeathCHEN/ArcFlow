@@ -152,17 +152,7 @@ namespace ArcFlow.Core.Watch
                 text.Append("output\t").Append(CacheCodec.Encode(NormalizePath(output.Path))).Append('\t')
                     .Append(output.Time).Append('\t').Append(output.Sig).Append('\n');
             // 状态文件写失败必须报告给扫描器，不能把内存中尚未落盘的签名当作已提交。
-            ConfigFileLock.WithLock(StatePath, () =>
-            {
-                var temp = StatePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                try
-                {
-                    File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
-                    if (File.Exists(StatePath)) File.Replace(temp, StatePath, null);
-                    else File.Move(temp, StatePath);
-                }
-                finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }
-            });
+            ConfigFileLock.WithLock(StatePath, () => FileIo.WriteTextAtomic(StatePath, text.ToString()));
         }
 
         private static bool DefinitelyMissing(string path)

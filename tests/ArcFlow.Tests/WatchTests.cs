@@ -211,6 +211,10 @@ namespace ArcFlow.Tests
             core.ScanOnce(now.AddSeconds(30));
             Check("watch replaced child becomes candidate", core.ScanOnce(now.AddSeconds(34)).Processed.Contains(inner));
             Eq("watch only replaced child runs", 4, calls);
+            var newDownload = WatchZip(folder, "added-later.zip");
+            core.ScanOnce(now.AddSeconds(40));
+            Check("watch accepts a later download in an indexed output folder",
+                core.ScanOnce(now.AddSeconds(44)).Processed.SequenceEqual(new[] { newDownload }));
         }
 
         private static void WatchMissingTail(string root)

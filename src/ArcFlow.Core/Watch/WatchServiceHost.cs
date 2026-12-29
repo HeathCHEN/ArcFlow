@@ -61,7 +61,7 @@ namespace ArcFlow.Core.Watch
                 if (disposed) throw new ObjectDisposedException("WatchServiceHost");
                 if (!IsRunning) throw new InvalidOperationException("监视未运行");
             }
-            var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
+            var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, ProductInfo.ConfigRevision));
             service.Set("copyTo", enabled ? "1" : "0");
             RequestRefresh();
         }
@@ -164,9 +164,7 @@ namespace ArcFlow.Core.Watch
             stopped = OpenChannel(owner, "Stopped", EventResetMode.ManualReset);
             live = OpenChannel(owner, "Live", EventResetMode.ManualReset);
             live.Set();
-            var assembly = System.Reflection.Assembly.GetEntryAssembly();
-            var version = assembly == null ? null : assembly.GetName().Version;
-            if (!WatchOwnership.Publish(owner, version == null ? "" : version.ToString(), 174))
+            if (!WatchOwnership.Publish(owner, ProductInfo.Release, ProductInfo.ConfigRevision))
                 throw new IOException("无法登记监视实例");
         }
 

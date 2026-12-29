@@ -146,7 +146,8 @@ namespace ArcFlow.Core.Watch
             {
                 if (Directory.Exists(path))
                 {
-                    output.Sig = "tree";
+                    // Descendants get individual identities. Files added later are new downloads.
+                    output.Sig = "indexed";
                     foreach (var file in Walk(new[] { path }, true, true))
                         if (Candidate(file)) RememberOutput(state, file, time);
                 }

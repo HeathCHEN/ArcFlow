@@ -16,6 +16,7 @@ namespace ArcFlow.Tests
                 (c, f) => { c.Log.Add("select " + f.Name); return true; });
             var a = new TestFrame("a");
             var b = new TestFrame("b");
+            a.ProgressLabel = "inner.zip";
             var view = pipe.ActiveSteps(ctx, a);
             view[0].Id = "changed";
             view[0].Down = null;
@@ -37,6 +38,9 @@ namespace ArcFlow.Tests
                 "frame-steps|frame-steps|step-down-start|step-down-start", string.Join("|", errors.ToArray()));
             Check("pipeline snapshot isolated", snapshots[1].StepIds.IsReadOnly &&
                 snapshots[1].StepIds[0] == "first" && snapshots[snapshots.Count - 1].EventName == "run-done");
+            a.ProgressLabel = "changed";
+            Check("pipeline captures nested display name without exposing frame",
+                snapshots.Exists(p => p.FrameLabel == "inner.zip" && p.EventName == "step-down-start"));
             a.Children.Add(new PipelineFrame());
             bool invalid = false;
             try { pipe.Run(ctx, a); }

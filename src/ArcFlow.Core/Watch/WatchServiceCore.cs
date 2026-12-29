@@ -302,10 +302,9 @@ namespace ArcFlow.Core.Watch
                 Progress = p =>
                 {
                     if (p.EventName == "run-start") progress(started ? "finishing" : "extracting");
-                    // 通用流水线只公开步骤，不猜测子帧文件名。
                     if (p.EventName == "step-down-start" && p.StepId == "nested-mark")
                     {
-                        frames.Add("第 " + (frames.Count + 1) + " 层");
+                        frames.Add(string.IsNullOrEmpty(p.FrameLabel) ? "第 " + (frames.Count + 1) + " 层" : p.FrameLabel);
                         progress("extracting");
                     }
                     if (p.EventName == "step-up-done" && p.StepId == "nested-mark" && frames.Count > 1)
@@ -313,7 +312,7 @@ namespace ArcFlow.Core.Watch
                         frames.RemoveAt(frames.Count - 1);
                         progress("extracting");
                     }
-                    if (p.EventName == "step-up-start" && p.StepId == "copy-outputs")
+                    if (p.EventName == "step-down-start" && p.StepId == "copy-outputs")
                     {
                         copying = true;
                         progress("copying");

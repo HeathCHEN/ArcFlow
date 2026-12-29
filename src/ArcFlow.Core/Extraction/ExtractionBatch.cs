@@ -246,6 +246,7 @@ namespace ArcFlow.Core.Extraction
         {
             var frame = ctx.NewFrame(group.First, group.First, ctx.Result.TempRoot, ctx.IsCancelled);
             frame.Group = group;
+            frame.ProgressLabel = Path.GetFileName(group.First);
             frame.Input = group.First;
             frame.IsNested = depth > 0;
             frame.NestingDepth = depth;
