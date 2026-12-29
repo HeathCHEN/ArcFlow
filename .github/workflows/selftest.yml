@@ -1,25 +1,54 @@
 name: Selftest
 
 on:
+  pull_request:
   workflow_dispatch:
+    inputs:
+      desktop:
+        description: Also run WPF UI automation on a disposable Windows runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  selftest:
+  pure:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - name: Check release notes and synthetic release tree
+        shell: pwsh
+        run: .\tools\test-release.ps1
+      - name: Pure regression without packaging or an engine
+        shell: pwsh
+        run: .\tools\run-regression.ps1 -Profile pure -Strict
 
-      - name: Install 7-Zip
+  package:
+    needs: pure
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run strict regression on the final ZIP and its bundled 7-Zip ZS
         shell: pwsh
         run: |
-          choco install 7zip -y --no-progress
-          if (!(Test-Path 'C:\Program Files\7-Zip')) { throw '7-Zip install failed' }
+          $dest = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+          .\build.ps1 -OutputRoot $dest -StrictTests
 
-      - name: Build package and run core regression
+  desktop:
+    needs: pure
+    if: github.event_name == 'workflow_dispatch' && inputs.desktop
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Isolated Windows desktop smoke test
         shell: pwsh
         run: |
-          .\build.ps1
+          $dest = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+          $engine = .\tools\get-7zip-zstd.ps1 -Destination (Join-Path $dest 'engine')
+          $env:ARCFLOW_TEST_7Z = Join-Path $engine '7z.exe'
+          .\tools\run-regression.ps1 -Profile ui -IsolatedDesktop -Strict -OutputRoot $dest

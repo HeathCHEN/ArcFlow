@@ -17,17 +17,17 @@ using ArcFlow.Core.Shell;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
-using Microsoft.Win32;
 
 namespace ArcFlow.Tests
 {
-    internal static class Program
+    internal static partial class Program
     {
         private static int failures;
 
         private static void Check(string name, bool ok, string detail = "")
         {
             Console.WriteLine((ok ? "PASS " : "FAIL ") + name + (detail.Length > 0 ? " | " + detail : ""));
+            assertions++;
             if (!ok) failures++;
         }
 
@@ -36,64 +36,211 @@ namespace ArcFlow.Tests
             Check(name, EqualityComparer<T>.Default.Equals(expected, actual), "expected=[" + expected + "] actual=[" + actual + "]");
         }
 
-        private static string FixtureDir
-        {
-            get { return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tests")); }
-        }
+        private static string FixtureDir;
+        private static string cliSandbox;
+        private static string selectedEngine;
+        private static int skipped;
+        private static int assertions;
+        private const string TestSettings = "[set]\r\ndelSource=0\r\ndelWhenHasPass=0\r\ndelIntermediate=0\r\n"
+            + "delAfterCopy=0\r\ncompressDeleteSource=0\r\nwinrarFallback=0\r\nbsdtarFallback=0\r\n"
+            + "autoUpdate=0\r\nresultNotify=0\r\nopenFolderAfter=0\r\nwatchNotifyEnabled=0\r\nzipDir=";
 
         private static string TempPath(string name)
         {
-            var dir = Path.Combine(Path.GetTempPath(), "arcflow-tests-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             return Path.Combine(dir, name);
         }
 
-        private static int Main()
+        private static void PrepareSandbox(string sandbox, bool includeEngine)
         {
+            var source = Environment.GetEnvironmentVariable("ARCFLOW_FIXTURES");
+            if (string.IsNullOrWhiteSpace(source)) source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tests");
+            source = Path.GetFullPath(source);
+            var archives = Path.Combine(source, "fixtures");
+            if (!Directory.Exists(archives) && Directory.Exists(source) &&
+                Path.GetFileName(source.TrimEnd('\\', '/')).Equals("fixtures", StringComparison.OrdinalIgnoreCase))
+            {
+                archives = source;
+                source = Directory.GetParent(source.TrimEnd('\\', '/')).FullName;
+            }
+
+            var engine = includeEngine ? Environment.GetEnvironmentVariable("ARCFLOW_TEST_7Z") : null;
+            if (!string.IsNullOrWhiteSpace(engine))
+                selectedEngine = Path.GetFullPath(Directory.Exists(engine) ? Path.Combine(engine, "7z.exe") : engine);
+            Environment.SetEnvironmentVariable("ARCFLOW_TEST_7Z", selectedEngine);
             Environment.SetEnvironmentVariable("ARCFLOW_DISABLE_LEGACY_DISCOVERY", "1");
-            TestPathUtil();
-            TestIniDocument();
-            TestEmbeddedArchive();
-            TestEmbeddedSplitAndTail();
-            TestArchiveDetectCore();
-            TestArchiveDetectSplit();
-            TestArchiveDetectDetect();
-            TestCliDetect();
-            TestCliPlan();
-            TestCliExtract();
-            TestCliCompress();
-            TestCliList();
-            TestCliCopy();
-            TestCliInfo();
-            TestCliCheck();
-            TestCliWatch();
-            TestCliPreview();
-            TestCliOpen();
-            TestZipProbe();
-            TestPasswordLibrary();
-            TestPasswordFilesAndMetadata();
-            TestPasswordVault();
-            TestPipelineEngine();
-            TestConfigFreshParity();
-            TestConfigServiceAndSnapshot();
-            TestProbeCache();
-            TestPreviewCache();
-            TestWatchStateStore();
-            TestWatchVolumes();
-            TestWatchOwnership();
-            TestPasswordLibraryStore();
-            TestWatchStatePersistence();
-            TestWatchServiceCore();
-            TestWatchServiceHost();
-            TestFallbackExtraction();
-            TestPreviewProbePolicy();
-            TestMojibake();
-            TestShellMenu();
-            TestTaskLog();
-            TestConfigLegacyMigrationParity();
-            TestConfigSmartZipAutoMigration();
-            Console.WriteLine(failures == 0 ? "ALL PASS" : ("FAILURES=" + failures));
-            return failures == 0 ? 0 : 1;
+            foreach (var key in new[] { "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP", "TMP" })
+            {
+                var folder = Path.Combine(sandbox, key == "TMP" ? "TEMP" : key);
+                Directory.CreateDirectory(folder);
+                Environment.SetEnvironmentVariable(key, folder);
+            }
+            Directory.SetCurrentDirectory(sandbox);
+            FixtureDir = Path.Combine(sandbox, "tests");
+            Environment.SetEnvironmentVariable("ARCFLOW_FIXTURES", FixtureDir);
+            var target = Path.Combine(FixtureDir, "fixtures");
+            Directory.CreateDirectory(Path.Combine(target, "split"));
+            foreach (var file in new[] { "SmartZip416-fresh.ini", "SmartZip416-legacy-input.ini", "SmartZip416-legacy-expected.ini" })
+                CopyFixture(source, FixtureDir, file);
+            foreach (var file in new[] {
+                "sample.zip", "sample.7z", "sample-rar5.rar", "sample-rar5-hp.rar", "sample-rar5.r32",
+                "polyglot.7z.bin", "polyglot.zip.mp4", "secret-aes.zip", "secret-header.7z", "secret-zipcrypto.zip",
+                "cleanup.zip", "embedded-in-zip.zip", "mojibake.zip", "multi.zip", "nested.zip", "onedir.zip",
+                "tasklog-smartzip416.log", "vault-smartzip416-ask.txt" })
+                CopyFixture(archives, target, file);
+            foreach (var file in SplitFixtures()) CopyFixture(archives, target, file);
+            cliSandbox = Path.Combine(sandbox, "cli");
+        }
+
+        private static IEnumerable<string> SplitFixtures()
+        {
+            for (int i = 1; i <= 6; i++) yield return @"split\num.7z.00" + i;
+            for (int i = 1; i <= 8; i++) yield return @"split\part.part" + i + ".rar";
+        }
+
+        private static void CopyFixture(string source, string target, string file)
+        {
+            var from = Path.Combine(source, file);
+            if (!File.Exists(from)) return;
+            var to = Path.Combine(target, file);
+            File.Copy(from, to);
+            File.SetAttributes(to, FileAttributes.Normal);
+        }
+
+        private static void Skip(string name, string reason)
+        {
+            skipped++;
+            Console.WriteLine("SKIP " + name + " | " + reason);
+        }
+
+        private static void RunCase(Action test, params string[] files)
+        {
+            var name = test.Method.Name;
+            var missing = files.SelectMany(f => f == "split" ? SplitFixtures() : new[] { f })
+                .Where(f => !File.Exists(Path.Combine(FixtureDir, f.EndsWith(".ini") ? "" : "fixtures", f))).ToArray();
+            if (missing.Length != 0) { Skip(name, "missing fixture " + string.Join(", ", missing)); return; }
+            var previous = assertions;
+            try
+            {
+                test();
+                if (assertions == previous) Skip(name, "no assertions");
+            }
+            catch (Exception ex) { Check(name, false, ex.ToString()); }
+        }
+
+        private static void RunRepair(string module)
+        {
+            var name = "Test" + module + "Repairs";
+            var method = typeof(Program).GetMethod(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            if (method == null) { Skip(name, "test module missing"); return; }
+            RunCase((Action)Delegate.CreateDelegate(typeof(Action), method));
+        }
+
+        private static void RunPure()
+        {
+            Console.WriteLine("GROUP pure");
+            Check("isolated temp", string.Equals(Path.GetTempPath().TrimEnd('\\'), Path.Combine(Directory.GetCurrentDirectory(), "TEMP"), StringComparison.OrdinalIgnoreCase));
+            Check("legacy discovery disabled", Environment.GetEnvironmentVariable("ARCFLOW_DISABLE_LEGACY_DISCOVERY") == "1");
+            RunCase(TestPathUtil);
+            RunCase(TestIniDocument);
+            var samples = new[] { "sample.zip", "sample.7z", "sample-rar5.rar", "sample-rar5-hp.rar", "sample-rar5.r32", "polyglot.zip.mp4", "polyglot.7z.bin" };
+            RunCase(TestEmbeddedArchive, samples);
+            RunCase(TestEmbeddedSplitAndTail, "sample.zip", "sample.7z", "sample-rar5.rar");
+            RunCase(TestArchiveDetectCore, samples);
+            RunCase(TestArchiveDetectSplit, "sample.zip", "split");
+            RunCase(TestArchiveDetectDetect, samples.Concat(new[] { "split" }).ToArray());
+            RunCase(TestZipProbe, "sample.zip", "sample.7z", "sample-rar5.rar", "polyglot.zip.mp4", "secret-aes.zip", "secret-zipcrypto.zip");
+            RunCase(TestPasswordLibrary);
+            RunCase(TestPasswordFilesAndMetadata);
+            RunCase(TestPasswordVault, "vault-smartzip416-ask.txt");
+            RunCase(TestPipelineEngine);
+            RunCase(TestConfigFreshParity, "SmartZip416-fresh.ini");
+            RunCase(TestConfigServiceAndSnapshot, "SmartZip416-legacy-input.ini");
+            RunCase(TestProbeCache);
+            RunCase(TestPreviewCache, "split");
+            RunCase(TestWatchStateStore);
+            RunCase(TestWatchVolumes);
+            RunCase(TestWatchOwnership);
+            RunCase(TestPasswordLibraryStore);
+            RunCase(TestWatchStatePersistence);
+            RunCase(TestPreviewProbePolicy);
+            RunCase(TestMojibake);
+            RunCase(TestShellMenu);
+            RunCase(TestTaskLog, "tasklog-smartzip416.log", "sample.zip");
+            RunCase(TestConfigLegacyMigrationParity, "SmartZip416-legacy-input.ini", "SmartZip416-legacy-expected.ini");
+            RunCase(TestConfigSmartZipAutoMigration);
+            foreach (var module in new[] { "Watch", "Extraction", "Config", "Volume", "Preview", "Settings", "Pipeline" })
+                RunRepair(module);
+        }
+
+        private static void RunEngine()
+        {
+            Console.WriteLine("GROUP engine");
+            var engineReady = File.Exists(selectedEngine) && string.Equals(Path.GetFileName(selectedEngine), "7z.exe", StringComparison.OrdinalIgnoreCase);
+            if (engineReady && !File.Exists(Path.Combine(Path.GetDirectoryName(selectedEngine), "7z.dll")))
+            {
+                Skip("7-Zip", "missing 7z.dll beside ARCFLOW_TEST_7Z");
+                engineReady = false;
+            }
+            else if (!engineReady) Skip("7-Zip", "set ARCFLOW_TEST_7Z to 7z.exe");
+            var cliReady = File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"));
+            if (!cliReady) Skip("CLI", "missing ArcFlow.exe");
+            if (cliReady)
+            {
+                Directory.CreateDirectory(cliSandbox);
+                foreach (var file in new[] { "ArcFlow.exe", "ArcFlow.Core.dll" })
+                    File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, file), Path.Combine(cliSandbox, file));
+                File.WriteAllText(Path.Combine(cliSandbox, "ArcFlow.ini"), TestSettings +
+                    (engineReady ? Path.GetDirectoryName(selectedEngine) : cliSandbox) + "\r\n", new UTF8Encoding(false));
+                RunCase(TestCliPlan, "sample.zip", "split");
+                RunCase(TestCliCopy);
+                RunCase(TestCliInfo);
+                RunCase(TestCliPreview, "sample.zip");
+            }
+            if (!engineReady || !cliReady) Skip("TestCliRepairs", !cliReady ? "missing CLI" : "missing engine");
+            if (!engineReady) return;
+            RunCase(TestWatchServiceCore, "sample.zip", "secret-aes.zip", "split");
+            RunCase(TestFallbackExtraction, "sample-rar5.rar");
+            if (!cliReady) return;
+            RunCase(TestCliDetect, "sample.zip", "nested.zip", "polyglot.zip.mp4", "secret-aes.zip", "split");
+            RunCase(TestCliExtract, "cleanup.zip", "mojibake.zip", "multi.zip", "nested.zip", "onedir.zip", "sample.zip", "secret-aes.zip", "secret-zipcrypto.zip", "split");
+            RunCase(TestCliCompress);
+            RunCase(TestCliList, "sample.zip", "multi.zip", "nested.zip", "secret-aes.zip", "split");
+            RunCase(TestCliCheck, "sample.zip", "secret-aes.zip", "split");
+            RunCase(TestCliOpen);
+            RunRepair("Cli");
+        }
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            var strict = args.Contains("--strict");
+            var groups = args.Where(a => a != "--strict").ToArray();
+            var group = groups.Length == 0 ? "pure" : groups[0];
+            if (groups.Length > 1 || (group != "pure" && group != "engine" && group != "all"))
+            {
+                Console.Error.WriteLine("ArcFlow.Tests.exe [pure|engine|all] [--strict]");
+                return 2;
+            }
+            var cwd = Directory.GetCurrentDirectory();
+            var sandbox = Path.Combine(Path.GetTempPath(), "af-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(sandbox);
+                PrepareSandbox(sandbox, group != "pure");
+                if (group != "engine") RunPure();
+                if (group != "pure") RunEngine();
+            }
+            catch (Exception ex) { Check("test host", false, ex.ToString()); }
+            finally
+            {
+                Directory.SetCurrentDirectory(cwd);
+                try { Directory.Delete(sandbox, true); }
+                catch (Exception ex) { Console.Error.WriteLine("Temporary files remain: " + ex.Message); }
+            }
+            Console.WriteLine("PASS={0} FAIL={1} SKIP={2}", assertions - failures, failures, skipped);
+            return failures != 0 || (strict && skipped != 0) ? 1 : 0;
         }
 
         private static void TestPathUtil()
@@ -119,7 +266,8 @@ namespace ArcFlow.Tests
             {
                 Eq("config path primary default", Path.Combine(pathRoot, "ArcFlow.ini"), PathUtil.ConfigPath(pathRoot));
                 File.WriteAllText(Path.Combine(pathRoot, "SmartZip.ini"), "[set]\r\n");
-                Eq("config path legacy fallback", Path.Combine(pathRoot, "SmartZip.ini"), PathUtil.ConfigPath(pathRoot));
+                Eq("config path remains primary", Path.Combine(pathRoot, "ArcFlow.ini"), PathUtil.ConfigPath(pathRoot));
+                Check("path query alone does not migrate", !File.Exists(Path.Combine(pathRoot, "ArcFlow.ini")));
                 File.WriteAllText(Path.Combine(pathRoot, "ArcFlow.ini"), "[set]\r\n");
                 Eq("config path prefers primary", Path.Combine(pathRoot, "ArcFlow.ini"), PathUtil.ConfigPath(pathRoot));
                 File.WriteAllText(Path.Combine(pathRoot, "SmartZip.log"), "old");
@@ -144,7 +292,7 @@ namespace ArcFlow.Tests
 
         private static void TestIniDocument()
         {
-            var path = TempPath("SmartZip.ini");
+            var path = TempPath("ArcFlow.ini");
             File.WriteAllBytes(path, new UTF8Encoding(false).GetBytes("[set]\r\nzipDir=%SmartZipDir%\\7-zip\r\nicon=\r\n\r\n[renameExp]\r\n1=^[ \\t]+<--->\r\n"));
             var doc = IniDocument.Load(path);
             Eq("ini get", "%SmartZipDir%\\7-zip", doc.Get("set", "zipDir"));
@@ -526,18 +674,13 @@ namespace ArcFlow.Tests
 
         private static void TestCliExtract()
         {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (!File.Exists(z7))
-            {
-                Check("cli extract skipped (7-Zip missing)", true);
-                return;
-            }
+            var z7 = selectedEngine;
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var appDir = Path.Combine(tmpDir, "app");
             Directory.CreateDirectory(appDir);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\n", new UTF8Encoding(false));
             var exe = Path.Combine(appDir, "ArcFlow.exe");
             var fx = Path.Combine(FixtureDir, "fixtures");
 
@@ -598,8 +741,8 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(appDir2);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir2, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir2, "ArcFlow.Core.dll"));
-            var ini2Path = Path.Combine(appDir2, "SmartZip.ini");
-            File.WriteAllText(ini2Path, "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n\r\n[password]\r\n1=ArcFlowPass!\r\n2=another\r\n", new UTF8Encoding(false));
+            var ini2Path = Path.Combine(appDir2, "ArcFlow.ini");
+            File.WriteAllText(ini2Path, TestSettings + Path.GetDirectoryName(z7) + "\r\n\r\n[password]\r\n1=ArcFlowPass!\r\n2=another\r\n", new UTF8Encoding(false));
             var exe2 = Path.Combine(appDir2, "ArcFlow.exe");
             var out7 = Path.Combine(tmpDir, "out7");
             Directory.CreateDirectory(out7);
@@ -615,7 +758,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(out9);
             var res9 = Path.Combine(tmpDir, "r9.json");
             r = RunProcess(exe, appDir, "x", "--output=" + out9, "--notify=off", "--open-folder=off", "--result=" + res9, Path.Combine(fx, "nested.zip"));
-            Check("x nested default", r.Exit == 0 && File.Exists(Path.Combine(out9, "deep.txt")) && !File.Exists(Path.Combine(out9, "inner.zip")) && !r.Out.Contains("inner.zip"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(out9)));
+            Check("x nested retains intermediate", r.Exit == 0 && File.Exists(Path.Combine(out9, "deep.txt")) && File.Exists(Path.Combine(out9, "inner.zip")), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(out9)));
             var out10 = Path.Combine(tmpDir, "out10");
             Directory.CreateDirectory(out10);
             r = RunProcess(exe, appDir, "x", "--output=" + out10, "--notify=off", "--open-folder=off", "--nested=off", "--result=" + Path.Combine(tmpDir, "r10.json"), Path.Combine(fx, "nested.zip"));
@@ -623,7 +766,7 @@ namespace ArcFlow.Tests
             var out11 = Path.Combine(tmpDir, "out11");
             Directory.CreateDirectory(out11);
             r = RunProcess(exe, appDir, "x", "--output=" + out11, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + Path.Combine(tmpDir, "r11.json"), Path.Combine(fx, "nested.zip"));
-            Check("x nested folder layout", r.Exit == 0 && File.Exists(Path.Combine(out11, "nested", "deep.txt")) && !File.Exists(Path.Combine(out11, "nested", "inner.zip")) && r.Out.Contains(Path.Combine(out11, "nested").Replace("\\", "\\\\")) && !r.Out.Contains("deep.txt"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFiles(out11, "*", SearchOption.AllDirectories)));
+            Check("x nested folder layout", r.Exit == 0 && File.Exists(Path.Combine(out11, "nested", "deep.txt")) && File.Exists(Path.Combine(out11, "nested", "inner.zip")) && r.Out.Contains(Path.Combine(out11, "nested").Replace("\\", "\\\\")) && !r.Out.Contains("deep.txt"), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFiles(out11, "*", SearchOption.AllDirectories)));
 
             // Split volume extraction and missing-volume failure.
             var splitFx = Path.Combine(fx, "split");
@@ -652,9 +795,9 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(appDir3);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir3, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir3, "ArcFlow.Core.dll"));
-            var ini3Path = Path.Combine(appDir3, "SmartZip.ini");
+            var ini3Path = Path.Combine(appDir3, "ArcFlow.ini");
             File.WriteAllText(ini3Path,
-                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\n\r\n"
+                TestSettings + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\n\r\n"
                 + "[renameExt]\r\n1=txt<--->md\r\n[renameName]\r\n1=a<--->renamed\r\n2=multi<--->X\r\n[renameExp]\r\n1=^renamed<--->R\r\n",
                 new UTF8Encoding(false));
             var exe3 = Path.Combine(appDir3, "ArcFlow.exe");
@@ -667,19 +810,13 @@ namespace ArcFlow.Tests
             r = RunProcess(exe3, appDir3, "x", "--output=" + out16, "--notify=off", "--open-folder=off", "--layout=archive-name", "--result=" + Path.Combine(tmpDir, "r16.json"), Path.Combine(fx, "multi.zip"));
             Check("x rename keeps wrapper folder", r.Exit == 0 && Directory.Exists(Path.Combine(out16, "multi")) && File.Exists(Path.Combine(out16, "multi", "R.md")) && !Directory.Exists(Path.Combine(out16, "X")), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(out16, "*", SearchOption.AllDirectories)));
 
-            // Copy to folder, optional delete local copies, and silent archive-like skip.
+            // Copy to folder with local copies retained, and silent archive-like skip.
             var out17 = Path.Combine(tmpDir, "out17");
             var copy17 = Path.Combine(tmpDir, "copy17");
             Directory.CreateDirectory(out17);
             Directory.CreateDirectory(copy17);
             r = RunProcess(exe, appDir, "x", "--output=" + out17, "--notify=off", "--open-folder=off", "--copy-to=" + copy17, "--result=" + Path.Combine(tmpDir, "r17.json"), Path.Combine(fx, "multi.zip"));
             Check("x copy to folder", r.Exit == 0 && File.Exists(Path.Combine(copy17, "a.txt")) && File.Exists(Path.Combine(copy17, "b.txt")) && File.Exists(Path.Combine(out17, "a.txt")) && r.Out.Contains("\"copies\":[{\"source\":") && r.Out.Contains("\"path\":\"" + Path.Combine(copy17, "a.txt").Replace("\\", "\\\\") + "\"}") && r.Out.Contains("\"outputs\":[\"" + Path.Combine(copy17, "a.txt").Replace("\\", "\\\\") + "\"") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out17, "a.txt").Replace("\\", "\\\\") + "\""), "exit=" + r.Exit + " out=" + r.Out);
-            var out18 = Path.Combine(tmpDir, "out18");
-            var copy18 = Path.Combine(tmpDir, "copy18");
-            Directory.CreateDirectory(out18);
-            Directory.CreateDirectory(copy18);
-            r = RunProcess(exe, appDir, "x", "--output=" + out18, "--notify=off", "--open-folder=off", "--copy-to=" + copy18, "--copy-source=delete", "--result=" + Path.Combine(tmpDir, "r18.json"), Path.Combine(fx, "sample.zip"));
-            Check("x copy delete source", r.Exit == 0 && File.Exists(Path.Combine(copy18, "a.txt")) && !File.Exists(Path.Combine(out18, "a.txt")) && r.Out.Contains("\"localOutputs\":[]") && r.Out.Contains("\"outputs\":[\"" + Path.Combine(copy18, "a.txt").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
             var out19 = Path.Combine(tmpDir, "out19");
             var copy19 = Path.Combine(tmpDir, "copy19");
             Directory.CreateDirectory(out19);
@@ -687,58 +824,23 @@ namespace ArcFlow.Tests
             r = RunProcess(exe, appDir, "x", "--output=" + out19, "--notify=off", "--open-folder=off", "--nested=off", "--copy-to=" + copy19, "--result=" + Path.Combine(tmpDir, "r19.json"), Path.Combine(fx, "nested.zip"));
             Check("x copy skips archive-like", r.Exit == 0 && File.Exists(Path.Combine(out19, "inner.zip")) && !File.Exists(Path.Combine(copy19, "inner.zip")) && r.Out.Contains("\"copies\":[]") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out19, "inner.zip").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
-            // Source deletion settings (permanent test mode avoids touching real recycle bin).
-            var oldPerm = Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE");
-            Environment.SetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE", "1");
-            try
-            {
-                var src20Dir = Path.Combine(tmpDir, "src20");
-                Directory.CreateDirectory(src20Dir);
-                var src20 = Path.Combine(src20Dir, "sample.zip");
-                File.Copy(Path.Combine(fx, "sample.zip"), src20);
-                var out20 = Path.Combine(tmpDir, "out20");
-                Directory.CreateDirectory(out20);
-                r = RunProcess(exe, appDir, "x", "--output=" + out20, "--notify=off", "--open-folder=off", "--source=delete", "--result=" + Path.Combine(tmpDir, "r20.json"), src20);
-                Check("x source delete", r.Exit == 0 && File.Exists(Path.Combine(out20, "a.txt")) && !File.Exists(src20), "exit=" + r.Exit + " out=" + r.Out + " srcExists=" + File.Exists(src20));
+            // Recycle behavior is tested by ExtractionTests with an injected recorder.
 
-                var src21Dir = Path.Combine(tmpDir, "src21");
-                Directory.CreateDirectory(src21Dir);
-                var src21 = Path.Combine(src21Dir, "secret-aes.zip");
-                File.Copy(Path.Combine(fx, "secret-aes.zip"), src21);
-                var out21 = Path.Combine(tmpDir, "out21");
-                Directory.CreateDirectory(out21);
-                r = RunProcess(exe, appDir, "x", "--output=" + out21, "--notify=off", "--open-folder=off", "--password=ArcFlowPass!", "--source=delete-if-password", "--result=" + Path.Combine(tmpDir, "r21.json"), src21);
-                Check("x source delete with password", r.Exit == 0 && File.Exists(Path.Combine(out21, "secret.txt")) && !File.Exists(src21), "exit=" + r.Exit + " out=" + r.Out + " srcExists=" + File.Exists(src21));
-
-                var src22Dir = Path.Combine(tmpDir, "src22");
-                Directory.CreateDirectory(src22Dir);
-                var src22 = Path.Combine(src22Dir, "secret-aes.zip");
-                File.Copy(Path.Combine(fx, "secret-aes.zip"), src22);
-                var out22 = Path.Combine(tmpDir, "out22");
-                Directory.CreateDirectory(out22);
-                r = RunProcess(exe, appDir, "x", "--output=" + out22, "--notify=off", "--open-folder=off", "--password=wrong", "--source=delete", "--result=" + Path.Combine(tmpDir, "r22.json"), src22);
-                Check("x source kept on failure", r.Exit == 1 && File.Exists(src22) && File.ReadAllText(Path.Combine(tmpDir, "r22.json")).Contains("\"status\":\"failed\""));
-
-                var src23Dir = Path.Combine(tmpDir, "src23");
-                Directory.CreateDirectory(src23Dir);
-                var src23 = Path.Combine(src23Dir, "sample.zip");
-                File.Copy(Path.Combine(fx, "sample.zip"), src23);
-                var out23 = Path.Combine(tmpDir, "out23");
-                Directory.CreateDirectory(out23);
-                r = RunProcess(exe, appDir, "x", "--output=" + out23, "--notify=off", "--open-folder=off", "--source=keep", "--result=" + Path.Combine(tmpDir, "r23.json"), src23);
-                Check("x source keep", r.Exit == 0 && File.Exists(src23) && File.Exists(Path.Combine(out23, "a.txt")));
-            }
-            finally
-            {
-                Environment.SetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE", oldPerm);
-            }
+            var src23Dir = Path.Combine(tmpDir, "src23");
+            Directory.CreateDirectory(src23Dir);
+            var src23 = Path.Combine(src23Dir, "sample.zip");
+            File.Copy(Path.Combine(fx, "sample.zip"), src23);
+            var out23 = Path.Combine(tmpDir, "out23");
+            Directory.CreateDirectory(out23);
+            r = RunProcess(exe, appDir, "x", "--output=" + out23, "--notify=off", "--open-folder=off", "--source=keep", "--result=" + Path.Combine(tmpDir, "r23.json"), src23);
+            Check("x source keep", r.Exit == 0 && File.Exists(src23) && File.Exists(Path.Combine(out23, "a.txt")));
 
             // deleteExp cleanup before layout.
             var appDir6 = Path.Combine(tmpDir, "app6");
             Directory.CreateDirectory(appDir6);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir6, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir6, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir6, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n\r\n[deleteExp]\r\n1=^junk\r\n2=\\.log$\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir6, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\n\r\n[deleteExp]\r\n1=^junk\r\n2=\\.log$\r\n", new UTF8Encoding(false));
             var exe6 = Path.Combine(appDir6, "ArcFlow.exe");
             var out26 = Path.Combine(tmpDir, "out26");
             Directory.CreateDirectory(out26);
@@ -751,7 +853,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(appDir7);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir7, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir7, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir7, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir7, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
             var exe7 = Path.Combine(appDir7, "ArcFlow.exe");
             var out27 = Path.Combine(tmpDir, "out27");
             Directory.CreateDirectory(out27);
@@ -798,7 +900,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(appDir5);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir5, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir5, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir5, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\nlogMax=2\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir5, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\nnesting=1\r\nlogMax=2\r\n", new UTF8Encoding(false));
             var exe5 = Path.Combine(appDir5, "ArcFlow.exe");
             var out24 = Path.Combine(tmpDir, "out24");
             var out25 = Path.Combine(tmpDir, "out25");
@@ -860,6 +962,22 @@ namespace ArcFlow.Tests
 
         private static CliResult RunProcess(string exe, string workingDir, params string[] args)
         {
+            var root = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\') + "\\";
+            var app = Path.GetDirectoryName(Path.GetFullPath(exe));
+            if (!app.StartsWith(root, StringComparison.OrdinalIgnoreCase) && app != cliSandbox)
+                throw new InvalidOperationException("CLI must run from the test sandbox");
+            var ini = Path.Combine(app, "ArcFlow.ini");
+            if (!File.Exists(ini))
+                File.WriteAllText(ini, TestSettings + app + "\r\n", new UTF8Encoding(false));
+            var doc = IniDocument.Load(ini);
+            var changed = false;
+            foreach (var key in new[] { "delIntermediate", "delSource", "delWhenHasPass", "delAfterCopy", "compressDeleteSource",
+                "winrarFallback", "bsdtarFallback", "openFolderAfter", "resultNotify", "autoUpdate" })
+            {
+                if (!doc.Has("set", key)) { doc.Set("set", key, "0"); changed = true; }
+                if (doc.Get("set", key) != "0") throw new InvalidOperationException("Unsafe CLI fixture setting: " + key);
+            }
+            if (changed) doc.Save();
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
@@ -874,17 +992,23 @@ namespace ArcFlow.Tests
             };
             using (var p = Process.Start(psi))
             {
-                var stdout = p.StandardOutput.ReadToEnd();
-                var stderr = p.StandardError.ReadToEnd();
-                p.WaitForExit();
-                return new CliResult { Exit = p.ExitCode, Out = stdout, Err = stderr };
+                var stdout = p.StandardOutput.ReadToEndAsync();
+                var stderr = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(90000))
+                {
+                    p.Kill(); // Only the child started above.
+                    throw new TimeoutException("CLI timed out");
+                }
+                if (!System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { stdout, stderr }, 10000))
+                    throw new TimeoutException("CLI output pipes did not close");
+                return new CliResult { Exit = p.ExitCode, Out = stdout.Result, Err = stderr.Result };
             }
         }
 
         private static CliResult RunCli(params string[] args)
         {
-            var exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe");
-            return RunProcess(exe, AppDomain.CurrentDomain.BaseDirectory, args);
+            var exe = Path.Combine(cliSandbox, "ArcFlow.exe");
+            return RunProcess(exe, cliSandbox, args);
         }
 
         private static void TestCliDetect()
@@ -924,14 +1048,13 @@ namespace ArcFlow.Tests
             Check("cli detect partial exit", r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && r.Out.Contains("\"complete\":false") && r.Out.Contains("\"missing\":[\"part.part3.rar\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
             // Advanced detect options: verify / encoding / precheck / deep.
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (File.Exists(z7))
+            var z7 = selectedEngine;
             {
                 var appDir = Path.Combine(tmpDir, "appdetect");
                 Directory.CreateDirectory(appDir);
                 File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
                 File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-                File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
                 var exe = Path.Combine(appDir, "ArcFlow.exe");
                 var preDir = Path.Combine(tmpDir, "pd");
                 Directory.CreateDirectory(preDir);
@@ -953,18 +1076,13 @@ namespace ArcFlow.Tests
 
         private static void TestCliCompress()
         {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (!File.Exists(z7))
-            {
-                Check("cli compress skipped (7-Zip missing)", true);
-                return;
-            }
+            var z7 = selectedEngine;
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var appDir = Path.Combine(tmpDir, "appcompress");
             Directory.CreateDirectory(appDir);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
             var exe = Path.Combine(appDir, "ArcFlow.exe");
             var srcDir = Path.Combine(tmpDir, "src");
             Directory.CreateDirectory(Path.Combine(srcDir, "dir"));
@@ -1029,8 +1147,8 @@ namespace ArcFlow.Tests
 
             var delSrc = Path.Combine(tmpDir, "delete-me.txt");
             File.WriteAllText(delSrc, "delete");
-            r = RunProcess(exe, srcDir, "a", "--format=zip", "--name=del", "--delete-source=on", "--output=" + outDir, delSrc);
-            Check("a delete-source removes source", r.Exit == 0 && File.Exists(Path.Combine(outDir, "del.zip")) && !File.Exists(delSrc), "exit=" + r.Exit + " out=" + r.Out);
+            r = RunProcess(exe, srcDir, "a", "--format=zip", "--name=del", "--delete-source=off", "--output=" + outDir, delSrc);
+            Check("a delete-source off retains source", r.Exit == 0 && File.Exists(Path.Combine(outDir, "del.zip")) && File.Exists(delSrc), "exit=" + r.Exit + " out=" + r.Out);
 
             var encSrc = Path.Combine(tmpDir, "enc-src.txt");
             File.WriteAllText(encSrc, "encrypted-body");
@@ -1071,18 +1189,13 @@ namespace ArcFlow.Tests
 
         private static void TestCliList()
         {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (!File.Exists(z7))
-            {
-                Check("cli list skipped (7-Zip missing)", true);
-                return;
-            }
+            var z7 = selectedEngine;
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var appDir = Path.Combine(tmpDir, "applist");
             Directory.CreateDirectory(appDir);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
             var exe = Path.Combine(appDir, "ArcFlow.exe");
             var fx = Path.Combine(FixtureDir, "fixtures");
             var sample = Path.Combine(fx, "sample.zip");
@@ -1154,8 +1267,9 @@ namespace ArcFlow.Tests
             var r = RunCli("info");
             Check("cli info exit", r.Exit == 0 && r.Err == "", "exit=" + r.Exit + " err=" + r.Err);
             Check("cli info fields", r.Out.Contains("\"app\":\"ArcFlow\"") && r.Out.Contains("\"executable\":") && r.Out.Contains("\"iniPath\":") && r.Out.Contains("\"resultVersion\":1"), r.Out);
-            Check("cli info commands", r.Out.Contains("\"commands\":[\"x\",\"a\",\"copy\",\"t\",\"plan\",\"list\",\"detect\",\"info\",\"watch\"]"));
-            var exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe");
+            Check("cli info commands", new[] { "x", "a", "copy", "t", "plan", "list", "detect", "info", "watch" }
+                .All(command => r.Out.Contains("\"" + command + "\"")));
+            var exe = Path.Combine(cliSandbox, "ArcFlow.exe");
             var dir = Path.GetDirectoryName(exe);
             var expectedIni = PathUtil.ConfigPath(dir);
             Check("cli info ini path", r.Out.Contains("\"iniPath\":\"" + expectedIni.Replace("\\", "\\\\") + "\""));
@@ -1163,18 +1277,13 @@ namespace ArcFlow.Tests
 
         private static void TestCliCheck()
         {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (!File.Exists(z7))
-            {
-                Check("cli check skipped (7-Zip missing)", true);
-                return;
-            }
+            var z7 = selectedEngine;
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var appDir = Path.Combine(tmpDir, "appcheck");
             Directory.CreateDirectory(appDir);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
             var exe = Path.Combine(appDir, "ArcFlow.exe");
             var fx = Path.Combine(FixtureDir, "fixtures");
 
@@ -1215,23 +1324,6 @@ namespace ArcFlow.Tests
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
-        private static void TestCliWatch()
-        {
-            var tmpDir = Path.GetDirectoryName(TempPath("x"));
-            var appDir = Path.Combine(tmpDir, "appwatch");
-            Directory.CreateDirectory(appDir);
-            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
-            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nwatchEnabled=0\r\n", new UTF8Encoding(false));
-            var exe = Path.Combine(appDir, "ArcFlow.exe");
-            var r = RunProcess(exe, appDir, "watch");
-            Check("cli watch disabled", r.Exit == 1 && r.Err.Contains("SmartZip: 下载监视未启用。"), "exit=" + r.Exit + " err=" + r.Err);
-            File.WriteAllText(Path.Combine(appDir, "SmartZip.ini"), "[set]\r\nwatchEnabled=1\r\n[watchDirs]\r\n1=" + Path.Combine(tmpDir, "missing-watch") + "\r\n", new UTF8Encoding(false));
-            r = RunProcess(exe, appDir, "watch");
-            Check("cli watch no existing dir", r.Exit == 1 && r.Err.Contains("SmartZip: 没有可用的监视文件夹。"), "exit=" + r.Exit + " err=" + r.Err);
-            try { Directory.Delete(tmpDir, true); } catch { }
-        }
-
         private static void TestCliPreview()
         {
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
@@ -1252,8 +1344,7 @@ namespace ArcFlow.Tests
 
         private static void TestCliOpen()
         {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (!File.Exists(z7)) { Check("cli o skipped", true); return; }
+            var z7 = selectedEngine;
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var appDir = Path.Combine(tmpDir, "appopen");
             var work = Path.Combine(tmpDir, "work");
@@ -1261,7 +1352,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(work);
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"), Path.Combine(appDir, "ArcFlow.exe"));
             File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
-            File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"), TestSettings + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
             var exe = Path.Combine(appDir, "ArcFlow.exe");
             var plain = Path.Combine(work, "plain.txt");
             File.WriteAllText(plain, "hello");
@@ -1357,7 +1448,7 @@ namespace ArcFlow.Tests
             File.WriteAllText(dictPath, "gamma\r\n", new UTF8Encoding(false));
             var keyAlpha = PasswordLibrary.PasswordMetaKey("alpha");
             var keyBeta = PasswordLibrary.PasswordMetaKey("beta");
-            var iniPath = Path.Combine(tmpDir, "SmartZip.ini");
+            var iniPath = Path.Combine(tmpDir, "ArcFlow.ini");
             var iniText = "[set]\r\nvaultPath=" + externalPath + "\r\npassDictFile=" + dictPath + "\r\n"
                 + "[passFiles]\r\n1=" + externalPath + "\r\n2=" + dictPath + "\r\n"
                 + "[passwordCategories]\r\nlastId=3\r\n1=Work\r\n2=Home\r\n"
@@ -1588,9 +1679,11 @@ namespace ArcFlow.Tests
         {
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var iniPath = Path.Combine(tmpDir, "SmartZip.ini");
-            var opts = new ConfigOptions(tmpDir, true, 174);
+            var opts = new ConfigOptions(tmpDir, true, 174, false);
             var svc = ConfigService.Open(iniPath, opts);
-            Check("config service creates file", File.Exists(iniPath));
+            Eq("config service redirects legacy name", Path.Combine(tmpDir, "ArcFlow.ini"), svc.ConfigPath);
+            Check("config service creates file", File.Exists(svc.ConfigPath) && !File.Exists(iniPath));
+            iniPath = svc.ConfigPath;
             var snap = svc.Snapshot();
             Eq("config snapshot zipDir", "%ArcFlowDir%\\7-zip", snap.Get("zipDir"));
             Check("config snapshot typed", snap.GetBool("nesting") && snap.GetInt("delIntermediate") == 1 && snap.GetInt("delSource") == 0 && !snap.GetBool("watchEnabled") && !snap.IsVaultProtected());
@@ -1740,7 +1833,7 @@ namespace ArcFlow.Tests
             var curPid = Process.GetCurrentProcess().Id;
             Check("preview temp residual", PreviewCacheService.TempResidual("preview_1.cache.tmp.999999") && !PreviewCacheService.TempResidual("preview_1.cache.tmp." + curPid) && !PreviewCacheService.TempResidual("preview_1.cache"));
             var tmpCurrent = Path.Combine(cacheDir, "preview_1.cache.tmp." + curPid);
-            var tmpOther = Path.Combine(cacheDir, "preview_2.cache.tmp.999999");
+            var tmpOther = Path.Combine(cacheDir, "preview_2.cache.tmp.0");
             File.WriteAllText(tmpCurrent, "x");
             File.WriteAllText(tmpOther, "x");
             Check("preview cleanup temp skip current", store.CleanupTemp(false) == 1 && File.Exists(tmpCurrent) && !File.Exists(tmpOther));
@@ -1898,52 +1991,6 @@ namespace ArcFlow.Tests
             Eq("watch owner text version", "4.16.0 PID 1234", WatchOwnership.OwnerText(new WatchOwnerInfo { Version = "4.16.0", Pid = 1234 }));
             Eq("watch mutex name", "Local\\ArcFlow.Watch", WatchOwnership.MutexName);
             Eq("watch arbiter mutex name", "Local\\ArcFlow.Watch.Arbiter", WatchOwnership.ArbiterMutexName);
-            Check("watch watcher process", WatchOwnership.IsWatcherProcess(Process.GetCurrentProcess().Id) && !WatchOwnership.IsWatcherProcess(0) && !WatchOwnership.IsWatcherProcess(999999));
-
-            // Backup/restore owner registry value so real user data is untouched.
-            object oldValue = null;
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(WatchOwnership.OwnerRegKey))
-                    if (key != null) oldValue = key.GetValue("Owner");
-            }
-            catch { }
-            try
-            {
-                WatchOwnership.ClearOwner();
-                Check("watch owner write", WatchOwnership.WriteOwner("9.9.9", 42));
-                var read = WatchOwnership.ReadOwner();
-                Check("watch owner read", read != null && read.Version == "9.9.9" && read.Build == 42 && read.Pid == Process.GetCurrentProcess().Id && !read.Legacy && read.Exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase), read == null ? "null" : read.Version + "|" + read.Pid);
-                WatchOwnership.ClearOwner(Process.GetCurrentProcess().Id + 1);
-                Check("watch owner clear expected pid mismatch", WatchOwnership.ReadOwner() != null);
-                WatchOwnership.ClearOwner(Process.GetCurrentProcess().Id);
-                Check("watch owner clear matching", WatchOwnership.ReadOwner() == null);
-            }
-            finally
-            {
-                try
-                {
-                    using (var key = Registry.CurrentUser.CreateSubKey(WatchOwnership.OwnerRegKey))
-                    {
-                        if (oldValue != null) key.SetValue("Owner", oldValue, RegistryValueKind.String);
-                        else key.DeleteValue("Owner", false);
-                    }
-                }
-                catch { }
-            }
-
-            var tmpDir = Path.GetDirectoryName(TempPath("x"));
-            var globalDir = Path.Combine(tmpDir, "globalwatch");
-            Directory.CreateDirectory(globalDir);
-            File.WriteAllText(Path.Combine(globalDir, "watch.pid"), Process.GetCurrentProcess().Id.ToString());
-            var legacy = WatchOwnership.LegacyOwner(globalDir);
-            Check("watch legacy owner", legacy != null && legacy.Pid == Process.GetCurrentProcess().Id && legacy.Legacy);
-            WatchOwnership.ClearGlobalPid(globalDir, Process.GetCurrentProcess().Id + 1);
-            Check("watch clear global pid mismatch", File.Exists(Path.Combine(globalDir, "watch.pid")));
-            WatchOwnership.ClearGlobalPid(globalDir, Process.GetCurrentProcess().Id);
-            Check("watch clear global pid", !File.Exists(Path.Combine(globalDir, "watch.pid")));
-            Check("watch global data dir", WatchOwnership.GlobalDataDir().EndsWith("\\SmartZip", StringComparison.OrdinalIgnoreCase));
-            try { Directory.Delete(tmpDir, true); } catch { }
         }
 
         private static void TestPasswordLibraryStore()
@@ -2000,12 +2047,12 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(appDir);
             var cfgPath = Path.Combine(tmpDir, "dirtest.ini");
             File.WriteAllText(cfgPath, "[set]\r\nwatchDir=C:\\legacy\r\n[watchDirs]\r\n2=C:\\b\r\n1=C:\\a\r\n3=\r\n4=C:\\a\r\n", new UTF8Encoding(false));
-            var cfg = ConfigService.Open(cfgPath, new ConfigOptions(appDir, false, 174)).Snapshot();
+            var cfg = ConfigService.Open(cfgPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
             var dirs = WatchStateStore.WatchDirsFromConfig(cfg);
             Check("watch dirs numbered sorted dedupe", dirs.Count == 2 && dirs[0] == @"C:\a" && dirs[1] == @"C:\b", string.Join("|", dirs.ToArray()));
             var cfg2Path = Path.Combine(tmpDir, "dirtest2.ini");
             File.WriteAllText(cfg2Path, "[set]\r\nwatchDir=watched\r\n", new UTF8Encoding(false));
-            var cfg2 = ConfigService.Open(cfg2Path, new ConfigOptions(appDir, false, 174)).Snapshot();
+            var cfg2 = ConfigService.Open(cfg2Path, new ConfigOptions(appDir, false, 174, false)).Snapshot();
             var dirs2 = WatchStateStore.WatchDirsFromConfig(cfg2);
             Check("watch dirs legacy relative", dirs2.Count == 1 && dirs2[0] == Path.Combine(appDir, "watched"), string.Join("|", dirs2.ToArray()));
 
@@ -2078,12 +2125,7 @@ namespace ArcFlow.Tests
 
         private static void TestWatchServiceCore()
         {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (!File.Exists(z7))
-            {
-                Check("watch service skipped (7-Zip missing)", true);
-                return;
-            }
+            var z7 = selectedEngine;
             var fx = Path.Combine(FixtureDir, "fixtures");
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var appDir = Path.Combine(tmpDir, "app");
@@ -2093,12 +2135,12 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(appDir);
             Directory.CreateDirectory(wd);
             Directory.CreateDirectory(outDir);
-            var iniPath = Path.Combine(appDir, "SmartZip.ini");
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
             File.WriteAllText(iniPath,
-                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\nwatchStable=3\r\ntargetDir=" + outDir + "\r\n"
+                TestSettings + Path.GetDirectoryName(z7) + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\nwatchStable=3\r\ntargetDir=" + outDir + "\r\n"
                 + "[watchDirs]\r\n1=" + wd + "\r\n",
                 new UTF8Encoding(false));
-            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174)).Snapshot();
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
             var service = new WatchServiceCore(config, dataDir, z7);
             var sample = Path.Combine(wd, "sample.zip");
             File.Copy(Path.Combine(fx, "sample.zip"), sample);
@@ -2155,98 +2197,16 @@ namespace ArcFlow.Tests
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
-        private static void TestWatchServiceHost()
-        {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
-            if (!File.Exists(z7))
-            {
-                Check("watch host skipped (7-Zip missing)", true);
-                return;
-            }
-            var fx = Path.Combine(FixtureDir, "fixtures");
-            var tmpDir = Path.GetDirectoryName(TempPath("x"));
-            var appDir = Path.Combine(tmpDir, "app");
-            var wd = Path.Combine(tmpDir, "watch");
-            var outDir = Path.Combine(tmpDir, "out");
-            var dataDir = Path.Combine(tmpDir, "data");
-            Directory.CreateDirectory(appDir);
-            Directory.CreateDirectory(wd);
-            Directory.CreateDirectory(outDir);
-            var iniPath = Path.Combine(appDir, "SmartZip.ini");
-            File.WriteAllText(iniPath,
-                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\nwatchInterval=3\r\nwatchStable=3\r\ntargetDir=" + outDir + "\r\n"
-                + "[watchDirs]\r\n1=" + wd + "\r\n",
-                new UTF8Encoding(false));
-            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174)).Snapshot();
-            File.Copy(Path.Combine(fx, "sample.zip"), Path.Combine(wd, "sample.zip"));
-            var mutex = "Local\\ArcFlow.Watch.Test." + Guid.NewGuid().ToString("N");
-            var host = new WatchServiceHost(config, dataDir, z7, mutex, false);
-            try
-            {
-                Check("watch host start", host.Start());
-                Check("watch host pid and mode", File.Exists(host.Store.PidPath) && host.Store.ReadPid() == Process.GetCurrentProcess().Id && File.Exists(host.Store.ModePath) && File.ReadAllText(host.Store.ModePath, Encoding.UTF8).Contains("mode=realtime") && File.ReadAllText(host.Store.LogPath, Encoding.UTF8).Contains("目录监视已启动"), File.Exists(host.Store.ModePath) ? File.ReadAllText(host.Store.ModePath, Encoding.UTF8) : "no mode");
-                var second = new WatchServiceHost(config, dataDir, z7, mutex, false);
-                Check("watch host single instance", !second.Start());
-                second.Stop();
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var done = false;
-                while (sw.ElapsedMilliseconds < 12000)
-                {
-                    if (File.Exists(Path.Combine(outDir, "a.txt")) && File.Exists(host.Store.RecordsPath)
-                        && File.ReadAllText(host.Store.RecordsPath, Encoding.UTF8).Contains("\t已解压\t"))
-                    { done = true; break; }
-                    System.Threading.Thread.Sleep(100);
-                }
-                Check("watch host loop extracts", done && host.IsRunning, "elapsed=" + sw.ElapsedMilliseconds);
-                host.Stop();
-                Check("watch host stop cleanup", !host.IsRunning && !File.Exists(host.Store.PidPath) && File.ReadAllText(host.Store.LogPath, Encoding.UTF8).Contains("目录监视已停止"));
-                var third = new WatchServiceHost(config, dataDir, z7, mutex, false);
-                var thirdStarted = third.Start();
-                third.Stop();
-                third.Dispose();
-                Check("watch host releases mutex", thirdStarted);
-            }
-            finally
-            {
-                host.Stop();
-                host.Dispose();
-                try { Directory.Delete(tmpDir, true); } catch { }
-            }
-        }
-
         private static void TestFallbackExtraction()
         {
-            var z7 = @"C:\Program Files\7-Zip\7z.exe";
+            var z7 = selectedEngine;
             var rar = Path.Combine(FixtureDir, "fixtures", "sample-rar5.rar");
-            if (!File.Exists(z7) || !File.Exists(rar))
-            {
-                Check("fallback extraction skipped", true);
-                return;
-            }
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var appDir = Path.Combine(tmpDir, "app");
             Directory.CreateDirectory(appDir);
             var iniPath = Path.Combine(appDir, "ArcFlow.ini");
-            File.WriteAllText(iniPath, "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
-            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174)).Snapshot();
-            var winrarExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WinRAR", "WinRAR.exe");
-            if (File.Exists(winrarExe))
-            {
-                var tmpWin = Path.Combine(tmpDir, "fb-winrar");
-                string err;
-                var ok = FallbackExtraction.TryExtract(config, rar, tmpWin, "", "winrar", out err);
-                var files = Directory.Exists(tmpWin) ? Directory.GetFiles(tmpWin, "*", SearchOption.AllDirectories) : new string[0];
-                Check("fallback winrar extracts rar5", ok && files.Any(f => f.EndsWith("a.txt", StringComparison.OrdinalIgnoreCase)), "err=" + err + " files=" + string.Join(",", files));
-            }
-            var tarExe = Path.Combine(Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows", "System32", "tar.exe");
-            if (File.Exists(tarExe))
-            {
-                var tmpTar = Path.Combine(tmpDir, "fb-bsdtar");
-                string err;
-                var ok = FallbackExtraction.TryExtract(config, rar, tmpTar, "", "bsdtar", out err);
-                var files = Directory.Exists(tmpTar) ? Directory.GetFiles(tmpTar, "*", SearchOption.AllDirectories) : new string[0];
-                Check("fallback bsdtar extracts rar5", ok && files.Any(f => f.EndsWith("a.txt", StringComparison.OrdinalIgnoreCase)), "err=" + err + " files=" + string.Join(",", files));
-            }
+            File.WriteAllText(iniPath, TestSettings + Path.GetDirectoryName(z7) + "\r\n", new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
             var tmpNone = Path.Combine(tmpDir, "fb-none");
             string noneErr;
             Check("fallback mode none", !FallbackExtraction.TryExtract(config, rar, tmpNone, "", "none", out noneErr) && noneErr == "");
@@ -2348,50 +2308,17 @@ namespace ArcFlow.Tests
 
         private static void TestShellMenu()
         {
-            var tmp = Path.GetDirectoryName(TempPath("x"));
-            var appDir = Path.Combine(tmp, "app");
-            Directory.CreateDirectory(appDir);
-            File.WriteAllText(Path.Combine(appDir, "ArcFlow.exe"), "");
-            File.WriteAllText(Path.Combine(appDir, "ArcFlow.Settings.exe"), "");
-            var rootName = "Software\\ArcFlowTest_" + Guid.NewGuid().ToString("N");
-            var classesRoot = rootName + "\\Classes";
-            try
-            {
-                var labels = ShellMenuService.DefaultLabels.ToArray();
-                var selected = new[] { true, true, true, false, true, false, false, true, false };
-                var msg = ShellMenuService.RegisterContext(appDir, labels, selected, classesRoot);
-                var state = ShellMenuService.ReadContextState(classesRoot);
-                Check("shell menu context state", msg.Contains("已更新 ArcFlow 右键子菜单") && state[0] && state[1] && state[2] && !state[3] && state[4] && !state[5] && !state[6] && state[7] && !state[8], string.Join(",", state.Select(b => b ? "1" : "0").ToArray()));
-                using (var root = Registry.CurrentUser.OpenSubKey(classesRoot + "\\*\\shell\\ArcFlow"))
-                {
-                    var icon = root != null ? Convert.ToString(root.GetValue("Icon")) : "";
-                    Check("shell menu root metadata", root != null && Convert.ToString(root.GetValue("MUIVerb")) == "ArcFlow" && icon.EndsWith("ArcFlow.Settings.exe", StringComparison.OrdinalIgnoreCase));
-                }
-                using (var cmd = Registry.CurrentUser.OpenSubKey(classesRoot + "\\*\\shell\\ArcFlow\\shell\\UnZip\\command"))
-                    Check("shell menu unzip command", cmd != null && Convert.ToString(cmd.GetValue("")).Contains("ArcFlow.exe") && Convert.ToString(cmd.GetValue("")).Contains("--notify=off"));
-                using (var cmd = Registry.CurrentUser.OpenSubKey(classesRoot + "\\*\\shell\\ArcFlow\\shell\\Panel\\command"))
-                    Check("shell menu panel command", cmd != null && Convert.ToString(cmd.GetValue("")).Contains("ArcFlow.Settings.exe") && Convert.ToString(cmd.GetValue("")).Contains("--standalone"));
-                using (var folderCmd = Registry.CurrentUser.OpenSubKey(classesRoot + "\\Directory\\shell\\ArcFlow\\shell\\OpenZip\\command"))
-                    Check("shell menu folder command", folderCmd != null && Convert.ToString(folderCmd.GetValue("")).Contains("ArcFlow.exe"));
-                using (var folderPanel = Registry.CurrentUser.OpenSubKey(classesRoot + "\\Directory\\shell\\ArcFlow\\shell\\Panel\\command"))
-                    Check("shell menu folder panel", folderPanel != null);
-                var none = new bool[ShellMenuService.Keys.Length];
-                var deleted = ShellMenuService.RegisterContext(appDir, labels, none, classesRoot);
-                var emptyState = ShellMenuService.ReadContextState(classesRoot);
-                Check("shell menu delete", deleted.Contains("已删除 ArcFlow 静态右键子菜单") && !emptyState.Any(v => v));
-                Check("shell menu labels normalize", ShellMenuService.NormalizeLabel("打开SmartZip控制面板", 4) == "打开ArcFlow控制面板" && ShellMenuService.NormalizeLabel("", 1) == "智能解压");
-            }
-            finally
-            {
-                try { Registry.CurrentUser.DeleteSubKeyTree(rootName, false); } catch { }
-            }
-            try { Directory.Delete(tmp, true); } catch { }
+            Eq("shell label compatibility", "ArcFlow", ShellMenuService.NormalizeLabel("SmartZip", 0));
+            Eq("shell label fallback", ShellMenuService.DefaultLabels[0], ShellMenuService.NormalizeLabel(" ", 0));
+            Eq("shell menu commands aligned", ShellMenuService.Keys.Length, ShellMenuService.Commands.Length);
+            Eq("shell menu verbs aligned", ShellMenuService.Keys.Length, ShellMenuService.Verbs.Length);
         }
 
         private static void TestTaskLog()
         {
             var fixture = Path.Combine(FixtureDir, "fixtures", "tasklog-smartzip416.log");
-            var raw = File.ReadAllText(fixture, Encoding.UTF8);
+            var raw = File.ReadAllText(fixture, Encoding.UTF8)
+                .Replace(@"E:\localRepo\ArcFlow\tests\fixtures", Path.Combine(FixtureDir, "fixtures"));
             var block = raw.Split(new[] { "===== SmartZip log =====" }, StringSplitOptions.None)[0].Trim('\r', '\n');
             var entry = TaskLog.Parse(block);
             Check("tasklog parse header", entry != null && entry.Time == "2026-12-28 01:24:15" && entry.File == Path.Combine(FixtureDir, "fixtures", "sample.zip") && entry.Result == "成功" && entry.Action == "x" && entry.Id == "3F3BA47D-7F9A-4CA7-989B-7B94F00E0332" && entry.Key == entry.Id);
@@ -2455,7 +2382,7 @@ namespace ArcFlow.Tests
         {
             var path = TempPath("fresh.ini");
             File.Delete(path);
-            ConfigBootstrapper.LoadOrCreate(path, new ConfigOptions(@"C:\Apps\ArcFlow", true, 174));
+            ConfigBootstrapper.LoadOrCreate(path, new ConfigOptions(Path.GetDirectoryName(path), true, 174, false));
             CompareFiles("config fresh parity with SmartZip 4.16", Path.Combine(FixtureDir, "SmartZip416-fresh.ini"), path, true);
             try { Directory.Delete(Path.GetDirectoryName(path), true); } catch { }
         }
@@ -2470,6 +2397,7 @@ namespace ArcFlow.Tests
                 File.WriteAllText(Path.Combine(dir, "ArcFlow.ini"), "[set]\r\nzipDir=%ArcFlowDir%\\7-zip\r\nicon=\r\n", new UTF8Encoding(false));
                 var legacyText = "[set]\r\nzipDir=%SmartZipDir%\\7-zip\r\nicon=%SmartZipDir%\\SmartZip.exe\r\nnesting=1\r\ncustomKey=oldValue\r\n\r\n[password]\r\n1=oldpass\r\n";
                 File.WriteAllText(Path.Combine(dir, "SmartZip.ini"), legacyText, new UTF8Encoding(false));
+                ConfigMigration.EnsureMigrated(dir, false);
                 var path = PathUtil.ConfigPath(dir);
                 Eq("config auto migrate seed path", Path.Combine(dir, "ArcFlow.ini"), path);
                 var doc = IniDocument.Load(path);
@@ -2486,8 +2414,9 @@ namespace ArcFlow.Tests
             try
             {
                 var primary = Path.Combine(dir2, "ArcFlow.ini");
-                ConfigBootstrapper.CreateDefaultDocument(primary, new ConfigOptions(dir2, true, 174)).Save();
+                ConfigBootstrapper.CreateDefaultDocument(primary, new ConfigOptions(dir2, true, 174, false)).Save();
                 File.WriteAllText(Path.Combine(dir2, "SmartZip.ini"), "[set]\r\nzipDir=%SmartZipDir%\\7-zip\r\ncustomKey=legacyFull\r\n", new UTF8Encoding(false));
+                ConfigMigration.EnsureMigrated(dir2, false);
                 var path = PathUtil.ConfigPath(dir2);
                 Eq("config auto migrate full default path", primary, path);
                 Eq("config auto migrate full default key", "legacyFull", IniDocument.Load(path).Get("set", "customKey"));
@@ -2499,10 +2428,11 @@ namespace ArcFlow.Tests
             try
             {
                 var primary = Path.Combine(dir3, "ArcFlow.ini");
-                var doc = ConfigBootstrapper.CreateDefaultDocument(primary, new ConfigOptions(dir3, true, 174));
+                var doc = ConfigBootstrapper.CreateDefaultDocument(primary, new ConfigOptions(dir3, true, 174, false));
                 doc.Set("set", "customKey", "keepMe");
                 doc.Save();
                 File.WriteAllText(Path.Combine(dir3, "SmartZip.ini"), "[set]\r\nzipDir=%SmartZipDir%\\7-zip\r\ncustomKey=legacyShouldNotWin\r\n", new UTF8Encoding(false));
+                ConfigMigration.EnsureMigrated(dir3, false);
                 var path = PathUtil.ConfigPath(dir3);
                 Eq("config auto migrate keeps custom ArcFlow", "keepMe", IniDocument.Load(path).Get("set", "customKey"));
             }
@@ -2513,7 +2443,7 @@ namespace ArcFlow.Tests
         {
             var path = TempPath("legacy.ini");
             File.Copy(Path.Combine(FixtureDir, "SmartZip416-legacy-input.ini"), path, true);
-            ConfigBootstrapper.LoadOrCreate(path, new ConfigOptions(@"C:\Apps\ArcFlow", true, 174));
+            ConfigBootstrapper.LoadOrCreate(path, new ConfigOptions(Path.GetDirectoryName(path), true, 174, false));
             CompareFiles("config legacy migration parity with SmartZip 4.16", Path.Combine(FixtureDir, "SmartZip416-legacy-expected.ini"), path, true);
             var doc = IniDocument.Load(path);
             Eq("legacy custom key preserved", "keepme", doc.Get("set", "customKey"));

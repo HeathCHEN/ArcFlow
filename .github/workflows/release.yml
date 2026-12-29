@@ -11,17 +11,12 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Install 7-Zip
-        shell: pwsh
-        run: |
-          choco install 7zip -y --no-progress
-          if (!(Test-Path 'C:\Program Files\7-Zip')) { throw '7-Zip install failed' }
 
       - name: Validate version and release notes
         shell: pwsh
@@ -33,6 +28,7 @@ jobs:
             $tag = $env:GITHUB_REF_NAME.TrimStart('v')
             if ($tag -ne $version) { throw "Tag '$tag' does not match version '$version'" }
           }
+          .\tools\test-release.ps1
           $notes = Join-Path $env:RUNNER_TEMP 'arcflow-release-notes.md'
           .\tools\get-release-notes.ps1 -Version $version | Set-Content -LiteralPath $notes -Encoding UTF8
           "VERSION=$version" >> $env:GITHUB_ENV
@@ -44,26 +40,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "v$env:VERSION" --json tagName *> $null
-          if ($LASTEXITCODE -eq 0) {
-            "exists=true" >> $env:GITHUB_OUTPUT
-            Write-Host "Release v$env:VERSION already exists; skipping build."
-          } else {
-            "exists=false" >> $env:GITHUB_OUTPUT
-            Write-Host "Release v$env:VERSION does not exist; will build and release."
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/v$env:VERSION"
+          $reply = Invoke-WebRequest -Uri $uri -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -SkipHttpErrorCheck
+          switch ([int]$reply.StatusCode) {
+            200 { "exists=true" >> $env:GITHUB_OUTPUT }
+            404 { "exists=false" >> $env:GITHUB_OUTPUT }
+            default { throw "Release lookup failed (HTTP $($reply.StatusCode))" }
           }
-          exit 0
 
-      - name: Build package
+      - name: Require pure tests, ZIP acceptance and bundled engine regression
         if: steps.check.outputs.exists != 'true'
         shell: pwsh
         run: |
-          .\build.ps1
-          $src = "Releases/ArcFlow_$env:VERSION.zip"
+          $out = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+          .\build.ps1 -OutputRoot $out -StrictTests
+          $src = Join-Path $out "Releases/ArcFlow_$env:VERSION.zip"
+          if ((Get-Item -LiteralPath (Join-Path $out 'Releases/latest') -Force).LinkType -ne 'Junction') {
+            throw 'ZIP acceptance did not complete'
+          }
           if (!(Test-Path -LiteralPath $src)) { throw "Missing $src" }
           $hash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -LiteralPath ($src + '.sha256') -Value ("$hash  " + (Split-Path $src -Leaf)) -Encoding ASCII
-          "ASSET=$src" >> $env:GITHUB_ENV
+          "ASSET=$($src.Replace('\', '/'))" >> $env:GITHUB_ENV
 
       - name: Create GitHub Release and tag
         if: steps.check.outputs.exists != 'true'
@@ -71,6 +69,7 @@ jobs:
         with:
           tag_name: v${{ env.VERSION }}
           name: "ArcFlow v${{ env.VERSION }}"
+          fail_on_unmatched_files: true
           files: |
             ${{ env.ASSET }}
             ${{ env.ASSET }}.sha256

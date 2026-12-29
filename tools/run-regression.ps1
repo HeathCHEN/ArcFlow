@@ -1,41 +1,59 @@
-# ArcFlow 回归测试统一入口。
-# Profiles:
-#   quick    : 构建（不可跳过时）+ ArcFlow.Tests.exe 核心回归
-#   headless : 同 quick
-#   ui       : 核心回归 + tests/ui-smoke.ps1 设置/预览 UI 自动化冒烟
-#   full     : 核心回归 + UI 冒烟
+# quick / pure: no children or engine. headless: pure + engine. ui: isolated desktop. full: all three.
 param(
-    [ValidateSet('quick', 'headless', 'ui', 'full')]
+    [ValidateSet('quick', 'pure', 'headless', 'engine', 'ui', 'full')]
     [string]$Profile = 'headless',
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [string]$OutputRoot = '',
+    [switch]$Strict,
+    [switch]$IsolatedDesktop
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (!$root) { $root = (Get-Location).Path }
-$runRoot = Join-Path ([IO.Path]::GetTempPath()) ('arcflow-regression-' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '-' + $PID)
-$oldLocal = $env:LOCALAPPDATA; $oldTemp = $env:TEMP; $oldTmp = $env:TMP
-New-Item -ItemType Directory -Path (Join-Path $runRoot 'localappdata'), (Join-Path $runRoot 'temp') -Force | Out-Null
-$env:LOCALAPPDATA = Join-Path $runRoot 'localappdata'
-$env:TEMP = Join-Path $runRoot 'temp'
-$env:TMP = Join-Path $runRoot 'temp'
+$desktop = $Profile -in 'ui', 'full'
+if ($desktop -and !$IsolatedDesktop) {
+    throw 'UI requires a disposable Windows desktop and -IsolatedDesktop. The settings host reads the desktop profile.'
+}
+$oldFixtures = $env:ARCFLOW_FIXTURES
+$parent = [IO.Path]::GetTempPath().TrimEnd('\')
+$runId = [guid]::NewGuid().ToString('N')
+$runRoot = Join-Path $parent "af-reg-$runId"
+New-Item -ItemType Directory -Path $runRoot | Out-Null
 try {
-    $testExe = Join-Path $root 'artifacts\ArcFlow.Tests.exe'
+    if (!$oldFixtures) { $env:ARCFLOW_FIXTURES = Join-Path $root 'tests' }
+    if (!$OutputRoot) {
+        $OutputRoot = if ($NoBuild) { $root } else { $runRoot }
+    }
     if (!$NoBuild) {
-        & (Join-Path $root 'build.ps1') -NoRun
-        if ($LASTEXITCODE -ne 0) { throw 'ArcFlow build failed' }
+        & (Join-Path $root 'build.ps1') -NoRun -NoPackage -OutputRoot $OutputRoot
     }
-    if (!(Test-Path -LiteralPath $testExe)) { throw "缺少测试程序：$testExe" }
-    & $testExe
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    if ($Profile -eq 'ui' -or $Profile -eq 'full') {
-        & (Join-Path $root 'tests\ui-smoke.ps1')
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $artifacts = Join-Path $OutputRoot 'artifacts'
+    $isolated = Join-Path $runRoot 'bin'
+    New-Item -ItemType Directory -Path $isolated | Out-Null
+    foreach ($file in 'ArcFlow.Tests.exe', 'ArcFlow.Core.dll', 'ArcFlow.exe', 'ArcFlow.Settings.exe') {
+        $src = Join-Path $artifacts $file
+        if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination $isolated }
     }
-    Write-Output ("ARCFLOW REGRESSION PASS [" + $Profile + "]")
+    $group = switch ($Profile) {
+        'quick' { 'pure' }
+        'pure' { 'pure' }
+        'engine' { 'engine' }
+        'ui' { '' }
+        default { 'all' }
+    }
+    if ($group) {
+        $testArgs = @($group)
+        if ($Strict) { $testArgs += '--strict' }
+        & (Join-Path $isolated 'ArcFlow.Tests.exe') @testArgs
+        if ($LASTEXITCODE -ne 0) { throw "Regression failed ($group, exit $LASTEXITCODE)" }
+    }
+    if ($desktop) {
+        & (Join-Path $root 'tests\ui-smoke.ps1') -Artifacts $isolated -IsolatedDesktop -Strict:$Strict
+    }
 }
 finally {
-    $env:LOCALAPPDATA = $oldLocal
-    $env:TEMP = $oldTemp
-    $env:TMP = $oldTmp
-    try { Remove-Item -LiteralPath $runRoot -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    $env:ARCFLOW_FIXTURES = $oldFixtures
+    if ((Split-Path -Parent $runRoot) -eq $parent -and (Split-Path -Leaf $runRoot) -eq "af-reg-$runId" -and
+        !((Get-Item -LiteralPath $runRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $runRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

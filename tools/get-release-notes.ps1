@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Version
 )
@@ -12,7 +12,9 @@ if ($headings.Count -eq 0 -or $headings[0].Groups['version'].Value.Trim() -cne $
 }
 
 $start = $headings[0].Index + $headings[0].Length
-$end = if ($headings.Count -gt 1) { $headings[1].Index } else { $source.Length }
+# The historical SmartZip sections use [4.15.58] instead of ArcFlow banners.
+$separator = [regex]::Match($source.Substring($start), '(?m)^[ \t]*(?:\[\d+(?:\.\d+)+[^\]\n]*\]|={3,}|-{3,})[ \t]*(?:\n|$)')
+$end = if ($separator.Success) { $start + $separator.Index } else { $source.Length }
 $notes = $source.Substring($start, $end - $start).Trim()
 if ($notes -notmatch '(?m)^[ \t]*-[ \t]+\S') {
     throw "Describe the changes in the ArcFlow $Version section in packaging/更新说明.txt."

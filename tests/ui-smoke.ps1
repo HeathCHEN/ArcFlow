@@ -1,38 +1,81 @@
-# ArcFlow 独立设置窗口冒烟测试：启动 WPF 界面、切换一个设置、确认写入 ArcFlow.ini 后关闭。
-param([string]$Artifacts = '')
+﻿# Settings reads shell state. This opt-in suite must run on a disposable interactive Windows VM.
+param([string]$Artifacts = '', [switch]$IsolatedDesktop, [switch]$Strict)
 $ErrorActionPreference = 'Stop'
-$env:ARCFLOW_DISABLE_LEGACY_DISCOVERY = '1'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$root = Split-Path -Parent $PSScriptRoot
-if (!$Artifacts) { $Artifacts = Join-Path $root 'artifacts' }
+if (!$IsolatedDesktop) { throw 'Use -IsolatedDesktop only in a disposable Windows VM with a separate user profile.' }
+$fixtures = if ($env:ARCFLOW_FIXTURES) { $env:ARCFLOW_FIXTURES } else { $PSScriptRoot }
+$fixtures = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($fixtures)
+if ((Split-Path -Leaf $fixtures) -eq 'fixtures' -and !(Test-Path -LiteralPath (Join-Path $fixtures 'fixtures'))) {
+    $fixtures = Split-Path -Parent $fixtures
+}
+$engine = $env:ARCFLOW_TEST_7Z
+if ($engine -and (Test-Path -LiteralPath $engine -PathType Container)) { $engine = Join-Path $engine '7z.exe' }
+$missing = @()
+if (!$Artifacts) { $Artifacts = Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts' }
 $exe = Join-Path $Artifacts 'ArcFlow.Settings.exe'
 $core = Join-Path $Artifacts 'ArcFlow.Core.dll'
 $cli = Join-Path $Artifacts 'ArcFlow.exe'
-if (!(Test-Path $exe) -or !(Test-Path $core) -or !(Test-Path $cli)) { throw '找不到 ArcFlow.Settings.exe / ArcFlow.Core.dll / ArcFlow.exe，请先运行 build.ps1。' }
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ('arcflow-ui-smoke-' + [guid]::NewGuid().ToString('N'))
-$tmp = [IO.Path]::GetFullPath($tmp)
+foreach ($file in $exe, $core, $cli) {
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { $missing += $file }
+}
+if (!$engine -or !(Test-Path -LiteralPath $engine -PathType Leaf) -or (Split-Path -Leaf $engine) -ne '7z.exe') {
+    $missing += 'ARCFLOW_TEST_7Z'
+} elseif (!(Test-Path -LiteralPath (Join-Path (Get-Item -LiteralPath $engine).DirectoryName '7z.dll') -PathType Leaf)) {
+    $missing += '7z.dll'
+}
+foreach ($file in 'SmartZip416-fresh.ini', 'fixtures\sample.zip', 'fixtures\nested.zip', 'fixtures\embedded-in-zip.zip', 'fixtures\secret-header.7z') {
+    if (!(Test-Path -LiteralPath (Join-Path $fixtures $file) -PathType Leaf)) { $missing += $file }
+}
+if ($missing.Count) {
+    foreach ($file in $missing) { Write-Host "SKIP desktop | missing $file" }
+    if ($Strict) { throw 'Missing required desktop dependencies' }
+    return
+}
+$engineDir = (Get-Item -LiteralPath $engine).DirectoryName
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+function Find-ArcFlowDialogControl($Process, $Condition) {
+    if ($Process.HasExited) { throw 'The UI process exited before its dialog appeared' }
+    $owner = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$Process.Id)
+    $filter = [System.Windows.Automation.AndCondition]::new($owner, $Condition)
+    $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+        [System.Windows.Automation.TreeScope]::Children, $owner)
+    foreach ($window in $windows) {
+        $item = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $filter)
+        if ($item) { return $item }
+    }
+}
+
+$parent = [IO.Path]::GetTempPath().TrimEnd('\')
+$id = [guid]::NewGuid().ToString('N')
+$tmp = Join-Path $parent "af-ui-$id"
 $p = $null
 $preview = $null
+$oldEnv = @{}
+New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
-    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
-    Copy-Item -LiteralPath $exe, $core, $cli -Destination $tmp
-    $freshIni = Join-Path $PSScriptRoot 'SmartZip416-fresh.ini'
-    if (Test-Path -LiteralPath $freshIni) {
-        Copy-Item -LiteralPath $freshIni -Destination (Join-Path $tmp 'ArcFlow.ini')
-        if (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe') {
-            $iniPath = Join-Path $tmp 'ArcFlow.ini'
-            $outDir = Join-Path $tmp 'out'
-            New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-            $iniText = [IO.File]::ReadAllText($iniPath)
-            $iniText = [regex]::Replace($iniText, '(?m)^zipDir=.*$', 'zipDir=C:\Program Files\7-Zip')
-            $iniText = [regex]::Replace($iniText, '(?m)^targetDir=.*$', 'targetDir=' + $outDir)
-            [IO.File]::WriteAllText($iniPath, $iniText, (New-Object Text.UTF8Encoding($false)))
+    foreach ($key in 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'TEMP', 'TMP', 'ARCFLOW_DISABLE_LEGACY_DISCOVERY') {
+        $oldEnv[$key] = [Environment]::GetEnvironmentVariable($key)
+        $value = if ($key -eq 'ARCFLOW_DISABLE_LEGACY_DISCOVERY') { '1' } else {
+            [IO.Directory]::CreateDirectory((Join-Path $tmp $key)).FullName
         }
-        $pw = "`r`n[password]`r`n1=secret-one`r`n2=secret-two`r`n`r`n[passwordSort]`r`n1=3`r`n2=0`r`n`r`n[passwordCategories]`r`nlastId=1`r`n1=Work`r`n`r`n[passwordCategory]`r`n2=1`r`n"
-        [IO.File]::AppendAllText((Join-Path $tmp 'ArcFlow.ini'), $pw, (New-Object Text.UTF8Encoding($false)))
+        [Environment]::SetEnvironmentVariable($key, $value)
     }
-    $log = "[2026-01-01 00:00:00] C:\temp\demo.zip`n  结果: 成功`n  任务: TESTID1234 x`n  计时: 1`n  提交: 1`n  开始: 2`n  结束: 12`n  总耗时: 10`n  输入: C:\temp\demo.zip`n  产物: C:\temp\out\a.txt`n  - [0] 解压 <--> C:\temp\demo.zip`n  - 输出: 1 个文件 / 14 字节`n===== SmartZip log =====`n"
+    Copy-Item -LiteralPath $exe, $core, $cli -Destination $tmp
+    $iniPath = Join-Path $tmp 'ArcFlow.ini'
+    $outDir = Join-Path $tmp 'out'
+    New-Item -ItemType Directory -Path $outDir | Out-Null
+    $iniText = [IO.File]::ReadAllText((Join-Path $fixtures 'SmartZip416-fresh.ini'))
+    $iniText = [regex]::Replace($iniText, '(?m)^zipDir=.*$', { "zipDir=$engineDir" })
+    $iniText = [regex]::Replace($iniText, '(?m)^targetDir=.*$', { "targetDir=$outDir" })
+    $iniText = $iniText -replace '(?m)^(delIntermediate|delSource|delWhenHasPass|delAfterCopy|watchEnabled|winrarFallback|bsdtarFallback|resultNotify|autoUpdate|openFolderAfter)=.*$', '$1=0'
+    if ($iniText -notmatch '(?m)^delIntermediate=0\s*$') { throw 'Unsafe desktop fixture' }
+    [IO.File]::WriteAllText($iniPath, $iniText, [Text.UTF8Encoding]::new($false))
+    $pw = "`r`n[password]`r`n1=secret-one`r`n2=secret-two`r`n`r`n[passwordSort]`r`n1=3`r`n2=0`r`n`r`n[passwordCategories]`r`nlastId=1`r`n1=Work`r`n`r`n[passwordCategory]`r`n2=1`r`n"
+    [IO.File]::AppendAllText((Join-Path $tmp 'ArcFlow.ini'), $pw, (New-Object Text.UTF8Encoding($false)))
+    $demo = Join-Path $tmp 'demo.zip'
+    $log = "[2026-01-01 00:00:00] $demo`n  结果: 成功`n  任务: TESTID1234 x`n  计时: 1`n  提交: 1`n  开始: 2`n  结束: 12`n  总耗时: 10`n  输入: $demo`n  产物: $outDir\a.txt`n  - [0] 解压 <--> $demo`n  - 输出: 1 个文件 / 14 字节`n===== SmartZip log =====`n"
     [IO.File]::WriteAllText((Join-Path $tmp 'ArcFlow.log'), $log, (New-Object Text.UTF8Encoding($false)))
     $p = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList '--standalone' -WorkingDirectory $tmp -PassThru
     $window = $null
@@ -66,7 +109,7 @@ try {
     $taskNav.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 700
     $rowCond = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'C:\temp\demo.zip')
+        [System.Windows.Automation.AutomationElement]::NameProperty, $demo)
     $row = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $rowCond)
     if (!$row) { throw '任务列表未显示日志中的任务行' }
     $pwNavCond = New-Object System.Windows.Automation.AndCondition(
@@ -89,11 +132,11 @@ try {
     if (!$p.WaitForExit(4000)) { try { $p.Kill() } catch { } }
 
     # 预览窗口独立冒烟：读取 sample.zip 并显示 a.txt，然后点击智能解压。
-    $sampleZip = Join-Path $root 'tests\fixtures\sample.zip'
+    $sampleZip = Join-Path $fixtures 'fixtures\sample.zip'
     if (Test-Path -LiteralPath $sampleZip) {
         $previewZip = Join-Path $tmp 'sample.zip'
         Copy-Item -LiteralPath $sampleZip -Destination $previewZip -Force
-        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $previewZip) -WorkingDirectory $tmp -PassThru
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', ('"' + $previewZip + '"')) -WorkingDirectory $tmp -PassThru
         $previewReady = $false
         for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep -Milliseconds 250
@@ -167,11 +210,11 @@ try {
     }
 
     # 预览内层压缩包冒烟：nested.zip -> inner.zip -> deep.txt。
-    $nestedZipFixture = Join-Path $root 'tests\fixtures\nested.zip'
+    $nestedZipFixture = Join-Path $fixtures 'fixtures\nested.zip'
     if (Test-Path -LiteralPath $nestedZipFixture) {
         $nestedZip = Join-Path $tmp 'nested.zip'
         Copy-Item -LiteralPath $nestedZipFixture -Destination $nestedZip -Force
-        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $nestedZip) -WorkingDirectory $tmp -PassThru
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', ('"' + $nestedZip + '"')) -WorkingDirectory $tmp -PassThru
         for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep -Milliseconds 250
             $preview.Refresh()
@@ -198,11 +241,11 @@ try {
     }
 
     # 内嵌压缩包预览：zip 内的 polyglot.zip.mp4 应探测出内藏 ZIP 并显示 a.txt。
-    $embedFixture = Join-Path $root 'tests\fixtures\embedded-in-zip.zip'
+    $embedFixture = Join-Path $fixtures 'fixtures\embedded-in-zip.zip'
     if (Test-Path -LiteralPath $embedFixture) {
         $embedZip = Join-Path $tmp 'embedded-in-zip.zip'
         Copy-Item -LiteralPath $embedFixture -Destination $embedZip -Force
-        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $embedZip) -WorkingDirectory $tmp -PassThru
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', ('"' + $embedZip + '"')) -WorkingDirectory $tmp -PassThru
         for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep -Milliseconds 250
             $preview.Refresh()
@@ -225,11 +268,11 @@ try {
     }
 
     # 加密压缩包预览：应显示锁定状态和输入密码入口。
-    $hpFixture = Join-Path $root 'tests\fixtures\secret-header.7z'
+    $hpFixture = Join-Path $fixtures 'fixtures\secret-header.7z'
     if (Test-Path -LiteralPath $hpFixture) {
         $hpZip = Join-Path $tmp 'secret-header.7z'
         Copy-Item -LiteralPath $hpFixture -Destination $hpZip -Force
-        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', $hpZip) -WorkingDirectory $tmp -PassThru
+        $preview = Start-Process -FilePath (Join-Path $tmp 'ArcFlow.Settings.exe') -ArgumentList @('--preview', ('"' + $hpZip + '"')) -WorkingDirectory $tmp -PassThru
         for ($i = 0; $i -lt 40; $i++) {
             Start-Sleep -Milliseconds 250
             $preview.Refresh()
@@ -252,14 +295,13 @@ try {
         if (!$unlockBtn) { throw '加密预览缺少输入密码入口' }
         $unlockBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Start-Sleep -Milliseconds 700
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
         $pwEditCond = New-Object System.Windows.Automation.AndCondition(
             (New-Object System.Windows.Automation.PropertyCondition(
                 [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
                 [System.Windows.Automation.ControlType]::Edit)),
             (New-Object System.Windows.Automation.PropertyCondition(
                 [System.Windows.Automation.AutomationElement]::NameProperty, '密码')))
-        $pwEdit = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $pwEditCond)
+        $pwEdit = Find-ArcFlowDialogControl $preview $pwEditCond
         if (!$pwEdit) { throw '找不到预览密码输入框' }
         $pwEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ArcFlowPass!')
         $okCond = New-Object System.Windows.Automation.AndCondition(
@@ -268,7 +310,7 @@ try {
                 [System.Windows.Automation.ControlType]::Button)),
             (New-Object System.Windows.Automation.PropertyCondition(
                 [System.Windows.Automation.AutomationElement]::NameProperty, '确定')))
-        $okBtn = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $okCond)
+        $okBtn = Find-ArcFlowDialogControl $preview $okCond
         if (!$okBtn) { throw '找不到密码确认按钮' }
         $okBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         $unlockedItem = $null
@@ -315,8 +357,7 @@ try {
             [System.Windows.Automation.ControlType]::Button)),
         (New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::NameProperty, '重置')))
-    $confirm = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
-        [System.Windows.Automation.TreeScope]::Descendants, $confirmCond)
+    $confirm = Find-ArcFlowDialogControl $p $confirmCond
     if (!$confirm) { throw '找不到重置确认按钮' }
     $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 900
@@ -330,5 +371,9 @@ finally {
     foreach ($proc in @($p, $preview)) {
         if ($proc -and -not $proc.HasExited) { try { $proc.Kill() } catch { } }
     }
-    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($key in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnv[$key]) }
+    if ((Split-Path -Parent $tmp) -eq $parent -and (Split-Path -Leaf $tmp) -eq "af-ui-$id" -and
+        !((Get-Item -LiteralPath $tmp -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

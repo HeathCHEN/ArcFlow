@@ -5,23 +5,34 @@ param(
     [string]$Destination = (Join-Path $PSScriptRoot '..\build\7-zip-zstd'),
     [string]$Tag = 'v26.05-v1.5.7-R1',
     [string]$Asset = '7z26.05-zstd-x64.exe',
-    [string]$Sha256 = '430E398037520A52A35DEDF45472EB3EA62073B7BF53BFDD37D2B663F50F5530',
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Sha256 = '430E398037520A52A35DEDF45472EB3EA62073B7BF53BFDD37D2B663F50F5530',
     [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
 $Destination = [IO.Path]::GetFullPath($Destination)
+. (Join-Path $PSScriptRoot 'release-helpers.ps1')
+if ($Asset -notmatch '^[\w.-]+\.exe$' -or $Tag -notmatch '^v[\w.-]+$') { throw 'Invalid asset name or tag' }
+Assert-ArcFlowDirectory (Split-Path -Parent $Destination)
 
 function Get-BundledSevenZipVersion([string]$dir) {
     $exe = Join-Path $dir '7z.exe'
-    if (-not (Test-Path $exe)) { return $null }
-    try { return [version]((Get-Item $exe).VersionInfo.FileVersion.Split(' ')[0]) } catch { return $null }
+    if (-not (Test-Path -LiteralPath $exe)) { return $null }
+    try { $v = (Get-Item -LiteralPath $exe).VersionInfo; return [version]::new($v.FileMajorPart, $v.FileMinorPart) } catch { return $null }
 }
 
 $wanted = [version](($Tag -replace '^v', '') -replace '-.*$', '')
-if (-not $Force -and (Get-BundledSevenZipVersion $Destination) -eq $wanted -and
-    (Test-Path (Join-Path $Destination '7zG.exe')) -and (Test-Path (Join-Path $Destination '7zFM.exe'))) {
-    return $Destination
+if (Test-Path -LiteralPath $Destination) {
+    Assert-ArcFlowDirectory $Destination
+    if (!$Force -and (Get-BundledSevenZipVersion $Destination) -eq $wanted) {
+        try {
+            Assert-ArcFlowEngine $Destination
+            return $Destination
+        }
+        catch { Write-Warning "Ignoring incomplete cache: $_" }
+    }
+    # Preserve existing directories (including user-supplied ones) on refresh.
+    $Destination += '-' + [guid]::NewGuid().ToString('N')
 }
 
 $sevenZip = $null
@@ -43,8 +54,8 @@ try {
     $url = "https://github.com/mcmilk/7-Zip-zstd/releases/download/$Tag/$Asset"
     Write-Host "下载 7-Zip ZS：$url"
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $installer -TimeoutSec 300
-    $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
-    if ($Sha256 -and $hash -ne $Sha256) {
+    $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+    if ($hash -ne $Sha256) {
         throw "7-Zip ZS 安装包 SHA-256 不匹配：$hash"
     }
 
@@ -52,17 +63,17 @@ try {
     New-Item -ItemType Directory -Path $extract -Force | Out-Null
     & $sevenZip x $installer ("-o" + $extract) -y | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "解包 7-Zip ZS 失败（exit $LASTEXITCODE）" }
-    foreach ($name in @('7z.exe', '7zG.exe', '7zFM.exe', '7z.dll')) {
-        if (-not (Test-Path (Join-Path $extract $name))) { throw "解包结果缺少 $name" }
-    }
-
-    if (Test-Path $Destination) { Remove-Item $Destination -Recurse -Force }
-    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-    Copy-Item (Join-Path $extract '*') $Destination -Recurse -Force
-    Remove-Item (Join-Path $Destination 'Uninstall.exe') -Force -ErrorAction SilentlyContinue
-    Remove-Item (Join-Path $Destination 'descript.ion') -Force -ErrorAction SilentlyContinue
+    Assert-ArcFlowEngine $extract
+    if ((Get-BundledSevenZipVersion $extract) -ne $wanted) { throw 'Unexpected 7-Zip ZS version' }
+    New-Item -ItemType Directory -Path $Destination | Out-Null
+    Get-ChildItem -LiteralPath $extract -Force | Where-Object { $_.Name -notin 'Uninstall.exe', 'descript.ion' } |
+        Copy-Item -Destination $Destination -Recurse -Force
+    Assert-ArcFlowEngine $Destination
     Write-Host ("7-Zip ZS 已就绪：" + (Get-Item (Join-Path $Destination '7z.exe')).VersionInfo.FileVersion + " → $Destination")
     return $Destination
 } finally {
-    Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue
+    if ([IO.Path]::GetDirectoryName($temp) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        (Split-Path $temp -Leaf) -match '^7z-zstd-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

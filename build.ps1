@@ -1,95 +1,117 @@
-param(
+﻿param(
     [switch]$NoRun,
     [switch]$NoPackage,
     [string]$Version = '',
-    [string]$SevenZipSource = ''
+    [string]$SevenZipSource = '',
+    [string]$OutputRoot = $PSScriptRoot,
+    [switch]$StrictTests
 )
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = $PSScriptRoot
+. (Join-Path $root 'tools\release-helpers.ps1')
+$OutputRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputRoot)
+Assert-ArcFlowDirectory $OutputRoot
 $framework = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework\v4.0.30319'
 $csc = Join-Path $framework 'csc.exe'
-if (!(Test-Path $csc)) { throw "csc.exe not found: $csc" }
-if (!$Version) {
-    $infoPath = Join-Path $root 'src\ArcFlow.Cli\AssemblyInfo.cs'
-    $infoText = Get-Content -LiteralPath $infoPath -Raw -Encoding UTF8
-    $m = [regex]::Match($infoText, 'AssemblyInformationalVersion\("([^"]+)"\)')
-    if (!$m.Success) { throw "无法从 $infoPath 读取版本号" }
-    $Version = $m.Groups[1].Value
+if (!(Test-Path -LiteralPath $csc)) { throw "csc.exe not found: $csc" }
+$info = Get-Content -LiteralPath (Join-Path $root 'src\ArcFlow.Cli\AssemblyInfo.cs') -Raw -Encoding UTF8
+$assemblyVersion = [regex]::Match($info, 'AssemblyInformationalVersion\("([^"]+)"\)').Groups[1].Value
+if ($assemblyVersion -notmatch '^\d+(?:\.\d+){2,3}(?:[-+][A-Za-z0-9.-]+)?$' -or ($Version -and $Version -cne $assemblyVersion)) {
+    throw "Invalid or inconsistent version: $Version / $assemblyVersion"
 }
-$artifacts = Join-Path $root 'artifacts'
-if (Test-Path -LiteralPath $artifacts) { Remove-Item -LiteralPath $artifacts -Recurse -Force }
-New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
-$appDir = Join-Path $root 'src\ArcFlow.App'
-$icon = Join-Path $appDir 'Resources\ico.ico'
-$coreDll = Join-Path $artifacts 'ArcFlow.Core.dll'
-$coreFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Core') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
-& $csc /nologo /target:library /optimize+ /codepage:65001 "/out:$coreDll" /r:System.dll /r:System.Core.dll /r:Microsoft.VisualBasic.dll @coreFiles
-if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Core build failed' }
-$cliExe = Join-Path $artifacts 'ArcFlow.exe'
-$cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
-$cliArgs = @(
-    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$cliExe",
-    "/win32icon:$icon",
-    '/r:System.dll', '/r:System.Core.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$coreDll"
-) + $cliFiles
-& $csc @cliArgs
-if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
-$settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'
-$uiFiles = @(Get-ChildItem -LiteralPath (Join-Path $appDir 'UI') -Filter '*.cs' -File | ForEach-Object FullName)
-$settingsArgs = @(
-    '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsExe",
-    "/win32icon:$icon",
-    "/resource:$icon,ArcFlow.ico",
-    "/resource:$(Join-Path $appDir 'UI\SettingsStyles.xaml'),SettingsStyles.xaml",
-    "/resource:$(Join-Path $appDir 'UI\SettingsControls.xaml'),SettingsControls.xaml",
-    "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.txt'),ReleaseNotes.txt",
-    "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.en.txt'),ReleaseNotes.en.txt",
-    "/resource:$(Join-Path $appDir 'UI\LocalizationStrings.tsv'),LocalizationStrings.tsv",
-    "/resource:$(Join-Path $appDir 'UI\LocalizationExtra.tsv'),LocalizationExtra.tsv",
-    "/r:$(Join-Path $framework 'WPF\WindowsBase.dll')",
-    "/r:$(Join-Path $framework 'WPF\PresentationCore.dll')",
-    "/r:$(Join-Path $framework 'WPF\PresentationFramework.dll')",
-    "/r:$(Join-Path $framework 'System.Xaml.dll')", '/r:System.Windows.Forms.dll',
-    "/r:$coreDll"
-) + $uiFiles
-& $csc @settingsArgs
-if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.App build failed' }
-$testExe = Join-Path $artifacts 'ArcFlow.Tests.exe'
-$testFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\ArcFlow.Tests') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
-& $csc /nologo /target:exe /optimize+ /codepage:65001 "/out:$testExe" /r:System.dll /r:System.Core.dll "/r:$coreDll" @testFiles
-if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Tests build failed' }
-
+$Version = $assemblyVersion
 if (!$NoPackage) {
+    $releases = Join-Path $OutputRoot 'Releases'
+    Assert-ArcFlowDirectory $releases
+    $null = Get-ArcFlowLatest $releases
+    $null = & (Join-Path $root 'tools\get-release-notes.ps1') -Version $Version
+}
+$runId = [guid]::NewGuid().ToString('N')
+$stage = Join-Path $OutputRoot ".build-$runId"
+$artifacts = Join-Path $stage 'artifacts'
+New-Item -ItemType Directory -Path $artifacts | Out-Null
+$oldFixtures = $env:ARCFLOW_FIXTURES
+$oldEngine = $env:ARCFLOW_TEST_7Z
+try {
+    $appDir = Join-Path $root 'src\ArcFlow.App'
+    $icon = Join-Path $appDir 'Resources\ico.ico'
+    $coreDll = Join-Path $artifacts 'ArcFlow.Core.dll'
+    $coreFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Core') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
+    & $csc /nologo /target:library /optimize+ /codepage:65001 "/out:$coreDll" /r:System.dll /r:System.Core.dll /r:Microsoft.VisualBasic.dll @coreFiles
+    if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Core build failed' }
+    $cliExe = Join-Path $artifacts 'ArcFlow.exe'
+    $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
+    $cliArgs = @(
+        '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$cliExe",
+        "/win32icon:$icon",
+        '/r:System.dll', '/r:System.Core.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$coreDll"
+    ) + $cliFiles
+    & $csc @cliArgs
+    if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
+    $settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'
+    $uiFiles = @(Get-ChildItem -LiteralPath (Join-Path $appDir 'UI') -Filter '*.cs' -File | ForEach-Object FullName)
+    $settingsArgs = @(
+        '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsExe",
+        "/win32icon:$icon",
+        "/resource:$icon,ArcFlow.ico",
+        "/resource:$(Join-Path $appDir 'UI\SettingsStyles.xaml'),SettingsStyles.xaml",
+        "/resource:$(Join-Path $appDir 'UI\SettingsControls.xaml'),SettingsControls.xaml",
+        "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.txt'),ReleaseNotes.txt",
+        "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.en.txt'),ReleaseNotes.en.txt",
+        "/resource:$(Join-Path $appDir 'UI\LocalizationStrings.tsv'),LocalizationStrings.tsv",
+        "/resource:$(Join-Path $appDir 'UI\LocalizationExtra.tsv'),LocalizationExtra.tsv",
+        "/r:$(Join-Path $framework 'WPF\WindowsBase.dll')",
+        "/r:$(Join-Path $framework 'WPF\PresentationCore.dll')",
+        "/r:$(Join-Path $framework 'WPF\PresentationFramework.dll')",
+        "/r:$(Join-Path $framework 'System.Xaml.dll')", '/r:System.Windows.Forms.dll',
+        "/r:$coreDll"
+    ) + $uiFiles
+    & $csc @settingsArgs
+    if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.App build failed' }
+    $testExe = Join-Path $artifacts 'ArcFlow.Tests.exe'
+    $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests\ArcFlow.Tests') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
+    $testArgs = @('/nologo', '/target:exe', '/optimize+', '/codepage:65001', "/out:$testExe",
+        '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll',
+        '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Web.Extensions.dll',
+        "/r:$(Join-Path $framework 'WPF\WindowsBase.dll')",
+        "/r:$(Join-Path $framework 'WPF\PresentationCore.dll')",
+        "/r:$(Join-Path $framework 'WPF\PresentationFramework.dll')",
+        "/r:$(Join-Path $framework 'System.Xaml.dll')", "/r:$coreDll", "/r:$cliExe", "/r:$settingsExe") + $testFiles
+    & $csc @testArgs
+    if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Tests build failed' }
+
+    # Only refresh these outputs. Run the tests from fresh binaries, never from a used portable directory.
+    $published = Join-Path $OutputRoot 'artifacts'
+    Assert-ArcFlowDirectory $published
+    foreach ($file in 'ArcFlow.Core.dll', 'ArcFlow.exe', 'ArcFlow.Settings.exe', 'ArcFlow.Tests.exe') {
+        $dest = Join-Path $published $file
+        $copy = Join-Path $stage $file
+        [IO.File]::Copy((Join-Path $artifacts $file), $copy)
+        if ([IO.File]::Exists($dest)) {
+            if ([IO.File]::GetAttributes($dest) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked artifact: $dest" }
+            [IO.File]::Replace($copy, $dest, "$copy.old")
+        } else { [IO.File]::Move($copy, $dest) }
+    }
+    Write-Host "Artifacts: $published"
+    if (!$oldFixtures) { $env:ARCFLOW_FIXTURES = Join-Path $root 'tests' }
+    if (!$NoRun) {
+        $testArgs = @('pure')
+        if (!$NoPackage -or $StrictTests) { $testArgs += '--strict' }
+        & $testExe @testArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Pure regression failed' }
+    }
+    if ($NoPackage) { return }
+
     if (!$SevenZipSource) {
-        $fetcher = Join-Path $root 'tools\get-7zip-zstd.ps1'
-        if (!(Test-Path -LiteralPath $fetcher)) { throw "缺少 7-Zip ZS 准备脚本：$fetcher" }
-        try { $SevenZipSource = & $fetcher | Select-Object -Last 1 }
-        catch { throw ("准备 7-Zip ZS 失败：" + $_.Exception.Message + "；可用 -SevenZipSource 指定包含 7z.exe 的目录。") }
+        $SevenZipSource = & (Join-Path $root 'tools\get-7zip-zstd.ps1') -Destination (Join-Path $OutputRoot 'build\7-zip-zstd')
     }
-    if (!$SevenZipSource -or !(Test-Path -LiteralPath (Join-Path $SevenZipSource '7z.exe'))) {
-        throw "7-Zip 目录无效（缺少 7z.exe）：$SevenZipSource"
+    $SevenZipSource = (Get-Item -LiteralPath $SevenZipSource -ErrorAction Stop).FullName
+    Assert-ArcFlowEngine $SevenZipSource -FilesOnly
+    if ($stage.StartsWith($SevenZipSource.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The engine directory cannot contain the staging directory'
     }
-    $releases = Join-Path $root 'Releases'
-    New-Item -ItemType Directory -Path $releases -Force | Out-Null
-    $latest = Join-Path $releases 'latest'
-    if (Test-Path -LiteralPath $latest) {
-        $latestItem = Get-Item -LiteralPath $latest -Force
-        if ($latestItem.LinkType) { [IO.Directory]::Delete($latest, $false) }
-        else { Remove-Item -LiteralPath $latest -Recurse -Force }
-    }
-    $package = Join-Path $releases ("ArcFlow_" + $Version)
-    $preservedDir = Join-Path ([IO.Path]::GetTempPath()) ("arcflow-state-" + [guid]::NewGuid().ToString('N'))
-    if (Test-Path -LiteralPath $package) {
-        $preservedFiles = @(Get-ChildItem -LiteralPath $package -File | Where-Object {
-            $_.Name -match '^(ArcFlow|SmartZip)\.ini($|\.)|^(ArcFlow|SmartZip)\.log$|^(log|cmdLog)\.txt$'
-        })
-        if ($preservedFiles.Count -gt 0) {
-            New-Item -ItemType Directory -Path $preservedDir -Force | Out-Null
-            foreach ($f in $preservedFiles) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $preservedDir $f.Name) -Force }
-        }
-        Remove-Item -LiteralPath $package -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $package -Force | Out-Null
+    $package = Join-Path $stage 'package'
+    New-Item -ItemType Directory -Path $package | Out-Null
     foreach ($name in @('ArcFlow.exe', 'ArcFlow.Settings.exe', 'ArcFlow.Core.dll')) {
         Copy-Item -LiteralPath (Join-Path $artifacts $name) -Destination (Join-Path $package $name) -Force
     }
@@ -120,39 +142,54 @@ if (!$NoPackage) {
         }
         [IO.File]::WriteAllText((Join-Path $package $name), $text, (New-Object System.Text.UTF8Encoding($false)))
     }
-    if ($SevenZipSource) {
-        $dest7 = Join-Path $package '7-zip'
-        Copy-Item -LiteralPath $SevenZipSource -Destination $dest7 -Recurse -Force
-        Remove-Item -LiteralPath (Join-Path $dest7 'Uninstall.exe') -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path $dest7 'descript.ion') -Force -ErrorAction SilentlyContinue
-    }
+    $dest7 = Join-Path $package '7-zip'
+    New-Item -ItemType Directory -Path $dest7 | Out-Null
+    Get-ChildItem -LiteralPath $SevenZipSource -Force | Where-Object { $_.Name -notin 'Uninstall.exe', 'descript.ion' } |
+        Copy-Item -Destination $dest7 -Recurse -Force
     $tarSource = Join-Path ([Environment]::GetFolderPath('Windows')) 'System32\tar.exe'
     if (Test-Path -LiteralPath $tarSource) {
         Copy-Item -LiteralPath $tarSource -Destination (Join-Path $package 'tar.exe') -Force
     } else {
         Write-Warning '未找到系统 tar.exe，bsdtar 兜底将依赖用户本机。'
     }
-    $zipPath = Join-Path $releases ("ArcFlow_" + $Version + ".zip")
-    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+    $zipPath = Join-Path $stage "ArcFlow_$Version.zip"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::CreateFromDirectory($package, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-    if (Test-Path -LiteralPath $preservedDir) {
-        foreach ($f in Get-ChildItem -LiteralPath $preservedDir -File) {
-            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $package $f.Name) -Force
+    [IO.Compression.ZipFile]::CreateFromDirectory($package, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+    $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+    if (!$NoRun) {
+        $unpacked = Join-Path $stage 'verify'
+        [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $unpacked)
+        foreach ($file in 'ArcFlow.exe', 'ArcFlow.Core.dll', 'ArcFlow.Settings.exe', 'ArcFlow-default.ini.template',
+            'ArcFlow-Agent.md', 'README.md', 'LICENSE', '功能说明.md', '使用说明.txt', '更新说明.txt') {
+            if (!(Test-Path -LiteralPath (Join-Path $unpacked $file) -PathType Leaf)) { throw "Missing in ZIP: $file" }
         }
-        Remove-Item -LiteralPath $preservedDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (Get-ChildItem -LiteralPath $unpacked -Force | Where-Object { $_.Name -match '\.(ini|log)$|^ArcFlow\.Tests\.exe$' }) {
+            throw 'Unexpected user state or test executable in ZIP'
+        }
+        $bundled = Join-Path $unpacked '7-zip'
+        Assert-ArcFlowEngine $bundled
+        $env:ARCFLOW_TEST_7Z = Join-Path $bundled '7z.exe'
+        & $env:ARCFLOW_TEST_7Z t -y $zipPath | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Bundled engine failed ZIP integrity check' }
+        # The test host copies the CLI and Core from this exact unzipped package to disposable sandboxes.
+        Copy-Item -LiteralPath $testExe -Destination $unpacked
+        & (Join-Path $unpacked 'ArcFlow.Tests.exe') engine --strict
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged CLI / 7-Zip ZS regression failed' }
+        if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $hash) { throw 'ZIP changed during verification' }
     }
-    New-Item -ItemType Junction -Path $latest -Target $package | Out-Null
-    Write-Host "版本: $Version"
-    Write-Host "构建中间产物（含测试程序）: $artifacts"
-    Write-Host "发布目录: $package"
-    Write-Host "最新版链接: $latest -> $package"
-    Write-Host "程序入口: $(Join-Path $latest 'ArcFlow.exe')"
-    Write-Host "压缩包: $zipPath"
-    Write-Host ("SHA256: " + (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash)
+    $result = Publish-ArcFlowPackage $releases $package $zipPath $Version -Accepted:(!$NoRun)
+    Write-Host "Package: $($result.Package)"
+    Write-Host "ZIP: $($result.Zip)"
+    Write-Host "SHA256: $hash"
+    if ($result.Accepted) { Write-Host "PASS latest -> $($result.Package)" }
+    else { Write-Warning 'SKIP package acceptance (-NoRun). latest unchanged.' }
 }
-
-if (!$NoRun) {
-    & $testExe
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+finally {
+    $env:ARCFLOW_FIXTURES = $oldFixtures
+    $env:ARCFLOW_TEST_7Z = $oldEngine
+    if ([IO.Path]::GetFullPath($stage) -eq (Join-Path $OutputRoot ".build-$runId") -and
+        (Split-Path -Parent $stage) -eq $OutputRoot.TrimEnd('\') -and
+        !((Get-Item -LiteralPath $stage -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
