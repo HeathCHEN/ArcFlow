@@ -540,7 +540,10 @@ namespace ArcFlow.Core.Archives
                 }
                 else if (current != null && line.StartsWith("Modified = ", StringComparison.Ordinal))
                 {
-                    current.Time = line.Substring(11).Trim();
+                    var time = line.Substring(11).Trim();
+                    // 7-Zip 26 includes 100ns fractions; keep the legacy second precision contract.
+                    var normalized = Regex.Match(time, @"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)?$");
+                    current.Time = normalized.Success ? normalized.Groups[1].Value : time;
                 }
             }
             if (current != null && current.Path != "") data.Entries.Add(current);

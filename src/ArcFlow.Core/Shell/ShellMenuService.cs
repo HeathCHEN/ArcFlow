@@ -54,8 +54,7 @@ namespace ArcFlow.Core.Shell
 
         public static string NormalizeLabel(string value, int index)
         {
-            value = value ?? "";
-            if (Items[index].Key == "panelName" && value == "打开SmartZip控制面板") value = Items[index].Label;
+            value = (value ?? "").Replace("SmartZip", "ArcFlow");
             return value.Trim() == "" ? DefaultLabels[index] : value;
         }
 

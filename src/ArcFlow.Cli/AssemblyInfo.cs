@@ -1,5 +1,6 @@
 using System.Reflection;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ArcFlow.Tests")]
 [assembly: AssemblyTitle("ArcFlow")]
 [assembly: AssemblyDescription("ArcFlow CLI / task host")]
 [assembly: AssemblyProduct("ArcFlow")]

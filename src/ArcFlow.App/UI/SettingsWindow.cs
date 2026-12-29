@@ -2697,6 +2697,11 @@ namespace ArcFlow.Settings
                     if (IsPasswordReadErrorStatus(status.Text))
                         SetStatus("");
                     break;
+                case "watch-busy":
+                    watchStatus.Text = Localization.T(data[1]);
+                    break;
+                case "watch-idle":
+                    break;
                 case "watch-status":
                     watchStatus.Text = Localization.T(data[1]);
                     // 修正监视文件夹后，「监视文件夹不存在」的旧提示会一直留在上方状态条；

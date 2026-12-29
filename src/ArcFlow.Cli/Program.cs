@@ -351,7 +351,7 @@ namespace ArcFlow.Cli
                 }
                 // Keep the clicked path for Core to revalidate under its lock. In
                 // particular a missing first volume must not become another input.
-                var request = cli.Extraction(config, group.Selected[0]);
+                var request = cli.Extraction(config, group.Selected);
                 planned[group.First] = i;
                 planned[request.SourcePath] = i;
                 requests.Add(request);

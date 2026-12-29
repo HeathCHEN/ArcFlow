@@ -225,6 +225,19 @@ namespace ArcFlow.Cli
 
         internal ExtractionRequest Extraction(ConfigSnapshot config, string source)
         {
+            return Extraction(config, source, new[] { source });
+        }
+
+        internal ExtractionRequest Extraction(ConfigSnapshot config, System.Collections.Generic.IEnumerable<string> selected)
+        {
+            var list = new List<string>(selected);
+            var request = Extraction(config, list[0]);
+            request.SelectedSources = list;
+            return request;
+        }
+
+        private ExtractionRequest Extraction(ConfigSnapshot config, string source, System.Collections.Generic.IEnumerable<string> selected)
+        {
             var target = Get("output", config.ResolvePath("targetDir"));
             if (target == "source" || !Directory.Exists(target)) target = Path.GetDirectoryName(source);
             var nested = (config.GetBool("nesting") ? Nested.Single : Nested.Off)
@@ -236,6 +249,7 @@ namespace ArcFlow.Cli
             return new ExtractionRequest
             {
                 Config = config, SourcePath = source, OutputDir = target,
+                SelectedSources = new List<string>(selected),
                 Layout = Get("layout", Flag("folder", config.GetBool("extractToSameNameFolder")) ? "archive-name" : "smart"),
                 FolderName = Get("folder-name"), Password = Get("password"), CodePage = Get("code-page"),
                 SevenZipExe = Path.Combine(config.ResolvePath("zipDir"), "7z.exe"),

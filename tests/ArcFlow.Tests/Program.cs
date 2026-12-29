@@ -202,6 +202,7 @@ namespace ArcFlow.Tests
             if (!engineReady) return;
             RunCase(TestWatchServiceCore, "sample.zip", "secret-aes.zip", "split");
             RunCase(TestFallbackExtraction, "sample-rar5.rar");
+            RunRepair("PreviewEngine");
             if (!cliReady) return;
             RunCase(TestCliDetect, "sample.zip", "nested.zip", "polyglot.zip.mp4", "secret-aes.zip", "split");
             RunCase(TestCliExtract, "cleanup.zip", "mojibake.zip", "multi.zip", "nested.zip", "onedir.zip", "sample.zip", "secret-aes.zip", "secret-zipcrypto.zip", "split");
@@ -664,11 +665,11 @@ namespace ArcFlow.Tests
             Check("cli plan blocked group", r.Out.Contains("\"first\":\"" + missing.Replace("\\", "\\\\") + "\",\"firstExists\":true,\"kind\":\"rar-part\",\"selectedCount\":1,\"volumeCount\":3,\"isFirstSelected\":true,\"missing\":[\"part.part3.rar\"],\"zero\":[],\"setBytes\":3072,\"expectedTasks\":0"));
             Check("cli plan result file", File.Exists(resultPath) && File.ReadAllText(resultPath, Encoding.UTF8).TrimEnd('\n') == r.Out.TrimEnd('\n'));
             r = RunCli("plan", "--bad=x", sample);
-            Check("cli plan invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"));
+            Check("cli plan invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--bad=x"));
             r = RunCli("plan", Path.Combine(tmpDir, "missing.zip"));
-            Check("cli plan missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("cli plan missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             r = RunCli("plan");
-            Check("cli plan no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("cli plan no input", r.Exit == 2 && r.Err.Contains("ArcFlow: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -887,13 +888,13 @@ namespace ArcFlow.Tests
             Check("x mojibake off keeps garbled", r.Exit == 0 && files31.Length == 1 && files31[0] != "中文.txt" && MojibakeService.IsGarbledName(files31[0]), "exit=" + r.Exit + " files=" + string.Join(",", files31));
 
             r = RunProcess(exe7, appDir7, "x", "--as-ext=.bad.ext.extra", Path.Combine(fx, "cleanup.zip"));
-            Check("x invalid as-ext", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的扩展名：bad.ext.extra"));
+            Check("x invalid as-ext", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的扩展名：bad.ext.extra"));
             r = RunProcess(exe7, appDir7, "x", "--exclude-ext=a/b", Path.Combine(fx, "cleanup.zip"));
-            Check("x invalid exclude-ext", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的扩展名：a/b"));
+            Check("x invalid exclude-ext", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的扩展名：a/b"));
             r = RunProcess(exe7, appDir7, "x", "--rename-ext=bad", Path.Combine(fx, "cleanup.zip"));
-            Check("x invalid rename-ext", r.Exit == 2 && r.Err.Contains("SmartZip: --rename-ext 用法：旧后缀:新后缀。"));
+            Check("x invalid rename-ext", r.Exit == 2 && r.Err.Contains("ArcFlow: --rename-ext 用法：旧后缀:新后缀。"));
             r = RunProcess(exe7, appDir7, "x", "--exclude-name=a*b", Path.Combine(fx, "cleanup.zip"));
-            Check("x invalid exclude-name", r.Exit == 2 && r.Err.Contains("SmartZip: --exclude-name 需要文件名中的普通文字。"));
+            Check("x invalid exclude-name", r.Exit == 2 && r.Err.Contains("ArcFlow: --exclude-name 需要文件名中的普通文字。"));
 
             // Task log writing and logMax trimming.
             var appDir5 = Path.Combine(tmpDir, "app5");
@@ -945,11 +946,11 @@ namespace ArcFlow.Tests
             Check("xhere direct to source", r.Exit == 0 && File.Exists(Path.Combine(hereDir, "a.txt")) && r.Out.Contains("\"status\":\"ok\""), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFiles(hereDir).Select(Path.GetFileName)));
 
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));
-            Check("x missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
+            Check("x missing output dir", r.Exit == 2 && r.Err.Contains("ArcFlow: 输出文件夹不存在："));
             r = RunProcess(exe, appDir, "x", "--layout=bad", "--output=" + out1, Path.Combine(fx, "sample.zip"));
-            Check("x invalid layout choice", r.Exit == 2 && r.Err.Contains("SmartZip: --layout 可选值：smart|archive-name|archive-file-name|direct"), "exit=" + r.Exit + " err=" + r.Err);
+            Check("x invalid layout choice", r.Exit == 2 && r.Err.Contains("ArcFlow: --layout 可选值：smart|archive-name|archive-file-name|direct"), "exit=" + r.Exit + " err=" + r.Err);
             r = RunProcess(exe, appDir, "x", "--output=" + out1, Path.Combine(tmpDir, "missing.zip"));
-            Check("x missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("x missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -1029,13 +1030,13 @@ namespace ArcFlow.Tests
             Check("cli detect existing result rejected", r.Exit == 2 && r.Err.Contains("--result 需要尚不存在的 .json 绝对路径，且父目录须已存在。") && r.Out == "", "exit=" + r.Exit + " err=" + r.Err);
 
             r = RunCli("detect", Path.Combine(tmpDir, "missing.zip"));
-            Check("cli detect missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在：") && r.Out == "", "exit=" + r.Exit + " err=" + r.Err);
+            Check("cli detect missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在：") && r.Out == "", "exit=" + r.Exit + " err=" + r.Err);
 
             r = RunCli("detect", "--bad=x", zip);
-            Check("cli detect invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"), "exit=" + r.Exit + " err=" + r.Err);
+            Check("cli detect invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--bad=x"), "exit=" + r.Exit + " err=" + r.Err);
 
             r = RunCli("detect");
-            Check("cli detect no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"), "exit=" + r.Exit + " err=" + r.Err);
+            Check("cli detect no input", r.Exit == 2 && r.Err.Contains("ArcFlow: 缺少输入路径或输入路径不存在。"), "exit=" + r.Exit + " err=" + r.Err);
 
             // Partial split group => exit 1 + status partial.
             var splitDir = Path.Combine(tmpDir, "split");
@@ -1173,17 +1174,17 @@ namespace ArcFlow.Tests
             Check("a volume split", r.Exit == 0 && File.Exists(Path.Combine(outDir, "vol.7z.001")) && volumeFiles.Length >= 2 && r.Out.Contains("vol.7z.001"), "exit=" + r.Exit + " files=" + string.Join(",", volumeFiles) + " out=" + r.Out);
 
             r = RunProcess(exe, srcDir, "a", "--format=rar", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
-            Check("a invalid format", r.Exit == 2 && r.Err.Contains("SmartZip: --format 可选值：zip|7z|tar"));
+            Check("a invalid format", r.Exit == 2 && r.Err.Contains("ArcFlow: --format 可选值：zip|7z|tar"));
             r = RunProcess(exe, srcDir, "a", "--level=10", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
-            Check("a invalid level", r.Exit == 2 && r.Err.Contains("SmartZip: --level 需要 0 到 9 的整数。"));
+            Check("a invalid level", r.Exit == 2 && r.Err.Contains("ArcFlow: --level 需要 0 到 9 的整数。"));
             r = RunProcess(exe, srcDir, "a", "--threads=65", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
-            Check("a invalid threads", r.Exit == 2 && r.Err.Contains("SmartZip: --threads 需要 0 到 64 的整数。"));
+            Check("a invalid threads", r.Exit == 2 && r.Err.Contains("ArcFlow: --threads 需要 0 到 64 的整数。"));
             r = RunProcess(exe, srcDir, "a", "--volume=bad", "--output=" + outDir, Path.Combine(srcDir, "a.txt"));
-            Check("a invalid volume", r.Exit == 2 && r.Err.Contains("SmartZip: --volume 需要类似 100m、1g 的大小"));
+            Check("a invalid volume", r.Exit == 2 && r.Err.Contains("ArcFlow: --volume 需要类似 100m、1g 的大小"));
             r = RunProcess(exe, srcDir, "a", "--output=" + Path.Combine(tmpDir, "no-out"), Path.Combine(srcDir, "a.txt"));
-            Check("a missing output dir", r.Exit == 2 && r.Err.Contains("SmartZip: 输出文件夹不存在："));
+            Check("a missing output dir", r.Exit == 2 && r.Err.Contains("ArcFlow: 输出文件夹不存在："));
             r = RunProcess(exe, srcDir, "a", "--output=" + outDir, Path.Combine(tmpDir, "missing.txt"));
-            Check("a missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("a missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -1218,11 +1219,11 @@ namespace ArcFlow.Tests
             r = RunProcess(exe, appDir, "list", missFirst);
             Check("cli list missing split", r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"") && r.Out.Contains("\"errors\":[{\"path\":\"" + missFirst.Replace("\\", "\\\\") + "\",\"message\":\"缺少分卷：part.part3.rar\"}]") && !r.Out.Contains("\"listing\""), "exit=" + r.Exit + " out=" + r.Out);
             r = RunProcess(exe, appDir, "list", "--limit=1000001", sample);
-            Check("cli list invalid limit", r.Exit == 2 && r.Err.Contains("SmartZip: --limit 需要 0 到 1000000 的整数（0 表示不限制）。"));
+            Check("cli list invalid limit", r.Exit == 2 && r.Err.Contains("ArcFlow: --limit 需要 0 到 1000000 的整数（0 表示不限制）。"));
             r = RunProcess(exe, appDir, "list", "--bad=x", sample);
-            Check("cli list invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"));
+            Check("cli list invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--bad=x"));
             r = RunProcess(exe, appDir, "list", Path.Combine(tmpDir, "missing.zip"));
-            Check("cli list missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("cli list missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -1252,13 +1253,13 @@ namespace ArcFlow.Tests
             r = RunProcess(exe, tmpDir, "copy", "--to=" + dst, Path.Combine(src, "dir"));
             Check("cli copy folder conflict", r.Exit == 0 && File.Exists(Path.Combine(dst, "dir_1", "d.txt")));
             r = RunProcess(exe, tmpDir, "copy", srcA);
-            Check("cli copy missing to", r.Exit == 2 && r.Err.Contains("SmartZip: copy 需要 --to=目标文件夹。"));
+            Check("cli copy missing to", r.Exit == 2 && r.Err.Contains("ArcFlow: copy 需要 --to=目标文件夹。"));
             r = RunProcess(exe, tmpDir, "copy", "--to=relative", srcA);
-            Check("cli copy invalid to", r.Exit == 2 && r.Err.Contains("SmartZip: --to 需要绝对文件夹路径。"));
+            Check("cli copy invalid to", r.Exit == 2 && r.Err.Contains("ArcFlow: --to 需要绝对文件夹路径。"));
             r = RunProcess(exe, tmpDir, "copy", "--to=" + dst, Path.Combine(tmpDir, "missing.txt"));
-            Check("cli copy missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("cli copy missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             r = RunProcess(exe, tmpDir, "copy", "--to=" + dst);
-            Check("cli copy no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("cli copy no input", r.Exit == 2 && r.Err.Contains("ArcFlow: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -1314,13 +1315,13 @@ namespace ArcFlow.Tests
             Check("cli t missing split", r.Exit == 1 && r.Out.Contains("\"ok\":false,\"reason\":\"缺少分卷：part.part3.rar\"") && r.Out.Contains("\"volumes\":3"), "exit=" + r.Exit + " out=" + r.Out);
 
             r = RunProcess(exe, appDir, "t", "--mojibake=off", Path.Combine(fx, "sample.zip"));
-            Check("cli t invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--mojibake=off"));
+            Check("cli t invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--mojibake=off"));
             r = RunProcess(exe, appDir, "t", Path.Combine(tmpDir, "missing.zip"));
-            Check("cli t missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("cli t missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             r = RunProcess(exe, appDir, "t", "--result=" + Path.Combine(tmpDir, "tmiss.json"), Path.Combine(tmpDir, "missing.zip"));
-            Check("cli t missing input with result", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("cli t missing input with result", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             r = RunProcess(exe, appDir, "t");
-            Check("cli t no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("cli t no input", r.Exit == 2 && r.Err.Contains("ArcFlow: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -1328,17 +1329,17 @@ namespace ArcFlow.Tests
         {
             var tmpDir = Path.GetDirectoryName(TempPath("x"));
             var r = RunCli("preview", "--bad=x", Path.Combine(FixtureDir, "fixtures", "sample.zip"));
-            Check("cli preview invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"), "exit=" + r.Exit + " err=" + r.Err);
+            Check("cli preview invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--bad=x"), "exit=" + r.Exit + " err=" + r.Err);
             r = RunCli("preview", Path.Combine(tmpDir, "missing.zip"));
-            Check("cli preview missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("cli preview missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             r = RunCli("preview");
-            Check("cli preview no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("cli preview no input", r.Exit == 2 && r.Err.Contains("ArcFlow: 缺少输入路径或输入路径不存在。"));
             r = RunCli("xto");
-            Check("cli xto no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("cli xto no input", r.Exit == 2 && r.Err.Contains("ArcFlow: 缺少输入路径或输入路径不存在。"));
             r = RunCli("xto", Path.Combine(tmpDir, "missing.zip"));
-            Check("cli xto missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("cli xto missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             r = RunCli("xto", "--bad");
-            Check("cli xto invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad"));
+            Check("cli xto invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--bad"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -1362,11 +1363,11 @@ namespace ArcFlow.Tests
             Check("cli o compresses nonarchive", r.Exit == 0 && File.Exists(zip) && r.Out.Contains("\"command\":\"o\"") && r.Out.Contains("\"status\":\"ok\"") && r.Out.Contains("plain.zip"), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
             Check("cli o result file", File.Exists(res) && File.ReadAllText(res, Encoding.UTF8) == r.Out);
             r = RunProcess(exe, work, "o", "--bad=x", plain);
-            Check("cli o invalid option", r.Exit == 2 && r.Err.Contains("SmartZip: 无效的命令参数：--bad=x"));
+            Check("cli o invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--bad=x"));
             r = RunProcess(exe, work, "o", Path.Combine(work, "missing.txt"));
-            Check("cli o missing input", r.Exit == 2 && r.Err.Contains("SmartZip: 输入路径不存在："));
+            Check("cli o missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
             r = RunProcess(exe, work, "o");
-            Check("cli o no input", r.Exit == 2 && r.Err.Contains("SmartZip: 缺少输入路径或输入路径不存在。"));
+            Check("cli o no input", r.Exit == 2 && r.Err.Contains("ArcFlow: 缺少输入路径或输入路径不存在。"));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
