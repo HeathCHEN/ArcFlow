@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Execution;
@@ -237,19 +238,15 @@ namespace ArcFlow.Core.Archives
             var magicFormat = MagicFormat(path);
 
             var splitRaw = InspectSplit(path);
-            var splitReject = SplitPartRejectInfo(path);
-            if (splitRaw.IsVolume && splitRaw.Complete && splitReject != null && native == null
-                && !string.IsNullOrEmpty(splitRaw.First) && string.Equals(path, splitRaw.First, StringComparison.OrdinalIgnoreCase))
-            {
-                splitRaw.Complete = false;
-                splitRaw.Reason = splitReject.Reason;
-            }
+            var splitReject = splitRaw.IsVolume ? null : SplitPartRejectInfo(path);
             var vol = splitRaw.Vol;
             var isVol = splitRaw.IsVolume;
             var expectedVolumes = -1;
             if (isVol)
             {
-                if (splitRaw.Missing.Count > 0 && !HasName(splitRaw.Missing, "其余分卷"))
+                // 缺号只能说明已见卷之间有空缺，不能据此断言尾卷已经到达。
+                if (splitRaw.Kind == "zip-split" && splitRaw.FirstExists && splitRaw.Zero.Count == 0
+                    && splitRaw.Missing.Count > 0 && !HasName(splitRaw.Missing, "其余分卷"))
                     expectedVolumes = vol.Volumes.Count + splitRaw.Missing.Count;
                 else if (splitRaw.Complete)
                     expectedVolumes = vol.Volumes.Count;
@@ -257,7 +254,7 @@ namespace ArcFlow.Core.Archives
             var content = splitRaw.Content;
             item.Split = new DetectSplitInfo
             {
-                IsVolume = isVol, Complete = splitRaw.Complete, CompleteKnown = isVol,
+                IsVolume = isVol, Complete = isVol && splitRaw.Complete, CompleteKnown = isVol && splitRaw.CompleteKnown,
                 Kind = splitRaw.Kind, First = splitRaw.First, FirstExists = splitRaw.FirstExists,
                 PresentVolumes = vol.Volumes.Count,
                 ExpectedVolumes = expectedVolumes, ExpectedKnown = expectedVolumes >= 0,
@@ -321,6 +318,11 @@ namespace ArcFlow.Core.Archives
                 : (native != null ? native.Format
                 : (magicFormat != "" ? magicFormat
                 : ((isVol && splitContentDetected) ? content.Format : "")));
+            if (isVol && splitRaw.Complete && !isArchive && !string.IsNullOrEmpty(splitRaw.Format))
+            {
+                format = splitRaw.Format == "7Z" ? "7z" : splitRaw.Format;
+                isArchive = true;
+            }
             item.IsArchive = isArchive;
             item.Format = format;
             item.Sfx = isSfx;
@@ -396,17 +398,45 @@ namespace ArcFlow.Core.Archives
             else
                 reason = "未识别为压缩包，未发现内嵌压缩包";
 
-            if (options.Encoding || options.Deep)
+            DetectListingData listing = null;
+            var checkEncoding = options.Encoding || !string.IsNullOrEmpty(options.CodePage);
+            if (checkEncoding || options.Deep || options.Precheck)
             {
-                var listingTarget = (isVol && vol.FirstExists) ? vol.First
-                    : ((splitRaw.FirstExists && !string.IsNullOrEmpty(splitRaw.First)) ? splitRaw.First : path);
-                var listing = ReadDetectListing(options.SevenZipExe, listingTarget, options.Passwords);
-                if (options.Encoding) item.Encoding = BuildEncodingInfo(listing, options.CodePage);
+                var cp = 0;
+                if (!splitRaw.CanProbe)
+                    listing = new DetectListingData { Incomplete = true, Error = splitRaw.Reason };
+                else if (!string.IsNullOrEmpty(options.CodePage)
+                    && (!int.TryParse(options.CodePage, NumberStyles.None, CultureInfo.InvariantCulture, out cp) || cp <= 0))
+                    listing = new DetectListingData { Error = "无效的代码页编号" };
+                else
+                    listing = ReadDetectListing(options.SevenZipExe, vol.First, options.Passwords, cp);
+                if (checkEncoding)
+                {
+                    item.Encoding = BuildEncodingInfo(listing, options.CodePage);
+                    if (!string.IsNullOrEmpty(options.CodePage) && !item.Encoding.Readable && status == "ok")
+                    {
+                        status = "partial";
+                        reason = item.Encoding.Reason;
+                        item.Errors.Add(new DetectError { Path = path, Message = reason });
+                    }
+                    if (cp == 0 && item.Encoding.Garbled)
+                    {
+                        var retry = ReadDetectListing(options.SevenZipExe, vol.First, options.Passwords, 65001);
+                        var encoding = BuildEncodingInfo(retry, "");
+                        if (encoding.Readable && !encoding.Garbled && retry.Entries.Count == listing.Entries.Count)
+                        {
+                            listing = retry;
+                            encoding.DetectedCodePage = encoding.RecommendedCodePage = "65001";
+                            encoding.Reason = "按 UTF-8 重新列目录后未发现疑似乱码文件名";
+                            item.Encoding = encoding;
+                        }
+                    }
+                }
                 if (options.Deep) item.Nested = BuildNestedInfo(listing);
             }
             if (options.Verify)
             {
-                item.Verify = BuildVerifyInfo(path, options);
+                item.Verify = BuildVerifyInfo(path, options, vol);
                 if (!item.Verify.Ok)
                 {
                     if (status == "ok") status = "partial";
@@ -416,8 +446,7 @@ namespace ArcFlow.Core.Archives
             }
             if (options.Precheck)
             {
-                var archivePath = (splitRaw.FirstExists && !string.IsNullOrEmpty(splitRaw.First)) ? splitRaw.First : path;
-                item.Precheck = BuildPrecheckInfo(archivePath, options);
+                item.Precheck = BuildPrecheckInfo(listing, options);
                 if (item.Precheck.Checked && !item.Precheck.Enough)
                 {
                     if (status == "ok") status = "partial";
@@ -431,9 +460,18 @@ namespace ArcFlow.Core.Archives
             return item;
         }
 
-        internal static DetectListingData ReadDetectListing(string sevenZipExe, string target, PasswordSession passwords)
+        // -mcp 指归档内文件名编码，-sccWIN 与 RunCapture 的 Encoding.Default 一致。
+        internal static string BuildListingArguments(string target, string password, int codePage)
+        {
+            var cp = codePage == 0 ? "" : " -mcp=" + codePage.ToString(CultureInfo.InvariantCulture);
+            return "l -slt -bsp1 -sccWIN" + cp + " " + PathUtil.QuoteArg("-p" + password) + " " + PathUtil.QuoteArg(target);
+        }
+
+        internal static DetectListingData ReadDetectListing(string sevenZipExe, string target, PasswordSession passwords, int codePage)
         {
             var data = new DetectListingData();
+            if (codePage < 0 || codePage > 65535)
+                return new DetectListingData { Error = "无效的代码页编号" };
             if (string.IsNullOrEmpty(sevenZipExe) || !File.Exists(sevenZipExe))
             {
                 data.Error = "无法读取压缩包目录";
@@ -442,17 +480,15 @@ namespace ArcFlow.Core.Archives
             var attempts = new List<string> { "" };
             if (passwords != null)
             {
-                var seen = new HashSet<string>(StringComparer.Ordinal) { "" };
                 foreach (var p in passwords.Candidates)
-                    if (!string.IsNullOrEmpty(p) && seen.Add(p)) attempts.Add(p);
+                    if (!string.IsNullOrEmpty(p)) attempts.Add(p);
             }
             var runner = new SevenZipRunner();
-            DetectListingData last = null;
             foreach (var pw in attempts)
             {
                 string stdout, stderr;
                 var run = runner.RunCapture(sevenZipExe,
-                    "l -slt -bsp1 " + PathUtil.QuoteArg("-p" + pw) + " " + PathUtil.QuoteArg(target),
+                    BuildListingArguments(target, pw, codePage),
                     true, out stdout, out stderr, null, null);
                 var current = new DetectListingData { ExitCode = run.ExitCode };
                 var combined = (stdout ?? "") + "\n" + (stderr ?? "");
@@ -468,14 +504,9 @@ namespace ArcFlow.Core.Archives
                     current.Error = !string.IsNullOrEmpty(stderr) && stderr.Trim() != "" ? stderr.Trim()
                         : "无法读取压缩包目录";
                 }
-                last = current;
-                if (current.Readable && !current.Locked)
-                {
-                    data = current;
-                    break;
-                }
+                data = current;
+                if (!current.Locked) break;
             }
-            if (last != null && (!data.Readable || data.Locked)) data = last;
             return data;
         }
 
@@ -590,12 +621,12 @@ namespace ArcFlow.Core.Archives
             return info;
         }
 
-        private static DetectVerifyInfo BuildVerifyInfo(string path, DetectOptions options)
+        private static DetectVerifyInfo BuildVerifyInfo(string path, DetectOptions options, VolumeSet vol)
         {
             var info = new DetectVerifyInfo { Checked = true };
             var passwords = options.Passwords ?? PasswordSession.Create(null, "");
             var service = new ArchiveCheckService(null, passwords, options.SevenZipExe, null);
-            var result = service.Check(path);
+            var result = service.Check(path, vol);
             info.Ok = result.Ok;
             info.Reason = result.Reason ?? "";
             info.Warning = result.Warning ?? "";
@@ -621,7 +652,7 @@ namespace ArcFlow.Core.Archives
             catch { return 0; }
         }
 
-        private static DetectPrecheckInfo BuildPrecheckInfo(string archivePath, DetectOptions options)
+        private static DetectPrecheckInfo BuildPrecheckInfo(DetectListingData listing, DetectOptions options)
         {
             var info = new DetectPrecheckInfo
             {
@@ -629,9 +660,9 @@ namespace ArcFlow.Core.Archives
                 TargetDir = options.PrecheckDir != "" ? options.PrecheckDir : Directory.GetCurrentDirectory(),
                 TempDir = Path.GetTempPath().TrimEnd('\\', '/')
             };
-            if (string.IsNullOrEmpty(archivePath) || !File.Exists(archivePath) || Directory.Exists(archivePath))
+            if (listing == null || !listing.Readable || listing.Locked || listing.Incomplete)
             {
-                info.Reason = "路径不存在或不是文件";
+                info.Reason = listing != null && listing.Error != "" ? listing.Error : "无法估算解压大小：未能读取完整目录";
                 return info;
             }
             if (info.TargetDir.StartsWith("\\\\", StringComparison.Ordinal))
@@ -639,39 +670,21 @@ namespace ArcFlow.Core.Archives
                 info.Reason = "UNC 路径无法查询剩余空间";
                 return info;
             }
-            if (string.IsNullOrEmpty(options.SevenZipExe) || !File.Exists(options.SevenZipExe))
-            {
-                info.Reason = "无法估算解压大小：找不到 7-Zip";
-                return info;
-            }
-            string stdout, stderr;
-            var runner = new SevenZipRunner();
-            runner.RunCapture(options.SevenZipExe,
-                "l -slt " + PathUtil.QuoteArg("-p") + " " + PathUtil.QuoteArg(archivePath),
-                true, out stdout, out stderr, null, null);
             long size = 0;
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var inEntries = false;
-            foreach (var raw in (stdout ?? "").Split('\n'))
+            foreach (var entry in listing.Entries)
             {
-                var line = raw.TrimEnd('\r');
-                if (line == "----------") { inEntries = true; continue; }
-                if (!inEntries) continue;
-                var sm = Regex.Match(line, "^Size = (\\d+)$");
-                if (sm.Success)
+                if (entry.Size < 0 || entry.Size > long.MaxValue - size)
                 {
-                    long v;
-                    if (long.TryParse(sm.Groups[1].Value, out v)) size += v;
-                    continue;
+                    info.Reason = "无法估算解压大小：条目大小无效";
+                    return info;
                 }
-                var pm = Regex.Match(line, "^Path = (.+)$");
-                if (pm.Success)
-                {
-                    var p = pm.Groups[1].Value;
-                    var idx = p.IndexOf('\\');
-                    var name = idx >= 0 ? p.Substring(0, idx) : p;
-                    if (name != "") names.Add(name);
-                }
+                size += entry.Size;
+                var p = entry.Path.Replace('/', '\\');
+                var idx = p.IndexOf('\\');
+                var name = idx >= 0 ? p.Substring(0, idx) : p;
+                if (name != "" && name != "." && name != ".." && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
+                    names.Add(name);
             }
             if (size <= 0)
             {

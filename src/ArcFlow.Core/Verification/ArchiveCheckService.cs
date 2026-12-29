@@ -45,7 +45,6 @@ namespace ArcFlow.Core.Verification
     /// <summary>SmartZip 4.16 ArchiveCheck.ahk + ArchiveDetect verify helpers 的迁移。</summary>
     public sealed class ArchiveCheckService
     {
-        private readonly ConfigSnapshot config;
         private readonly SevenZipRunner runner = new SevenZipRunner();
         private readonly PasswordSession passwords;
         private readonly string sevenZipExe;
@@ -53,7 +52,6 @@ namespace ArcFlow.Core.Verification
 
         public ArchiveCheckService(ConfigSnapshot config, PasswordSession passwords, string sevenZipExe, Func<bool> cancel = null)
         {
-            this.config = config;
             this.passwords = passwords;
             this.sevenZipExe = sevenZipExe;
             this.cancel = cancel;
@@ -68,7 +66,12 @@ namespace ArcFlow.Core.Verification
 
         public ArchiveCheckResult PrepareVerify(string path, out VolumeSet vol, out string stop)
         {
-            vol = ArchiveDetect.Volumes(path);
+            vol = ArchiveDetect.GroupInfo(path);
+            return Prepare(path, vol, out stop);
+        }
+
+        private static ArchiveCheckResult Prepare(string path, VolumeSet vol, out string stop)
+        {
             var result = new ArchiveCheckResult
             {
                 Path = path, Name = Path.GetFileName(path), Ok = false, Reason = "", Warning = "",
@@ -94,10 +97,20 @@ namespace ArcFlow.Core.Verification
                 result.Reason = "分卷为空（可能还没下载完整）：" + ArchiveDetect.JoinNames(names);
                 stop = "zero";
             }
+            else if (!vol.CanProbe)
+            {
+                result.Reason = vol.Reason;
+                stop = "incomplete";
+            }
             else if (!ArchiveDetect.IsArchiveFile(vol.First))
             {
                 result.Reason = "不是可识别的压缩包（可能不是压缩包、文件头已损坏或还没下载完整）";
                 stop = "not-archive";
+            }
+            if (stop != "" && stop != "not-archive")
+            {
+                result.Incomplete = true;
+                result.Missing = new List<string>(vol.Missing);
             }
             return result;
         }
@@ -172,12 +185,11 @@ namespace ArcFlow.Core.Verification
         public VerifyInfo TestIntegrity(string path, VolumeSet vol)
         {
             var info = RunArchiveTest(vol.First, "");
-            if (!info.Ok && info.Encrypted)
+            if (!info.Ok && info.Encrypted && passwords != null)
             {
-                var tried = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var pass in passwords.Candidates)
                 {
-                    if (string.IsNullOrEmpty(pass) || !tried.Add(pass)) continue;
+                    if (string.IsNullOrEmpty(pass)) continue;
                     info = RunArchiveTest(vol.First, pass);
                     info.PasswordUsed = true;
                     if (info.Ok || !info.Encrypted) break;
@@ -234,9 +246,18 @@ namespace ArcFlow.Core.Verification
 
         public ArchiveCheckResult Check(string path)
         {
-            VolumeSet vol;
+            return Check(path, ArchiveDetect.GroupInfo(path));
+        }
+
+        public ArchiveCheckResult CheckGroup(ArchiveDetect.VolumeGroup group)
+        {
+            return Check(group.Snapshot.First, group.ToVolumeSet());
+        }
+
+        internal ArchiveCheckResult Check(string path, VolumeSet vol)
+        {
             string stop;
-            var result = PrepareVerify(path, out vol, out stop);
+            var result = Prepare(path, vol, out stop);
             if (stop != "") return result;
             var info = TestIntegrity(path, vol);
             return ApplyVerifyInfo(result, vol, info, cancel != null && cancel());

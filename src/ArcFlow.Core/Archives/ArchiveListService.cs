@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using ArcFlow.Core.Passwords;
 
 namespace ArcFlow.Core.Archives
@@ -49,12 +48,29 @@ namespace ArcFlow.Core.Archives
     {
         public static ArchiveListResult List(string path, PasswordSession passwords, string sevenZipExe, int limit)
         {
+            return List(path, passwords, sevenZipExe, limit, 0);
+        }
+
+        public static ArchiveListResult List(string path, PasswordSession passwords, string sevenZipExe, int limit, int codePage = 0)
+        {
+            return ListCore(path, ArchiveDetect.GroupInfo(path), passwords, sevenZipExe, limit, codePage);
+        }
+
+        public static ArchiveListResult ListGroup(ArchiveDetect.VolumeGroup group, PasswordSession passwords,
+            string sevenZipExe, int limit, int codePage = 0)
+        {
+            var path = group.Selected.Count == 0 ? group.Snapshot.First : group.Selected[0];
+            return ListCore(path, group.ToVolumeSet(), passwords, sevenZipExe, limit, codePage);
+        }
+
+        private static ArchiveListResult ListCore(string path, VolumeSet vol, PasswordSession passwords,
+            string sevenZipExe, int limit, int codePage)
+        {
             var result = new ArchiveListResult();
             var issuePath = path;
             var target = path;
             ArchiveListing listing = null;
             string reason = "";
-            var vol = ArchiveDetect.GroupInfo(path);
             if (vol != null && !string.IsNullOrEmpty(vol.First)) target = vol.First;
             if (vol == null || !vol.FirstExists)
             {
@@ -78,9 +94,11 @@ namespace ArcFlow.Core.Archives
                 issuePath = target;
                 result.Issues.Add(new ArchiveListIssue { Path = issuePath, Message = reason });
             }
+            else if (!vol.CanProbe)
+                result.Issues.Add(new ArchiveListIssue { Path = target, Message = vol.Reason });
             else
             {
-                var data = ArchiveDetect.ReadDetectListing(sevenZipExe, target, passwords);
+                var data = ArchiveDetect.ReadDetectListing(sevenZipExe, target, passwords, codePage);
                 if (data == null || !data.Readable)
                 {
                     reason = data != null && data.Locked

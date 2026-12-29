@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace ArcFlow.Core.Archives
@@ -19,6 +19,10 @@ namespace ArcFlow.Core.Archives
         public bool Complete;
         public string Signature = "";
         public string ZipBase = "";
+        public VolumeSnapshot Snapshot { get; internal set; }
+        public bool CompleteKnown { get { return Snapshot != null && Snapshot.CompleteKnown; } }
+        public string Reason { get { return Snapshot == null ? "" : Snapshot.Reason; } }
+        public bool CanProbe { get { return Snapshot != null && Snapshot.CanProbe; } }
     }
 
     public sealed class VolumeMeta
@@ -59,20 +63,19 @@ namespace ArcFlow.Core.Archives
         public string BaseName = "";
         public string Format = "";
         public long ExpectedBytes;
+        public VolumeSnapshot Snapshot { get { return Vol.Snapshot; } }
+        public bool CompleteKnown { get { return Snapshot.CompleteKnown; } }
+        public bool CanProbe { get { return Snapshot.CanProbe; } }
+        public string Signature { get { return Snapshot.Signature; } }
     }
 
     public static partial class ArchiveDetect
     {
         private static string PadNumber(int number, int width)
         {
-            var text = number.ToString();
+            var text = number.ToString(CultureInfo.InvariantCulture);
             while (text.Length < width) text = "0" + text;
             return text;
-        }
-
-        private static void SortNumbers(List<int> items)
-        {
-            items.Sort();
         }
 
         private static string DirOf(string path)
@@ -83,53 +86,26 @@ namespace ArcFlow.Core.Archives
 
         private static string Lower(string s) { return (s ?? "").ToLowerInvariant(); }
 
+        private static List<VolumeMemberSnapshot> Observe(IEnumerable<string> paths)
+        {
+            return paths.Select((p, i) => new VolumeMemberSnapshot(p, i + 1, false)).ToList();
+        }
+
         public static string VolumeSetSignature(List<string> volumes, List<string> missing)
         {
-            var text = "";
-            foreach (var path in volumes)
-            {
-                long size = 0;
-                string mtime = "";
-                try
-                {
-                    if (File.Exists(path))
-                    {
-                        size = new FileInfo(path).Length;
-                        mtime = File.GetLastWriteTime(path).ToString("yyyyMMddHHmmss");
-                    }
-                }
-                catch { }
-                text += Lower(path) + "|" + size + "|" + mtime + "\n";
-            }
-            foreach (var name in missing)
-                text += "missing|" + Lower(name) + "\n";
-            var bytes = Encoding.Unicode.GetBytes(text);
-            var crc = EmbeddedArchive.ComputeCrc32(bytes, 0, bytes.Length);
-            return crc.ToString("X8");
+            return VolumeSnapshot.ComputeSignature(Observe(volumes), missing);
         }
 
         public static VolumeSet MakeVolumeSet(string first, List<string> volumes, List<string> missing, List<string> zero, string kind)
         {
-            var exists = File.Exists(first);
-            return new VolumeSet
-            {
-                First = first, FirstExists = exists, IsFirst = false,
-                Volumes = volumes, Missing = missing, Zero = zero, Kind = kind,
-                Complete = exists && missing.Count == 0 && zero.Count == 0,
-                Signature = VolumeSetSignature(volumes, missing)
-            };
+            return new VolumeSnapshot(first, File.Exists(first), kind, Observe(volumes), missing, zero, 0, "", "")
+                .ForSelection(null);
         }
 
         public static VolumeSet VolumeSetFinish(string path, string first, List<string> volumes, List<string> missing, string kind)
         {
-            var zero = new List<string>();
-            foreach (var volumePath in volumes)
-            {
-                try { if (new FileInfo(volumePath).Length == 0) zero.Add(volumePath); } catch { }
-            }
-            var info = MakeVolumeSet(first, volumes, missing, zero, kind);
-            info.IsFirst = string.Equals(Lower(path), Lower(first));
-            return info;
+            return new VolumeSnapshot(first, File.Exists(first), kind, Observe(volumes), missing, new string[0], 0, "", "")
+                .ForSelection(path);
         }
 
         public static string SplitBrowserBase(string name)
@@ -161,41 +137,6 @@ namespace ArcFlow.Core.Archives
             return content.Detected && content.Kind == "zip-split";
         }
 
-        private static SortedDictionary<int, string> CollectZipParts(string dir, string baseName)
-        {
-            var found = new SortedDictionary<int, string>();
-            foreach (var full in Directory.GetFiles(dir))
-            {
-                var name = Path.GetFileName(full);
-                var m = Regex.Match(name, "^(.*)\\.z(\\d\\d)$", RegexOptions.IgnoreCase);
-                if (!m.Success) continue;
-                if (Lower(m.Groups[1].Value) != Lower(baseName)) continue;
-                var part = int.Parse(m.Groups[2].Value);
-                if (part == 1)
-                {
-                    if (!EmbeddedArchive.IsSplitZipPart(full)) continue;
-                }
-                else if (EmbeddedArchive.ZipTailInfoFile(full) != null) continue;
-                found[part] = full;
-            }
-            return found;
-        }
-
-        private static List<string> FindBrowserZipMain(string dir, string baseName)
-        {
-            var list = new List<string>();
-            foreach (var full in Directory.GetFiles(dir))
-            {
-                var name = Path.GetFileName(full);
-                var m = Regex.Match(name, "^(.*)\\.zip$", RegexOptions.IgnoreCase);
-                if (!m.Success) continue;
-                var stripped = SplitBrowserBase(m.Groups[1].Value);
-                if (stripped != "" && Lower(stripped) == Lower(baseName))
-                    list.Add(full);
-            }
-            return list;
-        }
-
         public static bool HasFileMagic(string path, string kind)
         {
             try
@@ -218,11 +159,11 @@ namespace ArcFlow.Core.Archives
             var name = Path.GetFileName(path);
             var m = Regex.Match(name, "^(.*)\\.part\\d+\\.rar$", RegexOptions.IgnoreCase);
             if (m.Success) return m.Groups[1].Value;
-            m = Regex.Match(name, "^(.*)\\.(?:0\\d{2,})$", RegexOptions.IgnoreCase);
+            m = Regex.Match(name, "^(.*)\\.(?:[0-9]{3,})$", RegexOptions.IgnoreCase);
             if (m.Success) return m.Groups[1].Value;
-            m = Regex.Match(name, "^(.*)\\.(?:zip|z\\d\\d)$", RegexOptions.IgnoreCase);
+            m = Regex.Match(name, "^(.*)\\.(?:zip|z[0-9]{2,})$", RegexOptions.IgnoreCase);
             if (m.Success) return m.Groups[1].Value;
-            m = Regex.Match(name, "^(.*)\\.(?:rar|r\\d\\d)$", RegexOptions.IgnoreCase);
+            m = Regex.Match(name, "^(.*)\\.(?:rar|[r-z]\\d\\d)$", RegexOptions.IgnoreCase);
             if (m.Success) return m.Groups[1].Value;
             var b = Path.GetFileNameWithoutExtension(path);
             return b != "" ? b : name;
@@ -255,190 +196,9 @@ namespace ArcFlow.Core.Archives
             return text;
         }
 
-        public static VolumeSet Volumes(string path)
-        {
-            var name = Path.GetFileName(path);
-            var dir = DirOf(path);
-            var low = Lower(name);
-            var m = Regex.Match(name, "^(.*)\\.part(\\d+)\\.rar$", RegexOptions.IgnoreCase);
-            if (m.Success)
-            {
-                var prefix = m.Groups[1].Value;
-                var selected = int.Parse(m.Groups[2].Value);
-                var found = new Dictionary<int, string>();
-                var widths = new Dictionary<int, int>();
-                foreach (var full in Directory.GetFiles(dir))
-                {
-                    var fn = Path.GetFileName(full);
-                    var f = Regex.Match(fn, "^(.*)\\.part(\\d+)\\.rar$", RegexOptions.IgnoreCase);
-                    if (f.Success && Lower(f.Groups[1].Value) == Lower(prefix))
-                    {
-                        var index = int.Parse(f.Groups[2].Value);
-                        found[index] = full;
-                        widths[index] = f.Groups[2].Value.Length;
-                    }
-                }
-                found[selected] = path;
-                widths[selected] = m.Groups[2].Value.Length;
-                var numbers = found.Keys.ToList();
-                SortNumbers(numbers);
-                var lowIndex = numbers[0];
-                var width = widths.ContainsKey(lowIndex) ? widths[lowIndex] : m.Groups[2].Value.Length;
-                var maxIndex = numbers[numbers.Count - 1];
-                var missing = new List<string>();
-                for (var i = 1; i <= maxIndex; i++)
-                    if (!found.ContainsKey(i)) missing.Add(prefix + ".part" + PadNumber(i, width) + ".rar");
-                var first = found.ContainsKey(1) ? found[1] : Path.Combine(dir, prefix + ".part" + PadNumber(1, width) + ".rar");
-                var volumes = numbers.Select(n => found[n]).ToList();
-                return VolumeSetFinish(path, first, volumes, missing, "rar-part");
-            }
-            m = Regex.Match(name, "^(.*)\\.(0\\d{2,})$", RegexOptions.IgnoreCase);
-            if (m.Success)
-            {
-                var prefix = m.Groups[1].Value;
-                var width = m.Groups[2].Value.Length;
-                var selected = int.Parse(m.Groups[2].Value);
-                var found = new Dictionary<int, string>();
-                foreach (var full in Directory.GetFiles(dir))
-                {
-                    var fn = Path.GetFileName(full);
-                    var f = Regex.Match(fn, "^(.*)\\.(0\\d{2,})$", RegexOptions.IgnoreCase);
-                    if (f.Success && Lower(f.Groups[1].Value) == Lower(prefix) && f.Groups[2].Value.Length == width)
-                        found[int.Parse(f.Groups[2].Value)] = full;
-                }
-                found[selected] = path;
-                var numbers = found.Keys.ToList();
-                SortNumbers(numbers);
-                var maxIndex = numbers[numbers.Count - 1];
-                var missing = new List<string>();
-                for (var i = 1; i <= maxIndex; i++)
-                    if (!found.ContainsKey(i)) missing.Add(prefix + "." + PadNumber(i, width));
-                var first = found.ContainsKey(1) ? found[1] : Path.Combine(dir, prefix + "." + PadNumber(1, width));
-                var volumes = numbers.Select(n => found[n]).ToList();
-                return VolumeSetFinish(path, first, volumes, missing, "numeric");
-            }
-            var isZipMain = Regex.IsMatch(low, "\\.zip$");
-            var zm = Regex.Match(name, "^(.*)\\.z(\\d\\d)$", RegexOptions.IgnoreCase);
-            var hasZipPartName = zm.Success;
-            if (isZipMain || (hasZipPartName && EmbeddedArchive.IsSplitZipPart(path)))
-            {
-                var baseName = isZipMain ? name.Substring(0, name.Length - 4) : zm.Groups[1].Value;
-                var canonical = baseName;
-                var found = CollectZipParts(dir, baseName);
-                var first = "";
-                var canGroup = true;
-                if (isZipMain)
-                {
-                    first = path;
-                    if (found.Count > 0 && !ZipMainLooksSplit(path)) found.Clear();
-                    if (found.Count == 0)
-                    {
-                        var stripped = SplitBrowserBase(baseName);
-                        if (stripped != "" && stripped != baseName && !File.Exists(Path.Combine(dir, stripped + ".zip")))
-                        {
-                            var altFound = CollectZipParts(dir, stripped);
-                            if (altFound.Count > 0 && ZipMainLooksSplit(path))
-                            {
-                                canonical = stripped;
-                                found = altFound;
-                            }
-                        }
-                    }
-                    canGroup = found.Count > 0;
-                }
-                else
-                {
-                    first = Path.Combine(dir, baseName + ".zip");
-                    if (!File.Exists(first))
-                    {
-                        var mains = FindBrowserZipMain(dir, baseName);
-                        if (mains.Count == 1) first = mains[0];
-                    }
-                    if (File.Exists(first) && !ZipMainLooksSplit(first)) canGroup = false;
-                }
-                if (canGroup)
-                {
-                    if (!isZipMain)
-                    {
-                        var zmSelf = Regex.Match(name, "\\.z(\\d\\d)$", RegexOptions.IgnoreCase);
-                        if (zmSelf.Success) found[int.Parse(zmSelf.Groups[1].Value)] = path;
-                    }
-                    if (canonical == "") canonical = baseName;
-                    var numbers = found.Keys.ToList();
-                    SortNumbers(numbers);
-                    var missing = new List<string>();
-                    if (!File.Exists(first)) missing.Add(canonical + ".zip");
-                    if (numbers.Count > 0)
-                    {
-                        var maxIndex = numbers[numbers.Count - 1];
-                        for (var i = 1; i <= maxIndex; i++)
-                            if (!found.ContainsKey(i)) missing.Add(canonical + ".z" + PadNumber(i, 2));
-                    }
-                    var volumes = new List<string>();
-                    if (File.Exists(first)) volumes.Add(first);
-                    foreach (var index in numbers) volumes.Add(found[index]);
-                    var info = VolumeSetFinish(path, first, volumes, missing, "zip-split");
-                    info.ZipBase = canonical;
-                    return info;
-                }
-            }
-            var rm = Regex.Match(name, "^(.*)\\.([r-z])\\d\\d$", RegexOptions.IgnoreCase);
-            var isRarOldPart = rm.Success;
-            if (Regex.IsMatch(low, "\\.rar$"))
-                isRarOldPart = true;
-            else if (isRarOldPart && Lower(rm.Groups[2].Value) == "z" && !File.Exists(Path.Combine(dir, rm.Groups[1].Value + ".rar")))
-                isRarOldPart = false;
-            if (isRarOldPart && !HasFileMagic(path, "rar5"))
-            {
-                var baseName = Regex.IsMatch(low, "\\.rar$") ? name.Substring(0, name.Length - 4) : rm.Groups[1].Value;
-                var found = new SortedDictionary<int, string>();
-                foreach (var full in Directory.GetFiles(dir))
-                {
-                    var fn = Path.GetFileName(full);
-                    var f = Regex.Match(fn, "^(.*)\\.([r-z])(\\d\\d)$", RegexOptions.IgnoreCase);
-                    if (f.Success && Lower(f.Groups[1].Value) == Lower(baseName))
-                    {
-                        var letter = (int)Lower(f.Groups[2].Value)[0];
-                        var key = 1 + (letter - 114) * 100 + int.Parse(f.Groups[3].Value);
-                        found[key] = full;
-                    }
-                }
-                if (found.Count > 0)
-                {
-                    var first = Path.Combine(dir, baseName + ".rar");
-                    var numbers = found.Keys.ToList();
-                    var missing = new List<string>();
-                    if (!File.Exists(first)) missing.Add(baseName + ".rar");
-                    var maxKey = numbers[numbers.Count - 1];
-                    for (var key = 1; key <= maxKey; key++)
-                    {
-                        if (found.ContainsKey(key)) continue;
-                        var index = key - 1;
-                        var letter = ((char)(114 + index / 100)).ToString();
-                        missing.Add(baseName + "." + letter + PadNumber(index % 100, 2));
-                    }
-                    var volumes = new List<string>();
-                    if (File.Exists(first)) volumes.Add(first);
-                    foreach (var key in numbers) volumes.Add(found[key]);
-                    return VolumeSetFinish(path, first, volumes, missing, "rar-old");
-                }
-            }
-            var singleVolumes = new List<string> { path };
-            var singleZero = new List<string>();
-            try { if (new FileInfo(path).Length == 0) singleZero.Add(path); } catch { }
-            var single = MakeVolumeSet(path, singleVolumes, new List<string>(), singleZero, "single");
-            single.IsFirst = true;
-            return single;
-        }
-
         public static long SetSize(VolumeSet vol)
         {
-            long total = 0;
-            foreach (var p in vol.Volumes)
-            {
-                try { total += new FileInfo(p).Length; } catch { }
-            }
-            return total;
+            return vol.Snapshot != null ? vol.Snapshot.SetBytes : Observe(vol.Volumes).Sum(m => m.Size);
         }
 
         public static VolumeMeta VolumeMetaOf(string path, SplitVolumeInfoResult content = null)
@@ -495,312 +255,427 @@ namespace ArcFlow.Core.Archives
             return meta;
         }
 
-        private static SplitInspectResult InspectRar5Set(string path, VolumeMeta seedMeta, VolumeSet vol, SplitVolumeInfoResult content)
+        // 一个批次只索引一次目录。目录内容、头尾与分组结论均不跨批次保留。
+        private sealed class DirectoryIndex
+        {
+            private readonly ILookup<string, string> byBase;
+            private readonly ILookup<string, string> browserMains;
+            private readonly Dictionary<string, SplitVolumeInfoResult> content =
+                new Dictionary<string, SplitVolumeInfoResult>(StringComparer.OrdinalIgnoreCase);
+            private readonly List<string> files;
+            private List<string> unnamedRars;
+
+            public DirectoryIndex(IEnumerable<string> paths)
+            {
+                files = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                byBase = files.ToLookup(p => GroupBaseName(p), StringComparer.OrdinalIgnoreCase);
+                browserMains = files.Where(p => Lower(Path.GetExtension(p)) == ".zip")
+                    .ToLookup(p => SplitBrowserBase(GroupBaseName(p)), StringComparer.OrdinalIgnoreCase);
+            }
+
+            public IEnumerable<string> Siblings(string name) { return byBase[name]; }
+            public IEnumerable<string> BrowserMains(string name) { return browserMains[name]; }
+
+            public SplitVolumeInfoResult Content(string path)
+            {
+                SplitVolumeInfoResult info;
+                if (!content.TryGetValue(path, out info))
+                    content[path] = info = EmbeddedArchive.SplitVolumeInfo(path);
+                return info;
+            }
+
+            public IEnumerable<string> UnnamedRars()
+            {
+                if (unnamedRars == null)
+                    unnamedRars = files.Where(p => Lower(Path.GetExtension(p)) == ".rar"
+                        && !PartName.IsMatch(Path.GetFileName(p)) && HasFileMagic(p, "rar5")
+                        && Content(p).IsVolume).ToList();
+                return unnamedRars;
+            }
+        }
+
+        private sealed class BatchIndex
+        {
+            private readonly Dictionary<string, DirectoryIndex> directories =
+                new Dictionary<string, DirectoryIndex>(StringComparer.OrdinalIgnoreCase);
+            public int Enumerations;
+
+            public BatchIndex(IEnumerable<string> directoryFiles = null)
+            {
+                if (directoryFiles == null) return;
+                foreach (var group in directoryFiles.Select(p => Path.GetFullPath(p)).GroupBy(DirOf, StringComparer.OrdinalIgnoreCase))
+                    directories[group.Key] = new DirectoryIndex(group);
+            }
+
+            public DirectoryIndex Get(string dir)
+            {
+                DirectoryIndex index;
+                if (!directories.TryGetValue(dir, out index))
+                {
+                    Enumerations++;
+                    var files = Directory.Exists(dir) ? Directory.GetFiles(dir) : new string[0];
+                    directories[dir] = index = new DirectoryIndex(files);
+                }
+                return index;
+            }
+        }
+
+        private static readonly Regex NumericName = new Regex(@"^(.*)\.([0-9]{3,})$");
+        private static readonly Regex PartName = new Regex(@"^(.*)\.part([0-9]+)\.rar$", RegexOptions.IgnoreCase);
+        private static readonly Regex ZipPartName = new Regex(@"^(.*)\.z([0-9]{2,})$", RegexOptions.IgnoreCase);
+        private static readonly Regex OldName = new Regex(@"^(.*)\.([r-z])([0-9]{2})$", RegexOptions.IgnoreCase);
+
+        private sealed class Candidates
+        {
+            public string First;
+            public string Kind;
+            public string ZipBase = "";
+            public readonly SortedDictionary<int, string> Paths = new SortedDictionary<int, string>();
+            public readonly List<string> Missing = new List<string>();
+            public string Failure = "";
+            public string Unknown = "";
+
+            public Candidates(string first, string kind)
+            {
+                First = first;
+                Kind = kind;
+            }
+
+            public void Add(int index, string path)
+            {
+                if (Paths.ContainsKey(index))
+                {
+                    Failure = "分卷编号重复：" + Path.GetFileName(path);
+                    return;
+                }
+                Paths.Add(index, path);
+            }
+
+            public void FindGaps(int last, Func<int, string> label)
+            {
+                // 只对实际存在的连续成员和有限个缺口展开，避免稀疏大编号造成无界分配。
+                for (long i = 1; i <= last; i++)
+                {
+                    if (Paths.ContainsKey((int)i)) continue;
+                    if (Missing.Count >= 1024)
+                    {
+                        Missing.Add("其余分卷");
+                        break;
+                    }
+                    Missing.Add(label((int)i));
+                }
+            }
+        }
+
+        private static Candidates Single(string path)
+        {
+            var single = new Candidates(path, "single");
+            single.Add(1, path);
+            return single;
+        }
+
+        private static Candidates Numbered(string path, Match match, bool rar, DirectoryIndex index)
+        {
+            var prefix = match.Groups[1].Value;
+            var digits = match.Groups[2].Value;
+            var dir = DirOf(path);
+            var width = digits.Length;
+            var siblings = index.Siblings(prefix);
+            var pattern = rar ? PartName : NumericName;
+            var numbers = siblings.Select(p => new { Path = p, Match = pattern.Match(Path.GetFileName(p)) })
+                .Where(n => n.Match.Success && string.Equals(n.Match.Groups[1].Value, prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (rar)
+            {
+                // part1.rar → part10.rar；part01.rar → part100.rar。优先使用第一卷的位宽。
+                var first = numbers.FirstOrDefault(n => Regex.IsMatch(n.Match.Groups[2].Value, "^0*1$"));
+                if (first != null) width = first.Match.Groups[2].Value.Length;
+                else if (numbers.Count > 0) width = numbers.Min(n => n.Match.Groups[2].Value.Length);
+            }
+            else if (digits[0] != '0' && !numbers.Any(n => n.Match.Groups[2].Value.Length == width
+                && n.Match.Groups[2].Value[0] == '0') && !Regex.IsMatch(prefix, @"\.(7z|zip|rar)$", RegexOptions.IgnoreCase))
+                return Single(path); // 无首卷或其他分卷证据时不要接管普通数字后缀。
+            Func<int, string> label = n => prefix + (rar ? ".part" : ".") + PadNumber(n, width) + (rar ? ".rar" : "");
+            var set = new Candidates(Path.Combine(dir, label(1)), rar ? "rar-part" : "numeric");
+            foreach (var entry in numbers)
+            {
+                var raw = entry.Match.Groups[2].Value;
+                if (!rar && raw.Length != width) continue;
+                int n;
+                if (!int.TryParse(raw, out n) || n < 1)
+                {
+                    set.Failure = "无效的分卷编号：" + Path.GetFileName(entry.Path);
+                    continue;
+                }
+                if (rar && raw != PadNumber(n, width)) set.Failure = "分卷编号位宽不一致";
+                set.Add(n, entry.Path);
+            }
+            if (set.Paths.ContainsKey(1)) set.First = set.Paths[1];
+            set.FindGaps(set.Paths.Count == 0 ? 1 : set.Paths.Last().Key, label);
+            return set;
+        }
+
+        private static bool EmptyFile(string path)
+        {
+            try { return new FileInfo(path).Length == 0; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static Candidates ZipParts(string path, Match part, DirectoryIndex index)
+        {
+            var dir = DirOf(path);
+            var prefix = GroupBaseName(path);
+            var main = path;
+            if (part.Success)
+            {
+                main = Path.Combine(dir, prefix + ".zip");
+                if (!File.Exists(main))
+                {
+                    var mains = index.BrowserMains(prefix).Where(p => index.Content(p).Detected
+                        && index.Content(p).Kind == "zip-split").Take(2).ToList();
+                    if (mains.Count == 1) main = mains[0];
+                }
+            }
+            var header = index.Content(main);
+            var split = header.Detected && header.Kind == "zip-split";
+            var emptyMain = File.Exists(main) && EmptyFile(main) && EmbeddedArchive.IsSplitZipPart(Path.Combine(dir, prefix + ".z01"));
+            if (!part.Success)
+            {
+                if (!split && !emptyMain) return null;
+                var stripped = SplitBrowserBase(prefix);
+                if (stripped != "" && !File.Exists(Path.Combine(dir, stripped + ".zip"))
+                    && !index.Siblings(prefix).Any(p => ZipPartName.IsMatch(Path.GetFileName(p))))
+                    prefix = stripped;
+            }
+            else if (!split && !EmptyFile(path) && !EmbeddedArchive.IsSplitZipPart(path) && SplitPartRejectInfo(path) == null
+                && !EmbeddedArchive.IsSplitZipPart(Path.Combine(dir, prefix + ".z01")))
+                return null;
+
+            var set = new Candidates(main, "zip-split") { ZipBase = prefix };
+            if (split || emptyMain) set.Add(0, main);
+            else if (!File.Exists(main)) set.Missing.Add(prefix + ".zip");
+            else set.Failure = "主卷与分卷不匹配";
+            var count = Math.Max(1L, Math.Max(header.VolumeIndex, header.TotalVolumes - 1));
+            if (count > int.MaxValue) set.Failure = "无效的 ZIP 分卷数";
+            foreach (var p in index.Siblings(prefix))
+            {
+                var m = ZipPartName.Match(Path.GetFileName(p));
+                int n;
+                if (!m.Success || !int.TryParse(m.Groups[2].Value, out n) || n < 1) continue;
+                if (HasFileMagic(p, "rar4") || HasFileMagic(p, "rar5") || EmbeddedArchive.ZipTailInfoFile(p) != null) continue;
+                if (n == 1 && !EmbeddedArchive.IsSplitZipPart(p))
+                    set.Failure = "首个 ZIP 分卷头无效";
+                if (split && n > count) set.Failure = "ZIP 分卷数与主卷不符";
+                set.Add(n, p);
+            }
+            set.FindGaps(Math.Max((int)Math.Min(count, int.MaxValue), set.Paths.Count == 0 ? 0 : set.Paths.Last().Key),
+                n => prefix + ".z" + PadNumber(n, 2));
+            return set;
+        }
+
+        private static Candidates OldRar(string path, string prefix, DirectoryIndex index)
+        {
+            var first = Path.Combine(DirOf(path), prefix + ".rar");
+            var set = new Candidates(first, "rar-old");
+            foreach (var p in index.Siblings(prefix))
+            {
+                var m = OldName.Match(Path.GetFileName(p));
+                if (!m.Success || HasFileMagic(p, "rar5")) continue;
+                var letter = Lower(m.Groups[2].Value)[0];
+                if (letter == 'z' && !HasFileMagic(p, "rar4")) continue;
+                var n = (letter - 'r') * 100 + int.Parse(m.Groups[3].Value) + 1;
+                set.Add(n, p);
+            }
+            if (set.Paths.Count == 0) return null;
+            if (File.Exists(first)) set.Add(0, first);
+            else set.Missing.Add(prefix + ".rar");
+            set.FindGaps(set.Paths.Last().Key, n => prefix + "." + (char)('r' + (n - 1) / 100) + PadNumber((n - 1) % 100, 2));
+            return set;
+        }
+
+        private static Candidates Resolve(string path, SplitVolumeInfoResult content, VolumeMeta meta, BatchIndex batch)
         {
             var name = Path.GetFileName(path);
             var dir = DirOf(path);
-            var seedBase = GroupBaseName(path);
-            var found = new Dictionary<long, VolumeMember>();
-            var foundScore = new Dictionary<long, int>();
-            var foundMeta = new Dictionary<long, VolumeMeta>();
-            if (vol != null && vol.Volumes != null)
+            var part = PartName.Match(name);
+            if (part.Success) return Numbered(path, part, true, batch.Get(dir));
+            var numeric = NumericName.Match(name);
+            if (numeric.Success) return Numbered(path, numeric, false, batch.Get(dir));
+            var zipPart = ZipPartName.Match(name);
+            if ((zipPart.Success && !HasFileMagic(path, "rar4") && !HasFileMagic(path, "rar5"))
+                || (Lower(Path.GetExtension(path)) == ".zip" && (meta.Kind == "zip-split" || EmptyFile(path))))
             {
-                foreach (var vp in vol.Volumes)
+                var zip = ZipParts(path, zipPart, batch.Get(dir));
+                if (zip != null) return zip;
+            }
+            if (meta.Kind == "rar5")
+            {
+                // 无 part 文件名时保留旧的乱名卷支持；多组冲突时禁止按卷号任意取一个。
+                var index = batch.Get(dir);
+                var set = new Candidates(path, "rar5");
+                var candidates = Lower(Path.GetExtension(path)) == ".rar" ? index.UnnamedRars()
+                    : index.Siblings(GroupBaseName(path)).Where(p => !PartName.IsMatch(Path.GetFileName(p))
+                        && HasFileMagic(p, "rar5") && index.Content(p).IsVolume);
+                foreach (var p in candidates)
                 {
-                    if (string.IsNullOrEmpty(vp) || !File.Exists(vp)) continue;
-                    var m = VolumeMetaOf(vp);
-                    if (m.Kind == "rar5" && m.IsVolume && m.Index >= 1)
+                    var n = index.Content(p).VolumeIndex;
+                    if (n < 0 || n >= int.MaxValue || set.Paths.ContainsKey((int)n + 1))
                     {
-                        var score = Lower(GroupBaseName(vp)) == Lower(seedBase) ? 2 : 1;
-                        if (!found.ContainsKey(m.Index) || score > foundScore[m.Index])
-                        {
-                            found[m.Index] = new VolumeMember { Index = m.Index, Path = vp, Size = new FileInfo(vp).Length, NeedsMore = m.NeedsMore };
-                            foundScore[m.Index] = score;
-                            foundMeta[m.Index] = m;
-                        }
+                        set = new Candidates(path, "rar5") { Failure = "无法唯一确定 RAR5 分卷组" };
+                        if (meta.Index > 0 && meta.Index <= int.MaxValue) set.Add((int)meta.Index, path);
+                        break;
                     }
+                    set.Add((int)n + 1, p);
                 }
+                if (set.Paths.ContainsKey(1)) set.First = set.Paths[1];
+                set.FindGaps(set.Paths.Count == 0 ? 1 : set.Paths.Last().Key, n => "第 " + n + " 卷");
+                return set;
             }
-            foreach (var p in Directory.GetFiles(dir))
+            if ((OldName.IsMatch(name) || Lower(Path.GetExtension(path)) == ".rar") && !HasFileMagic(path, "rar5"))
             {
-                if (Lower(p) == Lower(path))
-                {
-                    if (seedMeta.Index >= 1)
-                    {
-                        found[seedMeta.Index] = new VolumeMember { Index = seedMeta.Index, Path = p, Size = new FileInfo(p).Length, NeedsMore = seedMeta.NeedsMore };
-                        foundScore[seedMeta.Index] = 3;
-                        foundMeta[seedMeta.Index] = seedMeta;
-                    }
-                    continue;
-                }
-                if (!HasFileMagic(p, "rar5")) continue;
-                var m = VolumeMetaOf(p);
-                if (m.Kind != "rar5" || !m.IsVolume || m.Index < 1) continue;
-                var score = Lower(GroupBaseName(p)) == Lower(seedBase) ? 2 : 1;
-                if (!found.ContainsKey(m.Index) || score > foundScore[m.Index])
-                {
-                    found[m.Index] = new VolumeMember { Index = m.Index, Path = p, Size = new FileInfo(p).Length, NeedsMore = m.NeedsMore };
-                    foundScore[m.Index] = score;
-                    foundMeta[m.Index] = m;
-                }
+                var old = OldRar(path, GroupBaseName(path), batch.Get(dir));
+                if (old != null) return old;
             }
-            if (seedMeta.Index >= 1 && File.Exists(path))
+            var single = Single(path);
+            if (meta.IsVolume)
             {
-                found[seedMeta.Index] = new VolumeMember { Index = seedMeta.Index, Path = path, Size = new FileInfo(path).Length, NeedsMore = seedMeta.NeedsMore };
-                foundScore[seedMeta.Index] = 3;
-                foundMeta[seedMeta.Index] = seedMeta;
+                single.Kind = meta.Kind;
+                if (meta.Kind != "7z-split") single.Missing.Add("其余分卷");
             }
-            var numbers = found.Keys.ToList();
-            numbers.Sort();
-            var members = new List<VolumeMember>();
-            var zero = new List<string>();
-            foreach (var idx in numbers)
+            else if (content.Error != "") single.Failure = "无法读取压缩包头";
+            return single;
+        }
+
+        private static string MissingTail(string path)
+        {
+            return Path.GetFileName(path) + " 之后缺少后续分卷";
+        }
+
+        private static void CheckNumeric(Candidates set, IList<VolumeMemberSnapshot> members, out long expected, out string format)
+        {
+            expected = EmbeddedArchive.SevenZipTotalSize(set.First);
+            format = "";
+            if (expected > 0)
             {
-                var item = found[idx];
-                if (item.Size == 0) zero.Add(item.Path);
-                members.Add(item);
+                format = "7Z";
+                var total = members.Sum(m => m.Size);
+                if (total < expected) set.Failure = MissingTail(set.First) + "（现有 " + members.Count + " 卷总大小不足）";
+                else if (total > expected) set.Unknown = "卷组总大小超过 7z 头声明的长度";
             }
-            long maxIdx = numbers.Count > 0 ? numbers[numbers.Count - 1] : (seedMeta.Index >= 1 ? seedMeta.Index : 1);
-            var missing = new List<string>();
-            if (vol != null)
-                foreach (var mname in vol.Missing)
-                    if (!HasName(missing, mname)) missing.Add(mname);
-            for (long idx = 1; idx <= maxIdx; idx++)
+            else if (EmbeddedArchive.IsZipStart(set.First))
             {
-                if (found.ContainsKey(idx)) continue;
-                var label = "";
-                var pm = Regex.Match(name, "^(.*)\\.part(\\d+)\\.rar$", RegexOptions.IgnoreCase);
-                var rm = Regex.Match(name, "^(.*)\\.rar$", RegexOptions.IgnoreCase);
-                if (pm.Success)
-                    label = pm.Groups[1].Value + ".part" + PadNumber((int)idx, pm.Groups[2].Value.Length) + ".rar";
-                else if (rm.Success)
-                    label = rm.Groups[1].Value + (idx == 1 ? ".rar" : ".part" + idx + ".rar");
-                else
-                    label = "第 " + idx + " 卷";
-                if (!HasName(missing, label)) missing.Add(label);
+                format = "ZIP";
+                var last = members[members.Count - 1];
+                if (!EmbeddedArchive.HasZipEndRecord(last.Path)) set.Failure = MissingTail(last.Path);
             }
-            var first = "";
-            var firstExists = false;
-            if (found.ContainsKey(1))
-            {
-                first = found[1].Path;
-                firstExists = true;
-            }
-            else if (vol != null && !string.IsNullOrEmpty(vol.First))
-                first = vol.First;
             else
             {
-                var fm = Regex.Match(name, "^(.*)\\.rar$", RegexOptions.IgnoreCase);
-                first = fm.Success ? Path.Combine(dir, fm.Groups[1].Value + ".rar") : Path.Combine(dir, seedBase + ".rar");
+                format = MagicFormat(set.First);
+                set.Unknown = "无法根据首卷确认归档总长度或尾卷";
+                if (format == "" && SplitPartRejectInfo(set.First) != null)
+                    set.Failure = "分卷头无效，疑似孤儿或损坏分卷";
             }
-            var last = members.Count > 0 ? members[members.Count - 1] : new VolumeMember { Path = path, NeedsMore = seedMeta.NeedsMore };
-            var extraReason = "";
-            if (last.NeedsMore)
-                extraReason = "分卷不齐全，停止解压：" + Path.GetFileName(last.Path) + " 之后缺少后续分卷";
-            var complete = firstExists && missing.Count == 0 && zero.Count == 0 && extraReason == "";
-            var reason = "";
-            if (!complete)
+        }
+
+        private static List<VolumeMemberSnapshot> CheckRar(Candidates set, DirectoryIndex index, out string format)
+        {
+            var result = new List<VolumeMemberSnapshot>();
+            format = "";
+            foreach (var pair in set.Paths)
             {
-                if (extraReason != "") reason = extraReason;
-                else if (!firstExists) reason = "分卷不齐全，停止解压：找不到第一卷（" + Path.GetFileName(first) + "）";
-                else if (zero.Count > 0) reason = "分卷不齐全，停止解压：分卷为空（" + JoinNames(FileNames(zero), 8) + "）";
-                else if (missing.Count > 0) reason = "分卷不齐全，停止解压：缺少 " + JoinNames(missing, 8);
-                else reason = "分卷不齐全，停止解压：" + Path.GetFileName(path);
+                var header = index.Content(pair.Value);
+                var n = set.Kind == "rar-old" ? pair.Key + 1 : pair.Key;
+                var member = new VolumeMemberSnapshot(pair.Value, n, header.NeedsMoreVolumes);
+                result.Add(member);
+                if (!member.Exists || member.Size == 0) continue;
+                if (header.HeaderEncrypted)
+                {
+                    set.Unknown = "RAR 卷头已加密";
+                    continue;
+                }
+                if (!header.IsVolume || (header.Kind != "rar4" && header.Kind != "rar5"))
+                {
+                    set.Failure = "分卷头无效，疑似孤儿或损坏分卷（" + Path.GetFileName(pair.Value) + "）";
+                    continue;
+                }
+                if (format != "" && format != header.Format) set.Failure = "RAR 分卷格式不一致";
+                format = header.Format;
+                if (header.Kind == "rar5" && header.VolumeIndex != n - 1)
+                    set.Failure = "RAR5 分卷序号与文件名不一致";
+                if (!header.NeedsMoreVolumes && result.Count < set.Paths.Count)
+                    set.Failure = "RAR 结束卷之后仍有同名分卷";
             }
-            var volPaths = members.Select(m => m.Path).ToList();
-            var volSet = new VolumeSet
+            if (result.Count > 0 && result[result.Count - 1].NeedsMore)
+                set.Failure = MissingTail(result[result.Count - 1].Path);
+            return result;
+        }
+
+        private static Candidates UnreadableDirectory(string path)
+        {
+            var set = Single(path);
+            set.Kind = "unknown";
+            set.Failure = "无法读取分卷所在目录";
+            return set;
+        }
+
+        private static SplitInspectResult Inspect(string selected, BatchIndex batch)
+        {
+            var path = Path.GetFullPath(selected);
+            var content = EmbeddedArchive.SplitVolumeInfo(path);
+            var meta = VolumeMetaOf(path, content);
+            Candidates set;
+            try { set = Resolve(path, content, meta, batch); }
+            catch (IOException) { set = UnreadableDirectory(path); }
+            catch (UnauthorizedAccessException) { set = UnreadableDirectory(path); }
+            var exists = File.Exists(set.First);
+            if (set.Kind == "rar5" && !set.Paths.ContainsKey(1)) exists = false;
+            if (set.Kind == "zip-split" && !set.Paths.ContainsKey(0)) exists = false;
+            var format = meta.Format;
+            long expected = 0;
+            List<VolumeMemberSnapshot> members;
+            if (set.Kind == "rar5" || set.Kind == "rar-part" || set.Kind == "rar-old")
+                members = CheckRar(set, batch.Get(DirOf(path)), out format);
+            else
             {
-                First = first, FirstExists = firstExists,
-                IsFirst = firstExists && Lower(first) == Lower(path),
-                Volumes = volPaths, Missing = missing, Zero = zero, Kind = "rar5",
-                Complete = complete, Signature = VolumeSetSignature(volPaths, missing)
-            };
+                members = set.Paths.Select(p => new VolumeMemberSnapshot(p.Value,
+                    set.Kind == "zip-split" ? p.Key + 1 : p.Key, false)).ToList();
+                if (set.Kind == "zip-split") format = "ZIP";
+                if (set.Kind == "numeric" || set.Kind == "7z-split")
+                {
+                    format = "";
+                    if (exists && members.Count > 0) CheckNumeric(set, members, out expected, out format);
+                }
+            }
+            if (!members.Any(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase)))
+                set.Failure = "所选文件不属于已确认的分卷组或已发生变化";
+            var snapshot = new VolumeSnapshot(set.First, exists, set.Kind, members, set.Missing,
+                new string[0], expected, set.Failure, set.Unknown, set.ZipBase);
+            var vol = snapshot.ForSelection(path);
+            var splitKind = set.Kind == "rar-part" && format == "RAR5" ? "rar5" : set.Kind;
             return new SplitInspectResult
             {
-                IsVolume = true, Complete = complete, First = first, FirstExists = firstExists,
-                Kind = "rar5", Missing = missing, Zero = zero, Reason = reason,
-                Content = content, Vol = volSet, Meta = seedMeta, Members = members,
-                Dir = dir, BaseName = seedBase, Format = "RAR5"
+                IsVolume = set.Kind != "single", Complete = snapshot.Complete, First = snapshot.First,
+                FirstExists = snapshot.FirstExists, Kind = splitKind, Missing = snapshot.Missing.ToList(),
+                Zero = snapshot.Zero.ToList(), Reason = snapshot.Reason, Content = content, Vol = vol, Meta = meta,
+                Members = members.Select(m => new VolumeMember { Index = m.Index, Path = m.Path,
+                    Size = m.Size, NeedsMore = m.NeedsMore }).ToList(),
+                Dir = DirOf(path), BaseName = GroupBaseName(set.First), Format = format, ExpectedBytes = expected
             };
         }
 
         public static SplitInspectResult InspectSplit(string path)
         {
-            var vol = Volumes(path);
-            var content = EmbeddedArchive.SplitVolumeInfo(path);
-            var meta = VolumeMetaOf(path, content);
-            if (meta.Kind == "rar5" && meta.IsVolume)
-                return InspectRar5Set(path, meta, vol, content);
-            var isVol = vol.Kind != "single";
-            var missing = new List<string>(vol.Missing);
-            var zero = new List<string>(vol.Zero);
-            var first = vol.First;
-            var firstExists = vol.FirstExists;
-            var extraReason = "";
-            long expectedBytes = 0;
-            var name = Path.GetFileName(path);
-            var dir = DirOf(path);
-            var baseName = name;
-            var m = Regex.Match(name, "^(.*)\\.zip$", RegexOptions.IgnoreCase);
-            if (m.Success) baseName = m.Groups[1].Value;
-            else
-            {
-                m = Regex.Match(name, "^(.*)\\.z\\d\\d$", RegexOptions.IgnoreCase);
-                if (m.Success) baseName = m.Groups[1].Value;
-            }
-            if (!isVol && content.Detected && content.Kind == "zip-split")
-            {
-                isVol = true;
-                vol.Kind = "zip-split";
-                var zmMain = Regex.Match(name, "^(.*)\\.zip$", RegexOptions.IgnoreCase);
-                if (zmMain.Success)
-                {
-                    var stripped = SplitBrowserBase(baseName);
-                    if (stripped != "" && stripped != baseName && !File.Exists(Path.Combine(dir, stripped + ".zip")))
-                        baseName = stripped;
-                    first = path;
-                }
-                else first = Path.Combine(dir, baseName + ".zip");
-                vol.ZipBase = baseName;
-                var expected = content.VolumeIndex;
-                if (expected < 1) expected = 1;
-                for (var i = 1; i <= expected; i++)
-                {
-                    var zname = baseName + ".z" + PadNumber(i, 2);
-                    if (!File.Exists(Path.Combine(dir, zname)) && !HasName(missing, zname))
-                        missing.Add(zname);
-                }
-                firstExists = File.Exists(first);
-                if (!firstExists && !HasName(missing, baseName + ".zip"))
-                    missing.Add(baseName + ".zip");
-            }
-            if (isVol && vol.Kind == "zip-split")
-            {
-                var zipVol = vol.FirstExists ? vol.First : path;
-                var zinfo = content;
-                if ((!zinfo.Detected || zinfo.Kind != "zip-split") && Lower(zipVol) != Lower(path))
-                    zinfo = EmbeddedArchive.SplitVolumeInfo(zipVol);
-                var zname = Path.GetFileName(zipVol);
-                var zdir = DirOf(zipVol);
-                var zbase = vol.ZipBase != "" ? vol.ZipBase : Regex.Replace(zname, "\\.zip$", "", RegexOptions.IgnoreCase);
-                if (zinfo.Detected && zinfo.Kind == "zip-split" && zinfo.VolumeIndex > 0)
-                {
-                    for (var i = 1; i <= zinfo.VolumeIndex; i++)
-                    {
-                        var wn = zbase + ".z" + PadNumber(i, 2);
-                        if (!File.Exists(Path.Combine(zdir, wn)) && !HasName(missing, wn))
-                            missing.Add(wn);
-                    }
-                }
-            }
-            if (!isVol && content.Detected && content.IsVolume && Regex.IsMatch(content.Kind, "^rar"))
-            {
-                isVol = true;
-                first = path;
-                firstExists = true;
-                if (!HasName(missing, "其余分卷")) missing.Add("其余分卷");
-            }
-            if (!isVol && meta.Kind == "7z-split" && meta.IsVolume)
-            {
-                isVol = true;
-                vol.Kind = "7z-split";
-                first = path;
-                firstExists = true;
-                expectedBytes = meta.TotalBytes;
-                extraReason = "分卷不齐全，停止解压：" + Path.GetFileName(path) + " 之后缺少后续分卷（现有 1 卷总大小不足）";
-            }
-            if (!isVol)
-            {
-                return new SplitInspectResult
-                {
-                    IsVolume = false, Complete = false, First = path, FirstExists = true,
-                    Kind = "single", Missing = new List<string>(), Zero = new List<string>(),
-                    Reason = "", Content = content, Vol = vol, Meta = meta,
-                    Members = new List<VolumeMember>(), Dir = dir, BaseName = baseName, Format = meta.Format
-                };
-            }
-            if (firstExists && missing.Count == 0 && zero.Count == 0 && extraReason == "")
-            {
-                if (vol.Kind == "numeric" && vol.Volumes.Count > 0)
-                {
-                    var firstVol = vol.FirstExists ? vol.First : vol.Volumes[0];
-                    var expected = EmbeddedArchive.SevenZipTotalSize(firstVol);
-                    expectedBytes = expected;
-                    if (expected > 0)
-                    {
-                        long total = 0;
-                        foreach (var vp in vol.Volumes)
-                        {
-                            try { total += new FileInfo(vp).Length; } catch { }
-                        }
-                        if (total < expected)
-                            extraReason = "分卷不齐全，停止解压：" + Path.GetFileName(firstVol) + " 之后缺少后续分卷（现有 " + vol.Volumes.Count + " 卷总大小不足）";
-                    }
-                    else if (EmbeddedArchive.IsZipStart(firstVol))
-                    {
-                        var lastVol = vol.Volumes[vol.Volumes.Count - 1];
-                        if (!EmbeddedArchive.HasZipEndRecord(lastVol))
-                            extraReason = "分卷不齐全，停止解压：" + Path.GetFileName(lastVol) + " 之后缺少后续分卷";
-                    }
-                }
-                else if (vol.Kind == "rar-part" || vol.Kind == "rar-old")
-                {
-                    var lastVol = vol.Volumes[vol.Volumes.Count - 1];
-                    var rarInfo = EmbeddedArchive.SplitVolumeInfo(lastVol);
-                    if (Regex.IsMatch(rarInfo.Format ?? "", "^RAR"))
-                    {
-                        if (rarInfo.HeaderEncrypted)
-                        {
-                            if (vol.Kind == "rar-part" && vol.Volumes.Count == 1)
-                                extraReason = "分卷不齐全，停止解压：" + Path.GetFileName(lastVol) + " 之后缺少后续分卷";
-                        }
-                        else if (rarInfo.IsVolume && rarInfo.NeedsMoreVolumes)
-                            extraReason = "分卷不齐全，停止解压：" + Path.GetFileName(lastVol) + " 之后缺少后续分卷";
-                    }
-                }
-            }
-            var complete = firstExists && missing.Count == 0 && zero.Count == 0 && extraReason == "";
-            var reason = "";
-            if (!complete)
-            {
-                if (extraReason != "") reason = extraReason;
-                else if (!firstExists) reason = "分卷不齐全，停止解压：找不到第一卷（" + Path.GetFileName(first) + "）";
-                else if (zero.Count > 0) reason = "分卷不齐全，停止解压：分卷为空（" + JoinNames(FileNames(zero), 8) + "）";
-                else if (missing.Count > 0) reason = "分卷不齐全，停止解压：缺少 " + JoinNames(missing, 8);
-                else reason = "分卷不齐全，停止解压：" + Path.GetFileName(path);
-            }
-            var members = new List<VolumeMember>();
-            var seenMember = new HashSet<string>();
-            foreach (var vp in vol.Volumes)
-            {
-                if (string.IsNullOrEmpty(vp) || !File.Exists(vp)) continue;
-                var key = Lower(vp);
-                if (!seenMember.Add(key)) continue;
-                var size = 0L;
-                try { size = new FileInfo(vp).Length; } catch { }
-                members.Add(new VolumeMember { Index = members.Count + 1, Path = vp, Size = size, NeedsMore = false });
-            }
-            if (File.Exists(path))
-            {
-                var key = Lower(path);
-                if (!seenMember.Contains(key))
-                {
-                    var size = 0L;
-                    try { size = new FileInfo(path).Length; } catch { }
-                    members.Add(new VolumeMember { Index = members.Count + 1, Path = path, Size = size, NeedsMore = false });
-                }
-            }
-            var groupBase = GroupBaseName(first != "" && File.Exists(first) ? first : path, vol.Kind);
-            var formatLabel = meta.Format;
-            if (formatLabel == "")
-                formatLabel = (vol.Kind == "numeric" || vol.Kind == "7z-split") ? "7Z" : (vol.Kind == "zip-split" ? "ZIP" : "RAR");
-            return new SplitInspectResult
-            {
-                IsVolume = true, Complete = complete, First = first, FirstExists = firstExists,
-                Kind = vol.Kind, Missing = missing, Zero = zero, Reason = reason,
-                Content = content, Vol = vol, Meta = meta, Members = members,
-                Dir = dir, BaseName = groupBase, Format = formatLabel, ExpectedBytes = expectedBytes
-            };
+            return Inspect(path, new BatchIndex());
+        }
+
+        public static VolumeSet Volumes(string path)
+        {
+            return GroupInfo(path);
+        }
+
+        public static VolumeSet GroupInfo(string path)
+        {
+            return InspectSplit(path).Vol;
         }
 
         public sealed class VolumeGroup
@@ -814,62 +689,60 @@ namespace ArcFlow.Core.Archives
             public string Kind = "";
             public bool IsFirstSelected;
             public long SetBytes;
+            public VolumeSnapshot Snapshot { get; internal set; }
+            public bool Complete { get { return Snapshot.Complete; } }
+            public bool CompleteKnown { get { return Snapshot.CompleteKnown; } }
+            public bool CanProbe { get { return Snapshot.CanProbe; } }
+            public string Signature { get { return Snapshot.Signature; } }
+            public string Reason { get { return Snapshot.Reason; } }
+
+            public VolumeSet ToVolumeSet()
+            {
+                return Snapshot.ForSelection(IsFirstSelected ? Snapshot.First : null);
+            }
         }
 
         public static List<VolumeGroup> BuildVolumeGroups(IEnumerable<string> arr)
         {
-            var groups = new List<VolumeGroup>();
-            var byFirst = new Dictionary<string, VolumeGroup>(StringComparer.OrdinalIgnoreCase);
-            foreach (var path in arr)
-            {
-                var vol = GroupInfo(path);
-                var first = vol.First;
-                var key = Lower(first);
-                VolumeGroup group;
-                if (byFirst.TryGetValue(key, out group))
-                {
-                    group.Selected.Add(path);
-                    continue;
-                }
-                group = new VolumeGroup
-                {
-                    First = first, FirstExists = vol.FirstExists, Selected = new List<string> { path },
-                    Volumes = vol.Volumes, Missing = vol.Missing, Zero = vol.Zero, Kind = vol.Kind,
-                    IsFirstSelected = false
-                };
-                byFirst[key] = group;
-                groups.Add(group);
-            }
-            foreach (var group in groups)
-            {
-                foreach (var selected in group.Selected)
-                    if (Lower(selected) == Lower(group.First))
-                        group.IsFirstSelected = true;
-                group.SetBytes = SetSize(new VolumeSet { Volumes = group.Volumes });
-            }
-            return groups;
+            return BuildVolumeGroups(arr, null);
         }
 
-        public static VolumeSet GroupInfo(string path)
+        /// <summary>directoryFiles 可传入同一轮扫描得到的完整目录文件列表，勿先按扩展名过滤。</summary>
+        public static List<VolumeGroup> BuildVolumeGroups(IEnumerable<string> selected, IEnumerable<string> directoryFiles)
         {
-            var vol = Volumes(path);
-            if (vol.Kind == "single")
+            int ignored;
+            return BuildVolumeGroups(selected, directoryFiles, out ignored);
+        }
+
+        public static List<VolumeGroup> BuildVolumeGroups(IEnumerable<string> selected, IEnumerable<string> directoryFiles,
+            out int directoryEnumerations)
+        {
+            var batch = new BatchIndex(directoryFiles);
+            var groups = new List<VolumeGroup>();
+            var byMember = new Dictionary<string, VolumeGroup>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in selected)
             {
-                var content = EmbeddedArchive.SplitVolumeInfo(path);
-                if (content.Detected && content.Kind == "zip-split")
+                var key = Path.GetFullPath(path);
+                VolumeGroup group;
+                if (!byMember.TryGetValue(key, out group))
                 {
-                    var split = InspectSplit(path);
-                    var volumes = split.Vol != null && split.Vol.Volumes != null ? split.Vol.Volumes : new List<string> { path };
-                    return new VolumeSet
+                    var snapshot = Inspect(path, batch).Snapshot;
+                    group = new VolumeGroup
                     {
-                        First = split.First, FirstExists = split.FirstExists, Volumes = volumes,
-                        Missing = split.Missing, Zero = split.Zero, Kind = split.Kind,
-                        ZipBase = split.Vol != null ? split.Vol.ZipBase : "", IsFirst = true
+                        Snapshot = snapshot, First = snapshot.First, FirstExists = snapshot.FirstExists,
+                        Volumes = snapshot.Volumes.ToList(), Missing = snapshot.Missing.ToList(),
+                        Zero = snapshot.Zero.ToList(), Kind = snapshot.Kind, SetBytes = snapshot.SetBytes
                     };
+                    byMember[key] = group;
+                    foreach (var member in snapshot.Volumes) byMember[member] = group;
+                    groups.Add(group);
                 }
+                group.Selected.Add(path);
+                if (group.FirstExists && string.Equals(key, group.First, StringComparison.OrdinalIgnoreCase))
+                    group.IsFirstSelected = true;
             }
-            return vol;
+            directoryEnumerations = batch.Enumerations;
+            return groups;
         }
     }
 }
-

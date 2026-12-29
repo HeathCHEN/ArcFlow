@@ -15,7 +15,7 @@ namespace ArcFlow.Core.Archives
 
         public static IList<string> BuiltinArchiveExtensions()
         {
-            return Builtin;
+            return Array.AsReadOnly(Builtin);
         }
 
         public static bool IsBuiltinArchiveExtension(string ext)

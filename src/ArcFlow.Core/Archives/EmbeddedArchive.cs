@@ -896,9 +896,9 @@ namespace ArcFlow.Core.Archives
 
         public static string SplitPartNameKind(string name)
         {
-            if (Regex.IsMatch(name ?? "", "\\.z\\d\\d$", RegexOptions.IgnoreCase)) return "zip-split";
+            if (Regex.IsMatch(name ?? "", @"\.z[0-9]{2,}$", RegexOptions.IgnoreCase)) return "zip-split";
             if (Regex.IsMatch(name ?? "", "\\.part\\d+\\.rar$", RegexOptions.IgnoreCase)) return "rar-part";
-            if (Regex.IsMatch(name ?? "", "\\.0\\d{2,}$", RegexOptions.IgnoreCase)) return "numeric";
+            if (Regex.IsMatch(name ?? "", @"(?:\.0[0-9]{2,}|\.(?:7z|zip|rar)\.[0-9]{3,})$", RegexOptions.IgnoreCase)) return "numeric";
             if (Regex.IsMatch(name ?? "", "\\.[r-z]\\d\\d$", RegexOptions.IgnoreCase)) return "rar-old";
             return "";
         }
@@ -1076,7 +1076,8 @@ namespace ArcFlow.Core.Archives
                     sawMain = true;
                     if (headSize < 13) break;
                     isVolume = (flags & 0x0001) != 0;
-                    if (!isVolume) break;
+                    result.HeaderEncrypted = (flags & 0x0080) != 0;
+                    if (!isVolume || result.HeaderEncrypted) break;
                 }
                 else if (type == 0x74)
                 {
@@ -1107,7 +1108,7 @@ namespace ArcFlow.Core.Archives
                 result.Detected = true;
                 result.IsVolume = true;
                 result.VolumeIndex = 0;
-                result.NeedsMoreVolumes = more || !endFound;
+                result.NeedsMoreVolumes = !result.HeaderEncrypted && (more || !endFound);
             }
             return result;
         }
