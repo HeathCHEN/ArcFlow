@@ -149,7 +149,12 @@ try {
         $previewWin = [System.Windows.Automation.AutomationElement]::FromHandle($preview.MainWindowHandle)
         $treeCond = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')
-        $treeItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $treeCond)
+        $treeItem = $null
+        for ($wait = 0; $wait -lt 40; $wait++) {
+            $treeItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $treeCond)
+            if ($treeItem) { break }
+            Start-Sleep -Milliseconds 250
+        }
         if (!$treeItem) { throw '预览树未显示 a.txt' }
         $treeItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Start-Sleep -Milliseconds 400
