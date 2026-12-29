@@ -6,22 +6,24 @@
 
 | 主责 | 批次 | 编号 | 文件（Core、UI、Cli 分别位于 src 对应项目，测试均在 tests/ArcFlow.Tests） | 验收 | 状态 |
 |---|---|---|---|---|---|
-| B | 0 | H10 A5 L02 | build.ps1、tools、workflows、tests/ArcFlow.Tests/Program.cs | 临时树内重建同版本保留旧目录，最新链接只在验收后切换。三组测试与 SKIP、引擎及最终 ZIP 冒烟，版本说明截断。 | 计划 |
-| W | 0→2 | H02 H05 H07 M03 M04 M05 M06 A3 | Core/Watch、WatchTests.cs | 无按名结束进程，假 owner 与慢任务停止，配置刷新，5001 条、提示模式、补卷与产物跨重启不重入，不可读目录。 | 计划 |
-| X | 0→2 | P1 H03 H04 M08 M10 M11 M12 M13 A1 P2 P3 | Core/Extraction、Execution、ExtractionTests.cs | 固定正式回收站实现，替身验证源包保留。冲突锁、批次失败、取消回退、落盘失败、重名上限、复制跳过与改名。 | 计划 |
-| C | 1 | H08 H09 M18 M19 A4 P6 | Core/Config、Passwords、Util、ConfigTests.cs | 旧 INI 字节不变，交错保存、替换或备份失败保留原件，外部候选开关及去重。 | 计划 |
-| V | 1→2 | M01 M02 H06 A6 P5 | Core/Archives、Verification、VolumeTests.cs | 卷组快照、防御复制、目录一次索引、缺尾补卷、零卷、孤儿卷、99/100 卷，探测与列目录使用代码页。 | 计划 |
-| R | 2 | H01 M16 M17 A2 P8 | UI/PreviewStandaloneHost、ToolWindows、Core/Cache、PreviewTests.cs | 手动解锁复用，重名保护，切包不串树、缓存命中和失效、清理本次临时产物。 | 计划 |
-| U | 2 | M20 M21 L01 L03 A7 P7 | UI/Settings*、WatchLogStore、Core/Shell、SettingsTests.cs | 修复重试与菜单契约、更新能力、错误提示，测试字段适配和保存确认。联调 W 的监视控制与 C 的导入接口。 | 计划 |
-| K | 2 | M07 M09 M14 M15 A8 P9 | Cli/Program、Core/Compression、Tasks、CliTests.cs | 批次分组及目标、参数绑定、info、压缩无效输入、退出码和日志，中文空格路径、逐项对账 JSON，通知和任务页。 | 计划 |
-| Lead | 0→3 | P4 | Core/Pipeline、PipelineTests.cs、程序集、文档及上述集成点 | 观察回调抛错、步骤副本、条件求值及异类子帧。统一接口、复核测试隔离、临时目录编译回归、报告。 | 计划 |
+| B | 0 | H10 A5 L02 | build.ps1、tools、workflows、tests/ArcFlow.Tests/Program.cs | 临时树内重建同版本保留旧目录，最新链接只在验收后切换。三组测试与 SKIP、引擎及最终 ZIP 冒烟，版本说明截断。 | 已修复（8f537e7；新增回归 4555a0b） |
+| W | 0→2 | H02 H05 H07 M03 M04 M05 M06 A3 | Core/Watch、WatchTests.cs | 无按名结束进程，假 owner 与慢任务停止，配置刷新，5001 条、提示模式、补卷与产物跨重启不重入，不可读目录。 | 已修复（2285c76、b52abca、43fab4d） |
+| X | 0→2 | P1 H03 H04 M08 M10 M11 M12 M13 A1 P2 P3 | Core/Extraction、Execution、ExtractionTests.cs | 固定正式回收站实现，替身验证源包保留。冲突锁、批次失败、取消回退、落盘失败、重名上限、复制跳过与改名。 | 已修复（a32ddf9、eaf1aa3、d06f74e、43fab4d） |
+| C | 1 | H08 H09 M18 M19 A4 P6 | Core/Config、Passwords、Util、ConfigTests.cs | 旧 INI 字节不变，交错保存、替换或备份失败保留原件，外部候选开关及去重。 | 已修复（d221ca7、1bc0ae1） |
+| V | 1→2 | M01 M02 H06 A6 P5 | Core/Archives、Verification、VolumeTests.cs | 卷组快照、防御复制、目录一次索引、缺尾补卷、零卷、孤儿卷、99/100 卷，探测与列目录使用代码页。 | 已修复（57424df、43fab4d） |
+| R | 2 | H01 M16 M17 A2 P8 | UI/PreviewStandaloneHost、ToolWindows、Core/Cache、PreviewTests.cs | 手动解锁复用，重名保护，切包不串树、缓存命中和失效、清理本次临时产物。 | 已整合并补齐（21e1dd7、4555a0b） |
+| U | 2 | M20 M21 L01 L03 A7 P7 | UI/Settings*、WatchLogStore、Core/Shell、SettingsTests.cs | 修复重试与菜单契约、更新能力、错误提示，测试字段适配和保存确认。联调 W 的监视控制与 C 的导入接口。 | 已整合并补齐（8ff0533、4555a0b） |
+| K | 2 | M07 M09 M14 M15 A8 P9 | Cli/Program、Core/Compression、Tasks、CliTests.cs | 批次分组及目标、参数绑定、info、压缩无效输入、退出码和日志，中文空格路径、逐项对账 JSON，通知和任务页。 | 已整合并补齐（8057abe、4555a0b） |
+| Lead | 0→3 | P4 | Core/Pipeline、PipelineTests.cs、程序集、文档及上述集成点 | 观察回调抛错、步骤副本、条件求值及异类子帧。统一接口、复核测试隔离、临时目录编译回归、报告。 | 已修复（71f05f2、4cb7bd8、43fab4d、4555a0b） |
+| Lead（联调） | 3 | 全部集成点 | 临时构建、隔离测试、文档与报告 | 纯逻辑/引擎/打包三段真实验证；当前结果见 `FIX_REPORT.md`。 | 已完成（4555a0b 及文档提交） |
 
 ## 去重后的执行顺序
 
 - 0 安全前置。B 隔离注册表、真实进程、用户目录与发布树。W 取消按名清理。X 去掉正式代码中环境切换永久删除。Lead 单独检查上述边界，过关前只读检查和编辑，不执行构建、测试、桌面程序。所有运行使用全新临时根。
 - 1 纯对象和持久化。C 冻结 schema 并提供锁内编辑与导入。V 重用卷成员检查。Lead 收紧流水线观察接口。维持旧键、命令、日志、记录与旧名读取。
 - 2 宿主到 Core 联调。W 和 K 交接通知、X 和 K 交接批次回收与选项、R 复用 X 和 C、U 复用 W 和 C。先串行保证结果语义。保留 WPF 双宿主、现有运行时、帧栈与小型测试宿主，不引入容器、数据库、总线或全窗 MVVM。
-- 3 构建回归。按纯逻辑、隔离引擎、隔离桌面分组，外部程序及注册表操作不在真实桌面验证。静态检查和跳过不能冒充运行通过。每个编号记录文件、SHA、已修或剩余风险。只提交本地修复���支，不合并、不部署。
+- 3 构建回归。按纯逻辑、隔离引擎、隔离桌面分组，外部程序及注册表操作不在真实桌面验证。静态检查和跳过不能冒充运行通过。每个编号记录文件、SHA、已修或剩余风险。只提交本地修复分支，不合并、不部署。
+- 4 本轮收尾状态：K/R/U 的 WIP 已无损提交到各自分支（K `7368eed`、R `3aa157f`、U `3d451d1`）并合入整合分支；补全了 CLI 分卷选中来源、预览/设置测试、Shell 标签兼容与 7-Zip 26 时间格式归一化。详细逐项验收、构建/测试命令与通过数见根目录 `FIX_REPORT.md`；桌面 UI 冒烟因需要一次性隔离桌面未在当前会话运行。
 
 ## 路线覆盖
 

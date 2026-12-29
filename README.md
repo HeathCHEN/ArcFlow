@@ -36,27 +36,35 @@ ArcFlow 1.0.0 是 SmartZip 4.15~4.16 全部更新（基线 4.16.0, build 174）�
 要求 Windows 自带 .NET Framework 4.8 编译器（`C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe`），无需 dotnet SDK。发布包默认会尝试通过 `tools/get-7zip-zstd.ps1` 准备 7-Zip ZS；已有本地 7-Zip ZS 目录时可用 `-SevenZipSource` 指定，避免重复下载。
 
 ```powershell
-pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1
+# 建议用 -OutputRoot 指向全新临时目录，避免触碰已有绿色版或发布目录
+pwsh -NoProfile -File .\build.ps1 -OutputRoot "$env:TEMP\arcflow-build"
 ```
 
 只构建并打包、不运行测试：
 
 ```powershell
-pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun
+pwsh -NoProfile -File .\build.ps1 -NoRun -OutputRoot "$env:TEMP\arcflow-build"
+```
+
+只编译到临时目录、不打包（回归测试推荐方式，测试程序会复制到隔离沙盒）：
+
+```powershell
+pwsh -NoProfile -File .\build.ps1 -NoRun -NoPackage -OutputRoot "$env:TEMP\arcflow-build"
 ```
 
 指定本机已有的 7-Zip ZS 目录：
 
 ```powershell
-pwsh -NoProfile -File E:\localRepo\ArcFlow\build.ps1 -NoRun -SevenZipSource 'D:\Tools\7-zip-zstd'
+pwsh -NoProfile -File .\build.ps1 -NoRun -SevenZipSource 'D:\Tools\7-zip-zstd' -OutputRoot "$env:TEMP\arcflow-build"
 ```
 
 构建完成后：
 
-- 发布目录：`Releases\ArcFlow_1.0.0\`（可直接双击其中的 `ArcFlow.exe` 使用）
-- 最新版链接：`Releases\latest\` 是指向本次构建发布目录的目录联接（Junction），每次构建自动更新；快捷方式可固定指向 `Releases\latest\ArcFlow.exe`
+- 构建先写入 `OutputRoot\.build-<运行号>` 临时 staging 目录；同版本重建不会覆盖或删除已有 `Releases\ArcFlow_<版本>` 与 `.zip`，而是生成带唯一后缀的新目录
+- 发布目录：`Releases\ArcFlow_1.0.0\`（可直接双击其中的 `ArcFlow.exe` 使用）；只有通过测试与最终 ZIP 验收（未指定 `-NoRun`）后，`Releases\latest` Junction 才切换到新目录
+- 最新版链接：`Releases\latest\` 是指向本次构建发布目录的目录联接（Junction）；快捷方式可固定指向 `Releases\latest\ArcFlow.exe`
 - 发布压缩包：`Releases\ArcFlow_1.0.0.zip`（构建脚本会输出 SHA-256）
-- 中间产物与测试程序仍在 `artifacts/`，不会混入发布目录
+- 中间产物与测试程序仍在 `artifacts/`，不会混入发布目录；发布目录内如有普通文件 `Releases\latest` 而非 Junction，构建会停止并提示人工处理，不会删除它
 
 发布目录 `Releases\ArcFlow_1.0.0\` 的内容：
 
@@ -81,22 +89,26 @@ LICENSE
 ## 回归测试
 
 ```powershell
-# 核心/CLI/INI/任务日志/监视/预览策略等回归
-& E:\localRepo\ArcFlow\artifacts\ArcFlow.Tests.exe
+# 纯逻辑组（无子进程、无引擎、无桌面）：配置/卷组/预览/设置/任务日志/Pipeline 等
+pwsh -NoProfile -File .\tools\run-regression.ps1 -Profile pure -Strict
 
-# WPF 设置与预览 UI 自动化冒烟
-pwsh -NoProfile -File E:\localRepo\ArcFlow\tests\ui-smoke.ps1
+# 纯逻辑 + 隔离引擎/CLI 组；需要指向 7-Zip（含同目录 7z.dll）
+$env:ARCFLOW_TEST_7Z = 'C:\path\to\7z.exe'
+pwsh -NoProfile -File .\tools\run-regression.ps1 -Profile headless -Strict
 
-# 分层统一入口（quick / headless / ui / full）
-pwsh -NoProfile -File E:\localRepo\ArcFlow\tools\run-regression.ps1 -Profile full
+# 发布说明截断、同版本保留旧目录与 Junction 验收契约
+pwsh -NoProfile -File .\tools\test-release.ps1
+
+# 桌面 WPF 冒烟：只能在一次性隔离 Windows 桌面/VM 上显式运行
+pwsh -NoProfile -File .\tools\run-regression.ps1 -Profile ui -IsolatedDesktop -Strict
 ```
 
-核心测试以 `ALL PASS` 结束；UI 冒烟以 `UI SMOKE PASS` 结束；分层入口以 `ARCFLOW REGRESSION PASS` 结束。
+测试程序以 `PASS=<n> FAIL=<n> SKIP=<n>` 汇总；`--strict`/`-Strict` 把任何 SKIP 也视为失败。回归脚本默认使用全新临时构建根和隔离沙盒，不读取或修改真实用户配置、真实桌面发布目录或真实回收站；缺少引擎时相关用例明确记为 SKIP，不冒充通过。桌面 UI 冒烟必须显式传 `-IsolatedDesktop`，脚本会拒绝在普通桌面运行。
 
 ## CI 与发布
 
-- `.github/workflows/release.yml`：推送 `v*` tag 时触发（tag 必须与 `src/ArcFlow.Cli/AssemblyInfo.cs` 的 `AssemblyInformationalVersion` 一致）。校验版本与 `packaging/更新说明.txt` 中对应版本段落，执行 `build.ps1`（核心回归 + 打包），生成 `Releases/ArcFlow_<版本>.zip` 和同名 `.sha256`，并创建 GitHub Release，Release 正文由 `tools/get-release-notes.ps1 -Version <版本>` 从 `packaging/更新说明.txt` 提取。
-- `.github/workflows/selftest.yml`：仅支持手动触发，执行 `build.ps1` 构建并跑核心回归。
+- `.github/workflows/release.yml`：推送 `v*` tag 时触发（tag 必须与 `src/ArcFlow.Cli/AssemblyInfo.cs` 的 `AssemblyInformationalVersion` 一致）。校验版本与 `packaging/更新说明.txt` 中对应版本段落，执行 `tools/test-release.ps1`，在全新临时目录运行 `build.ps1 -StrictTests`（纯逻辑 + 打包 + 解包最终 ZIP 用随包 7-Zip ZS 跑引擎回归），再生成 `.sha256` 并创建 GitHub Release；Release 正文由 `tools/get-release-notes.ps1 -Version <版本>` 截取当前版本段落。
+- `.github/workflows/selftest.yml`：PR / 手动触发运行纯逻辑与发布脚本检查；手动触发可选在临时目录打包并跑最终 ZIP 引擎回归，或显式开启隔离桌面 UI 冒烟。
 - `.github/dependabot.yml`：每周检查 GitHub Actions 依赖更新。
 
 原始 SmartZip 4.16 回归脚本、AHK 单测和辅助工具已归档到 `tests/smartzip-4.16/` 与 `tools/smartzip-4.16/`，详见各自目录的 `README.md`；原始回归设计文档见 `docs/smartzip-4.16/`。
@@ -105,12 +117,15 @@ pwsh -NoProfile -File E:\localRepo\ArcFlow\tools\run-regression.ps1 -Profile ful
 
 - 配置：`ArcFlow.ini` 主路径与 `SmartZip.ini` 兼容回退、首次运行自动迁移旧 `SmartZip.ini`（同目录或从旧 SmartZip 右键菜单注册表定位旧安装目录；旧文件不改动）、默认值、旧版配置迁移、配置导入/导出/重置、密码库加密与保护。
 - 执行：解压、压缩、复制、检查、计划、列目录、格式/编码/预检/深层检测、信息查询；7-Zip 失败后的 WinRAR/UnRAR/bsdtar 回退。
-- CLI：`x`、`xhere`、`xc`、`a`、`copy`、`o`、`t`、`plan`、`list`、`detect`、`info`、`watch`、`preview`、`xto`；JSON 结果文件与任务日志。
-- 任务日志：解析/格式化/兼容旧分隔符/筛选/密码条目/阶段解析；`x`、`a`、`copy`、`t` 等任务写入。
-- 下载监视：状态记录、扫描/稳定等待、重复/失败记录、清理、按卷匹配、文件系统监听 + 轮询回退、互斥/所有权、宿主启动/停止与状态显示。
-- 预览：目录树、加密锁定与密码解锁、文件/批量/智能解压、直接打开、嵌套压缩包自动展开、内嵌/隐藏压缩包探测展开、失败回退提示。
-- 设置界面：常规/规则/密码库/任务/监视/预览缓存/右键菜单/关于等页面；右键菜单与发送到注册、经典菜单切换、拖入文件、任务重试/打开产物/复制路径等。
-- 兼容：旧 `SmartZip.ini` / `SmartZip.log` / `%SmartZipDir%` / 旧数据目录 / 旧互斥与归属注册表均作为回退兼容，界面和主路径统一使用 ArcFlow。
+- CLI：`x`、`xhere`、`xc`、`a`、`copy`、`o`、`t`、`plan`、`list`、`detect`、`info`、`watch`、`preview`、`xto`；统一命令/参数表与 `info` 能力清单；JSON 结果文件、退出码与任务日志逐项对账；错误前缀统一为 `ArcFlow:`。
+  - 有限支持/未提供：当前解压为串行执行，`--parallel` 只接受 `1`（其他值返回退出码 `2` 并明确报错）；`xc`/`xto`/`preview` 需要桌面交互；自动更新与回滚已移除，关于页改为打开 GitHub 发布页。
+- 任务日志：解析/格式化/兼容旧分隔符/筛选/密码条目/阶段解析；`x`、`a`、`copy`、`t` 等任务写入；覆盖成功/部分成功/失败/取消/跳过状态与日志写入警告，重试按记录参数和输入往返且不恢复密码。
+- 下载监视：状态记录、扫描/稳定等待、重复/失败记录、清理、按卷匹配、文件系统监听 + 轮询回退、互斥/所有权、宿主启动/停止与状态显示；支持只提示模式、通知/链路/进度开关、自身产物识别、跨重启去重与不可读子目录降级。
+  - 有限支持/未提供：当前版本不再在解压中临时重命名 `*.解压中`，设置页已改为说明；旧 `watchInProgressMark` 键保留兼容读取但不生效；启动/扫描仍会恢复并清理有任务记录的旧标记文件，未登记的同类后缀文件不会被改名。
+- 预览：后台串行会话、手动解锁密码在提取/打开/智能解压间复用（仅在当前窗口会话内）、选中项暂存后按冲突编号提交不覆盖、切包代数隔离与旧回信丢弃、树/探测预算按包重置、列表缓存命中与失效、直接打开文件的延迟回收。
+- 设置界面：常规/规则/密码库/任务/监视/预览缓存/右键菜单/关于等页面；右键菜单与发送到注册（标准 Windows 命令字符串，支持中文/空格安装路径）、经典菜单切换（注销后生效，不再结束 explorer）、拖入文件、任务重试/打开产物/复制路径等。
+  - 有限支持/未提供：自动更新/回滚入口明确提示不可用并打开 GitHub 发布页；外部主密码文件只读查看/导出；配置导入/重置先校验并备份，失败保留原件且不发送成功回执。
+- 兼容：旧 `SmartZip.ini` / `SmartZip.log` / `%SmartZipDir%` / 旧数据目录 / 旧互斥与归属注册表均作为回退兼容，界面和主路径统一使用 ArcFlow；旧 INI 源文件在迁移/保存后保持逐字节不变。
 
 ## 文档
 
