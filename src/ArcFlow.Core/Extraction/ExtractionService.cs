@@ -116,6 +116,7 @@ namespace ArcFlow.Core.Extraction
         public PasswordSession Passwords;
         public readonly HashSet<string> KeepOutputNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public readonly List<string> PendingDeleteSources = new List<string>();
+        internal Action<string> Recycle = ExtractionService.Recycle;
         public bool CopyFailed;
         public bool CopySkipped;
         public bool Cancelled;
@@ -764,12 +765,12 @@ namespace ArcFlow.Core.Extraction
                         if (File.Exists(rec.Source))
                         {
                             AddStep("复制后删除: " + rec.Source);
-                            File.Delete(rec.Source);
+                            Recycle(rec.Source);
                         }
                         else if (Directory.Exists(rec.Source))
                         {
                             AddStep("复制后删除: " + rec.Source);
-                            Directory.Delete(rec.Source, true);
+                            Recycle(rec.Source);
                         }
                     }
                     catch (Exception ex)
@@ -806,10 +807,24 @@ namespace ArcFlow.Core.Extraction
 
     public static class ExtractionService
     {
+        internal static void Recycle(string path)
+        {
+            if (Directory.Exists(path))
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            else
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            if (File.Exists(path) || Directory.Exists(path)) throw new IOException("回收站操作未完成：" + path);
+        }
+
         public static ExtractionResult Extract(ExtractionRequest request)
         {
+            return Extract(request, Recycle);
+        }
+
+        internal static ExtractionResult Extract(ExtractionRequest request, Action<string> recycle)
+        {
             if (request == null) throw new ArgumentNullException("request");
-            var ctx = new ExtractionTaskContext(request);
+            var ctx = new ExtractionTaskContext(request) { Recycle = recycle };
             ctx.Passwords = PasswordSession.Create(request.Config, request.Password, request.Credential);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             ctx.Result.TaskId = Guid.NewGuid().ToString().ToUpperInvariant();
@@ -1150,36 +1165,8 @@ namespace ArcFlow.Core.Extraction
                 foreach (var src in ctx.PendingDeleteSources)
                 {
                     if (!File.Exists(src) && !Directory.Exists(src)) continue;
-                    var reason = "";
-                    try
-                    {
-                        var permanent = Environment.GetEnvironmentVariable("ARCFLOW_TEST_PERMANENT_DELETE") == "1"
-                    || Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1";
-                        if (permanent)
-                        {
-                            if (Directory.Exists(src)) Directory.Delete(src, true);
-                            else File.Delete(src);
-                        }
-                        else
-                        {
-                            if (Directory.Exists(src))
-                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(src, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                            else
-                                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(src, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                        }
-                    }
-                    catch (Exception ex) { reason = ex.Message; }
-                    if (File.Exists(src) || Directory.Exists(src))
-                    {
-                        if (string.IsNullOrEmpty(reason)) reason = "未知错误";
-                        var msg = (Environment.GetEnvironmentVariable("ARCFLOW_TEST_PERMANENT_DELETE") == "1"
-                    || Environment.GetEnvironmentVariable("SMARTZIP_TEST_PERMANENT_DELETE") == "1"
-                            ? "永久删除失败（测试删除模式；文件被占用或权限不足）："
-                            : "回收站操作失败（文件被占用、权限不足或回收站不可用）：") + reason;
-                        ctx.AddStep("删除源文件失败: " + src + " / " + msg);
-                        ctx.AddFailure(src, "解压完成但删除源文件失败：" + msg);
-                    }
-                    else ctx.AddStep(src);
+                    try { ctx.Recycle(src); ctx.AddStep(src); }
+                    catch (Exception ex) { ctx.AddFailure(src, "解压完成但回收源文件失败：" + ex.Message); }
                 }
             }
             else
@@ -1208,15 +1195,15 @@ namespace ArcFlow.Core.Extraction
         private static void NestedMarkUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.AddStep("解压嵌套 <--> " + frame.Archive);
-            if (!ctx.Request.DeleteIntermediate || !frame.ExtractSucceeded) return;
+            if (!ctx.Request.DeleteIntermediate || !frame.ExtractSucceeded || frame.Stop || ctx.Result.Errors.Count != 0) return;
             try
             {
                 if (!File.Exists(frame.Archive)) return;
                 var fi = new FileInfo(frame.Archive);
                 if (fi.Length == frame.OriginalSize && fi.LastWriteTime == frame.OriginalTime)
-                    File.Delete(frame.Archive);
+                    ctx.Recycle(frame.Archive);
             }
-            catch { }
+            catch (Exception ex) { ctx.AddFailure(frame.Archive, "回收中间包失败：" + ex.Message); }
         }
 
         private static void NestedExpandDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
