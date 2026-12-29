@@ -26,8 +26,8 @@ namespace ArcFlow.Core.Config
             var full = Path.GetFullPath(path);
             if (string.Equals(Path.GetFileName(full), "SmartZip.ini", StringComparison.OrdinalIgnoreCase))
             {
-                var primary = Path.Combine(Path.GetDirectoryName(full), "ArcFlow.ini");
-                if (File.Exists(full) || File.Exists(primary)) return primary;
+                // The destination must be identical on the first and every subsequent open.
+                return Path.Combine(Path.GetDirectoryName(full), "ArcFlow.ini");
             }
             return full;
         }
@@ -82,7 +82,7 @@ namespace ArcFlow.Core.Config
         {
             var values = current.AllValues();
             if (values.Count == 0) return string.IsNullOrWhiteSpace(current.ToText());
-            var fresh = ConfigBootstrapper.CreateDefaultDocument("", new ConfigOptions(appDir, true, 174));
+            var fresh = ConfigBootstrapper.CreateDefaultDocument("", new ConfigOptions(appDir, true, ProductInfo.ConfigRevision));
             var defaults = fresh.AllValues();
             foreach (var pair in values)
             {

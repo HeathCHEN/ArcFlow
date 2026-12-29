@@ -13,6 +13,17 @@ namespace ArcFlow.Tests
     {
         private static void TestConfigRepairs()
         {
+            var requested = TempPath("SmartZip.ini");
+            var emptyDir = Path.GetDirectoryName(requested);
+            var freshOptions = new ConfigOptions(emptyDir, true, ArcFlow.Core.ProductInfo.ConfigRevision, false);
+            var initial = ConfigService.Open(requested, freshOptions);
+            var later = ConfigService.Open(requested, freshOptions);
+            initial.Set("language", "en");
+            later.Set("copyTo", "1");
+            Check("legacy spelling never creates a second writable file",
+                !File.Exists(requested) && initial.ConfigPath == later.ConfigPath &&
+                later.Snapshot().Get("language") == "en" && later.Snapshot().Get("copyTo") == "1");
+
             var primary = TempPath("ArcFlow.ini");
             var dir = Path.GetDirectoryName(primary);
             var options = new ConfigOptions(dir, true, 174, false);
