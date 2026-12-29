@@ -22,6 +22,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
+using ArcFlow.Core.Flow;
 using ArcFlow.Core.Shell;
 
 namespace ArcFlow.Settings
@@ -1030,7 +1031,10 @@ namespace ArcFlow.Settings
 
         private FrameworkElement BuildFlowPanel(string kind)
         {
-            var summary = FlowText("当前独立设置窗口不提供实时流水线数据。请在任务列表中查看已记录的步骤和耗时。", 12);
+            var initial = kind == "extract" ? Localization.T("按当前设置生成的解压流程链路")
+                : kind == "preview" ? Localization.T("按当前设置生成的预览流程链路")
+                : Localization.T("按当前设置生成的监听流水线");
+            var summary = FlowText(initial, 12);
             summary.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             summary.TextWrapping = TextWrapping.Wrap;
             summary.Margin = new Thickness(2, 4, 2, 8);
@@ -1113,6 +1117,7 @@ namespace ArcFlow.Settings
                 case "output-final-rename": return "最终产物改名";
                 case "nested-mark": return "嵌套帧回溯清理";
                 case "watch-layer": return "下载监视层标记";
+                case "layout-direct": return "直接输出到目标目录";
                 case "layout-folder": return "同名文件夹布局";
                 case "layout-smart": return "智能布局";
                 case "nested-expand": return "压入嵌套帧";
@@ -1132,6 +1137,22 @@ namespace ArcFlow.Settings
                 case "preview-password": return "密码阶段";
                 case "preview-node-probe": return "逐层探测";
                 case "preview-close": return "关闭与清理";
+                case "watch-startup": return "监听启动";
+                case "watch-settings": return "读取配置";
+                case "watch-loop": return "监听主循环";
+                case "watch-cleanup": return "监听收尾清理";
+                case "watch-notify-sync": return "同步目录事件通知";
+                case "watch-notify-flush": return "应用目录事件";
+                case "watch-prune": return "清理失效标记";
+                case "watch-scan": return "扫描监视目录";
+                case "watch-recover": return "恢复遗留标记";
+                case "watch-pending-volumes": return "等待分卷补齐";
+                case "watch-stable": return "稳定性检查";
+                case "watch-prompt": return "提示或自动处理";
+                case "watch-dispatch": return "派发解压流水线";
+                case "watch-after": return "回溯复查";
+                case "watch-wait": return "等待下一次扫描";
+                case "watch-cycle-cleanup": return "回溯清理本轮";
                 case "load": return "读取目录与编码";
                 case "preview-cache": return "预览缓存";
                 case "password-stage": return "密码处理";
@@ -1186,6 +1207,22 @@ namespace ArcFlow.Settings
                 case "preview-password": return "外层/内层密码库、解锁与手动输入";
                 case "preview-node-probe": return "逐节点运行 preview-probe 步骤";
                 case "preview-close": return "断开连接并清理预览临时目录";
+                case "watch-startup": return "单实例锁 / 所有权 / 状态载入";
+                case "watch-settings": return "读取监视/自动/通知配置";
+                case "watch-loop": return "循环调度扫描周期";
+                case "watch-cleanup": return "回溯：关闭句柄 / 释放锁 / 清理";
+                case "watch-notify-sync": return "同步目录事件通知句柄";
+                case "watch-notify-flush": return "应用目录事件 / 溢出对账";
+                case "watch-prune": return "清理失效处理标记";
+                case "watch-scan": return "扫描监视目录";
+                case "watch-recover": return "恢复 .解压中 遗留 / 清理失效项";
+                case "watch-pending-volumes": return "分卷暂存 / 补齐后继续";
+                case "watch-stable": return "稳定性检查 / 占用重试";
+                case "watch-prompt": return "自动处理或弹窗询问";
+                case "watch-dispatch": return "调用解压流水线（被监视文件）";
+                case "watch-after": return "回溯：复查分卷 / 等待下一次扫描";
+                case "watch-wait": return "等待目录事件 / 间隔 / 稳定期";
+                case "watch-cycle-cleanup": return "回溯：清理本轮临时扫描状态";
                 case "load": return "读取压缩包目录与文件名编码";
                 case "preview-cache": return "复用/写入预览缓存";
                 case "password-stage": return "验证外层/内层密码";
@@ -1264,6 +1301,24 @@ namespace ArcFlow.Settings
                 case "preview-close":
                 case "close-cleanup":
                     return "收尾";
+                case "watch-startup":
+                case "watch-settings":
+                case "watch-loop":
+                case "watch-cleanup":
+                    return "监听会话";
+                case "watch-notify-sync":
+                case "watch-notify-flush":
+                case "watch-prune":
+                case "watch-scan":
+                case "watch-recover":
+                case "watch-pending-volumes":
+                case "watch-stable":
+                case "watch-prompt":
+                case "watch-dispatch":
+                case "watch-after":
+                case "watch-wait":
+                case "watch-cycle-cleanup":
+                    return "监听扫描周期";
                 default:
                     return "";
             }
@@ -1399,43 +1454,23 @@ namespace ArcFlow.Settings
         private void AppendFlowSection(string text, StackPanel list, bool hideWatchSteps = false, string recursionKind = "")
         {
             if (String.IsNullOrWhiteSpace(text)) return;
-            string title = "", meta = "", state = "", updated = "";
+            var parsed = FlowTrace.Parse(text);
+            string title = parsed.Title, meta = parsed.Meta, state = parsed.State, updated = parsed.Updated;
             var frames = new List<FlowFrameInfo>();
-            var frameMap = new Dictionary<string, FlowFrameInfo>();
-            foreach (var rawLine in text.Replace("\r", "").Split('\n'))
+            foreach (var sourceFrame in parsed.Frames)
             {
-                var line = rawLine.TrimEnd();
-                if (line.StartsWith("title=")) { title = line.Substring(6); continue; }
-                if (line.StartsWith("meta=")) { meta = line.Substring(5); continue; }
-                if (line.StartsWith("state=")) { state = line.Substring(6); continue; }
-                if (line.StartsWith("updated=")) { updated = line.Substring(8); continue; }
-                if (line.StartsWith("frame="))
+                var frame = new FlowFrameInfo {
+                    Id = sourceFrame.Id, Depth = sourceFrame.Depth,
+                    Label = sourceFrame.Label, Status = sourceFrame.Status
+                };
+                frames.Add(frame);
+                foreach (var sourceStep in sourceFrame.Steps)
                 {
-                    var parts = line.Substring(6).Split('\t');
-                    if (parts.Length < 4) continue;
-                    int depth = 0; int.TryParse(parts[1], out depth);
-                    var frame = new FlowFrameInfo { Id = parts[0], Depth = depth, Label = parts[2], Status = parts[3] };
-                    frames.Add(frame);
-                    frameMap[frame.Id] = frame;
-                    continue;
-                }
-                if (line.StartsWith("step="))
-                {
-                    var parts = line.Substring(5).Split('\t');
-                    if (parts.Length < 4) continue;
-                    int order = 0; int.TryParse(parts[1], out order);
-                    FlowFrameInfo frame;
-                    if (!frameMap.TryGetValue(parts[0], out frame))
-                    {
-                        frame = new FlowFrameInfo { Id = parts[0] };
-                        frames.Add(frame);
-                        frameMap[frame.Id] = frame;
-                    }
-                    if (hideWatchSteps && (parts[2] == "watch-layer" || parts[2] == "copy-watch-before" || parts[2] == "copy-watch-after"))
+                    if (hideWatchSteps && (sourceStep.Id == "watch-layer" || sourceStep.Id == "copy-watch-before" || sourceStep.Id == "copy-watch-after"))
                         continue;
                     frame.Steps.Add(new FlowStepInfo {
-                        Order = order, Id = parts[2], Status = parts[3],
-                        Detail = parts.Length > 4 ? parts[4] : ""
+                        Order = sourceStep.Order, Id = sourceStep.Id,
+                        Status = sourceStep.Status, Detail = sourceStep.Detail ?? ""
                     });
                 }
             }

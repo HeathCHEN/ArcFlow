@@ -51,6 +51,44 @@ namespace ArcFlow.Core.Pipeline
             return publish == null ? null : new SnapshotObserver(publish);
         }
 
+        /// <summary>把多个观察者组合成一个；任一观察者失败不影响其余观察者收到事件。</summary>
+        public static IPipelineObserver Chain(params IPipelineObserver[] observers)
+        {
+            var list = new List<IPipelineObserver>();
+            if (observers != null)
+                foreach (var observer in observers)
+                    if (observer != null) list.Add(observer);
+            if (list.Count == 0) return null;
+            if (list.Count == 1) return list[0];
+            return new ChainObserver(list);
+        }
+
+        private sealed class ChainObserver : IPipelineObserver
+        {
+            private readonly List<IPipelineObserver> observers;
+            internal ChainObserver(List<IPipelineObserver> observers) { this.observers = observers; }
+            public void Event(string name, PipelineFrame frame, PipelineStepMarker step)
+            {
+                Exception first = null;
+                foreach (var observer in observers)
+                {
+                    try { observer.Event(name, frame, step); }
+                    catch (Exception ex) { if (first == null) first = ex; }
+                }
+                if (first != null) throw first;
+            }
+            public void Steps(PipelineFrame frame, IList<string> ids)
+            {
+                Exception first = null;
+                foreach (var observer in observers)
+                {
+                    try { observer.Steps(frame, ids); }
+                    catch (Exception ex) { if (first == null) first = ex; }
+                }
+                if (first != null) throw first;
+            }
+        }
+
         private sealed class SnapshotObserver : IPipelineObserver
         {
             private readonly Action<PipelineProgress> publish;
@@ -93,6 +131,15 @@ namespace ArcFlow.Core.Pipeline
         {
             // Keep the old query signature without handing out the registered delegates' slots.
             return SelectSteps(ctx, frame).ConvertAll(s => new PipelineStep<TCtx, TFrame>
+            {
+                Id = s.Id, Order = s.Order, Down = s.Down, Up = s.Up, When = s.When
+            });
+        }
+
+        /// <summary>返回全部注册步骤的独立副本（不暴露内部列表）。</summary>
+        public List<PipelineStep<TCtx, TFrame>> RegisteredSteps()
+        {
+            return steps.ConvertAll(s => new PipelineStep<TCtx, TFrame>
             {
                 Id = s.Id, Order = s.Order, Down = s.Down, Up = s.Up, When = s.When
             });

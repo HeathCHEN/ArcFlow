@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Flow;
 using ArcFlow.Core.Preview;
 
 namespace ArcFlow.Settings
@@ -26,6 +27,7 @@ namespace ArcFlow.Settings
         private int currentIndex, active;
         private PreviewEngine engine;
         private PreviewTree tree;
+        private PreviewFlowTrace flowTrace;
 
         internal PreviewStandaloneHost(IEnumerable<string> archives, ConfigSnapshot config, int codePage,
             Action<Action> post, Action<string[]> receive)
@@ -118,22 +120,35 @@ namespace ArcFlow.Settings
                         }
                         else if (tree != null) Dispatch(data);
                     }
-                    catch (OperationCanceledException) { if (!Cancelled()) Emit("status", "已取消。"); }
+                    catch (OperationCanceledException)
+                    {
+                        if (flowTrace != null) flowTrace.Fail("已取消");
+                        if (!Cancelled()) Emit("status", "已取消。");
+                    }
                     catch (Exception ex)
                     {
                         var message = ex is IOException || ex is InvalidOperationException ? ex.Message : "预览操作失败，请检查压缩包、引擎和目标目录。";
                         if (data[0] == "load")
                         {
+                            if (flowTrace != null) flowTrace.Fail(message);
                             Retire();
                             Emit("state", "无法读取压缩包目录", message, "", "0", "0", "0");
                             Emit("tree", "", message);
                             Emit("password", "0", "0", "0", "");
                         }
-                        else Emit("error", message);
+                        else
+                        {
+                            if (flowTrace != null) flowTrace.Fail(message);
+                            Emit("error", message);
+                        }
                     }
                 }
             }
-            finally { Retire(); }
+            finally
+            {
+                Retire();
+                if (flowTrace != null) flowTrace.Close();
+            }
         }
 
         private void Locked(string hint)
@@ -147,30 +162,41 @@ namespace ArcFlow.Settings
         private void Load(string path, string password)
         {
             if (config == null) throw new InvalidOperationException("无法读取预览配置。");
+            flowTrace = new PreviewFlowTrace(config, path);
             engine = new PreviewEngine(config, password, codePage, Cancelled, Path.GetTempPath());
             engine.Workspace.Reap(DateTime.UtcNow);
             Emit("password", "1", "0", "0", "正在读取目录，可取消自动尝试。");
             var listing = engine.Load(path, false, false);
             if (listing == null)
             {
+                flowTrace.Fail(password == "" ? "此压缩包已加密，需要密码" : "密码不正确，或压缩包已损坏");
                 Retire();
                 Locked(password == "" ? "此压缩包已加密，请点击「输入密码预览」。" : "密码不正确，或压缩包已损坏。");
                 return;
             }
             tree = new PreviewTree(listing, Cancelled);
+            flowTrace.Loaded(listing.Encrypted);
             Emit("password", "0", "0", "0", "");
             if (config.GetBool("previewAutoProbe", true))
             {
+                flowTrace.ProbeStarted();
                 Emit("embedded", "1", "正在检查内层压缩包…");
                 AutoExpand(tree.Root.Children);
+                var budget = engine.Budget;
+                flowTrace.ProbesCompleted(budget.Attempts == 0 ? "" :
+                    "已检查 " + budget.Attempts + " 个候选，展开 " + budget.Expanded + " 个压缩包");
+            }
+            else
+            {
+                flowTrace.ProbeDisabled("自动探测已关闭");
             }
             var destination = Destination(true);
             Emit("state", "共 " + listing.Files + " 个文件 / " + listing.Folders + " 个文件夹（" + FormatSize(listing.Bytes) + "）",
                 destination, listing.Incomplete ? "压缩包不完整，目录可能缺项。" : "", "1", listing.Encrypted ? "1" : "0", "1");
             Emit("tree", destination, "");
-            var budget = engine.Budget;
-            Emit("embedded", "0", budget.Attempts == 0 ? "" :
-                "已检查 " + budget.Attempts + " 个候选，展开 " + budget.Expanded + " 个压缩包。");
+            var embeddedBudget = engine.Budget;
+            Emit("embedded", "0", embeddedBudget.Attempts == 0 ? "" :
+                "已检查 " + embeddedBudget.Attempts + " 个候选，展开 " + embeddedBudget.Expanded + " 个压缩包。");
             Page("0", false);
         }
 
@@ -195,9 +221,27 @@ namespace ArcFlow.Settings
         private bool Expand(PreviewItem node, bool carrier, bool automatic)
         {
             string stage = null;
+            var probeId = 0;
+            var frameStatus = "提前停止";
+            var activeStep = carrier ? "embedded-expand" : "direct-expand";
+            var otherStep = carrier ? "direct-expand" : "embedded-expand";
             try
             {
-                if (node.Depth >= 8) return false;
+                if (flowTrace != null)
+                {
+                    probeId = flowTrace.BeginProbe(node.EntryPath, node.Depth + 1);
+                    flowTrace.ProbeStep(probeId, otherStep, "已跳过");
+                }
+                if (node.Depth >= 8)
+                {
+                    if (flowTrace != null) flowTrace.ProbeStep(probeId, "depth-guard", "已停止");
+                    return false;
+                }
+                if (flowTrace != null)
+                {
+                    flowTrace.ProbeStep(probeId, "depth-guard", "完成");
+                    flowTrace.ProbeStep(probeId, activeStep, "执行中");
+                }
                 stage = engine.Stage(node.ArchivePath, new[] { node.EntryPath }, automatic);
                 var path = Path.Combine(stage, node.EntryPath);
                 if (carrier)
@@ -206,22 +250,56 @@ namespace ArcFlow.Settings
                     if (probe.Cancelled) throw new OperationCanceledException();
                     if (probe.Found && probe.Offset > 0)
                     {
-                        if (!probe.EndKnown || probe.End <= probe.Offset) return false;
+                        if (!probe.EndKnown || probe.End <= probe.Offset)
+                        {
+                            if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                            return false;
+                        }
                         var carved = Path.Combine(stage, Guid.NewGuid().ToString("N") + "." + probe.Ext.TrimStart('.'));
-                        if (!EmbeddedArchive.Slice(path, probe.Offset, probe.End, carved, Cancelled)) return false;
+                        if (!EmbeddedArchive.Slice(path, probe.Offset, probe.End, carved, Cancelled))
+                        {
+                            if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                            return false;
+                        }
                         path = carved;
                     }
-                    else if (ArchiveDetect.MagicFormat(path) == "") return false;
+                    else if (ArchiveDetect.MagicFormat(path) == "")
+                    {
+                        if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                        return false;
+                    }
                 }
                 var listing = engine.Load(path, true, automatic);
-                if (listing == null) return false;
+                if (listing == null)
+                {
+                    if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                    return false;
+                }
                 tree.Attach(node, listing, Cancelled);
                 stage = null; // referenced by children until the selection is retired
+                if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "完成");
+                frameStatus = "完成";
                 return true;
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception) { return false; }
-            finally { engine.Workspace.Release(stage); }
+            catch (OperationCanceledException)
+            {
+                if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                throw;
+            }
+            catch (Exception)
+            {
+                if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                return false;
+            }
+            finally
+            {
+                engine.Workspace.Release(stage);
+                if (flowTrace != null && probeId > 0)
+                {
+                    flowTrace.ProbeStep(probeId, "probe-cleanup", "回溯完成");
+                    flowTrace.EndProbe(probeId, frameStatus);
+                }
+            }
         }
 
         private static string[] Fields(PreviewItem node)
@@ -268,7 +346,11 @@ namespace ArcFlow.Settings
                 case "expand-node":
                     var node = tree.Find(data[1]);
                     engine.CheckSource();
-                    if (node == null || node.Type != "archive" || !Expand(node, false, false))
+                    if (flowTrace != null) flowTrace.ResumeForManualProbe();
+                    var expanded = node != null && node.Type == "archive" && Expand(node, false, false);
+                    if (flowTrace != null)
+                        flowTrace.EndManualProbe(expanded ? "已展开内层压缩包: " + node.EntryPath : "未能展开内层压缩包。");
+                    if (!expanded)
                     {
                         Emit("status", "未能展开内层压缩包。");
                         break;

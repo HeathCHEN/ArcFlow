@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using ArcFlow.Core;
 using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Flow;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Shell;
 using ArcFlow.Core.Tasks;
@@ -35,6 +36,8 @@ namespace ArcFlow.Settings
         private string pendingImportPath = "";
         private string[] pendingImportRows = new string[0];
         private bool pendingImportSkipHeader;
+        private DispatcherTimer flowTimer;
+        private readonly Dictionary<string, string> flowStateCache = new Dictionary<string, string>(StringComparer.Ordinal);
 
         public SettingsStandaloneHost(string appDir, Action<string[]> send)
         {
@@ -62,8 +65,51 @@ namespace ArcFlow.Settings
         {
             if (started) return;
             started = true;
+            EnsureFlowTimer();
             Emit("settings-protocol", "2");
             PublishSettings(LoadSnapshot(), false);
+        }
+
+        private void EnsureFlowTimer()
+        {
+            if (flowTimer == null)
+            {
+                flowTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
+                flowTimer.Tick += (sender, args) =>
+                {
+                    try { RefreshFlowState(false); }
+                    catch { }
+                };
+            }
+            if (!flowTimer.IsEnabled) flowTimer.Start();
+        }
+
+        /// <summary>向窗口推送三类配置链与最近运行状态；内容未变化时不重复发送。</summary>
+        internal void RefreshFlowState(bool force)
+        {
+            ConfigSnapshot snapshot;
+            try
+            {
+                // 只读当前配置文本，避免每秒触发配置迁移/写回或与保存操作争用配置锁。
+                snapshot = File.Exists(iniPath)
+                    ? new ConfigSnapshot(iniPath, appDir, IniDocument.Load(iniPath).ToText())
+                    : new ConfigSnapshot(iniPath, appDir, "");
+            }
+            catch { snapshot = new ConfigSnapshot(iniPath, appDir, ""); }
+            foreach (var kind in FlowTraceStore.KindList())
+            {
+                string configText;
+                string liveText;
+                try { configText = FlowTrace.Format(FlowConfigBuilder.Build(kind, snapshot)); }
+                catch { configText = ""; }
+                try { liveText = FlowTraceStore.Read(kind); }
+                catch { liveText = ""; }
+                var key = configText + "\n---LIVE---\n" + liveText;
+                string previous;
+                if (!force && flowStateCache.TryGetValue(kind, out previous) && previous == key) continue;
+                flowStateCache[kind] = key;
+                Emit("flow-state", kind, configText, liveText);
+            }
         }
 
         private void PublishSettings(ConfigSnapshot snapshot, bool reload)
@@ -89,6 +135,7 @@ namespace ArcFlow.Settings
             EmitMenuState(menuLabels);
             Emit("update-status", "unavailable", "", "当前版本不提供自动更新或回滚，请到发布页手动下载。");
             RenderTasks();
+            RefreshFlowState(true);
             QueueWatch(reload ? "apply" : "startup");
             Emit("ready");
         }
@@ -445,6 +492,9 @@ namespace ArcFlow.Settings
                         break;
                     case "refresh-tasks":
                         RenderTasks();
+                        break;
+                    case "refresh-flow":
+                        RefreshFlowState(true);
                         break;
                     case "detail":
                         HandleDetail(data.Length > 2 ? data[2] : "");
@@ -957,6 +1007,7 @@ namespace ArcFlow.Settings
             if (request.Rules.ContainsKey("passFiles")) ForgetLibrary();
             QueueWatch("apply");
             Emit("saved", request.Id);
+            RefreshFlowState(false);
             if (!request.Fields.Keys.Any(key => key.StartsWith("previewCacheMax", StringComparison.Ordinal))) return;
             try
             {

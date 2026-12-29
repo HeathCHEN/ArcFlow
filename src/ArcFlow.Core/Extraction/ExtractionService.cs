@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
+using ArcFlow.Core.Flow;
 using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
@@ -706,7 +707,7 @@ namespace ArcFlow.Core.Extraction
             return LayoutStep.Folder;
         }
 
-        private static Pipeline<ExtractionTaskContext, ExtractionFrameContext> BuildPipeline()
+        internal static Pipeline<ExtractionTaskContext, ExtractionFrameContext> BuildPipeline()
         {
             var p = new Pipeline<ExtractionTaskContext, ExtractionFrameContext>("extract");
             p.Add("nested-mark", 1, (c, f) => c.AddStep("嵌套: " + f.Archive), NestedMarkUp, (c, f) => f.IsNested);

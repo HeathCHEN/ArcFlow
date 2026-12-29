@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Execution;
+using ArcFlow.Core.Flow;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 
@@ -203,19 +204,57 @@ namespace ArcFlow.Core.Extraction
             return batch.Select(c => c.Result).ToList();
         }
 
+        private static IEnumerable<FlowStepSpec> FlowStepSpecs(Pipeline<ExtractionTaskContext, ExtractionFrameContext> pipeline)
+        {
+            var list = new List<FlowStepSpec>();
+            foreach (var step in pipeline.RegisteredSteps())
+                list.Add(new FlowStepSpec(step.Id, step.Order));
+            return list;
+        }
+
+        private static string FlowMeta(ExtractionTaskContext ctx)
+        {
+            var names = new List<string>();
+            if (ctx.Root != null)
+            {
+                foreach (var member in ctx.Root.Members)
+                {
+                    var name = Path.GetFileName(member.Path);
+                    if (!String.IsNullOrEmpty(name) && !names.Contains(name)) names.Add(name);
+                }
+            }
+            if (names.Count == 0)
+            {
+                foreach (var source in ctx.Result.Sources)
+                {
+                    var name = Path.GetFileName(source ?? "");
+                    if (!String.IsNullOrEmpty(name) && !names.Contains(name)) names.Add(name);
+                }
+            }
+            if (names.Count == 0 && !String.IsNullOrEmpty(ctx.Request.SourcePath))
+            {
+                var name = Path.GetFileName(ctx.Request.SourcePath);
+                if (!String.IsNullOrEmpty(name)) names.Add(name);
+            }
+            return names.Count > 0 ? "输入: " + FlowConfigBuilder.JoinNames(names, 6) : "准备解压";
+        }
+
         private static void ExecuteGroup(ExtractionTaskContext ctx)
         {
             var request = ctx.Request;
             var root = ctx.Root;
+            ExtractionFlowTrace flow = null;
             try
             {
+                var pipeline = BuildPipeline();
+                try { flow = new ExtractionFlowTrace(FlowMeta(ctx), FlowStepSpecs(pipeline)); }
+                catch { flow = null; }
                 ctx.Check();
                 if (!root.Unchanged()) throw new IOException("源文件在解压前已发生变化");
                 ctx.Passwords = PasswordSession.Create(request.Config, request.Password, request.Credential);
                 ctx.Result.TempRoot = OutputCommit.Temporary(Path.GetTempPath());
                 var frame = CreateFrame(ctx, root, 0);
-                var pipeline = BuildPipeline();
-                var observer = PipelineProgress.Observe(request.Progress);
+                var observer = PipelineProgress.Chain(flow, PipelineProgress.Observe(request.Progress));
                 pipeline.Run(ctx, frame, observer);
                 ctx.Check();
                 if (!frame.Placed || ctx.Result.Errors.Count != 0) return;
@@ -239,6 +278,8 @@ namespace ArcFlow.Core.Extraction
             {
                 try { OutputCommit.Clean(ctx.Result.TempRoot); }
                 catch (Exception ex) { ctx.AddFailure(ctx.Result.TempRoot, "暂存区清理失败：" + ex.Message); }
+                if (flow != null)
+                    flow.End(ctx.Cancelled || (ctx.Result != null && ctx.Result.Cancelled));
             }
         }
 

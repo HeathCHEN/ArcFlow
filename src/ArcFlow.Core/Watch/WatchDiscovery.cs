@@ -261,7 +261,10 @@ namespace ArcFlow.Core.Watch
                 var reason = group.Reason;
                 if (string.IsNullOrEmpty(reason))
                     reason = "分卷还没到齐：" + ArchiveDetect.JoinNames(group.Missing.Concat(group.Zero).ToList());
+                FlowTrace.SetStep("watch-pending-volumes", "执行中");
                 RecordPending(group, selected, now, reason);
+                FlowTrace.SetStep("watch-pending-volumes", "完成");
+                FlowTrace.SetMeta("分卷暂存: " + Path.GetFileName(first));
                 result.Pending.Add(first);
                 return;
             }
@@ -278,14 +281,26 @@ namespace ArcFlow.Core.Watch
             if (!seen.TryGetValue(key, out info) || info.Sig != signature)
                 seen[key] = info = new SeenInfo { Sig = signature, Since = now };
             var ready = info.Since.AddSeconds(WatchStateStore.ClampWatchSeconds(Config.Get("watchStable")));
-            if (now < ready) { Schedule(first, ready.ToUniversalTime()); return; }
+            FlowTrace.SetStep("watch-stable", "执行中");
+            if (now < ready)
+            {
+                FlowTrace.SetStep("watch-stable", "等待");
+                FlowTrace.SetMeta("等待稳定: " + Path.GetFileName(first));
+                Schedule(first, ready.ToUniversalTime());
+                return;
+            }
+            FlowTrace.SetStep("watch-stable", "完成");
             if (Interrupted || !StillCurrent() || signature != GroupSignature(members)) return;
             if (!Config.GetBool("watchAuto", false))
             {
+                FlowTrace.SetStep("watch-prompt", "执行中");
+                FlowTrace.SetMeta("可以解压: " + Path.GetFileName(first));
                 var message = "可以解压：" + Path.GetFileName(first);
                 Record(state, first, signature, now, "prompted", "可以解压", "", "", "");
                 result.Prompted.Add(first);
                 Emit("prompt", first, message, true, "");
+                FlowTrace.SetStep("watch-prompt", "完成");
+                FlowTrace.SetMeta("等待下一次扫描");
             }
             else ExtractOne(state, first, signature, now, result);
         }

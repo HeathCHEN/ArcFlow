@@ -155,6 +155,7 @@ namespace ArcFlow.Tests
             RunCase(TestPasswordFilesAndMetadata);
             RunCase(TestPasswordVault, "vault-smartzip416-ask.txt");
             RunCase(TestPipelineEngine);
+            RunCase(TestFlowRepairs);
             RunCase(TestConfigFreshParity, "SmartZip416-fresh.ini");
             RunCase(TestConfigServiceAndSnapshot, "SmartZip416-legacy-input.ini");
             RunCase(TestProbeCache);
@@ -203,6 +204,7 @@ namespace ArcFlow.Tests
             RunCase(TestWatchServiceCore, "sample.zip", "secret-aes.zip", "split");
             RunCase(TestFallbackExtraction, "sample-rar5.rar");
             RunRepair("PreviewEngine");
+            RunCase(TestFlowPreviewHostLive);
             if (!cliReady) return;
             RunCase(TestCliDetect, "sample.zip", "nested.zip", "polyglot.zip.mp4", "secret-aes.zip", "split");
             RunCase(TestCliExtract, "cleanup.zip", "mojibake.zip", "multi.zip", "nested.zip", "onedir.zip", "sample.zip", "secret-aes.zip", "secret-zipcrypto.zip", "split");

@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Flow;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Watch
@@ -173,6 +174,7 @@ namespace ArcFlow.Core.Watch
             var acquired = false;
             var published = false;
             Mutex mutex = null;
+            var traceReason = "监听已停止";
             try
             {
                 mutex = new Mutex(false, mutexName);
@@ -181,6 +183,8 @@ namespace ArcFlow.Core.Watch
                 if (!acquired || IsStopping()) return;
                 core.RefreshConfig();
                 if (!core.Enabled || store.EnsureDir() == "") return;
+                core.FlowTrace.Begin(core.Config);
+                core.FlowTrace.SetStep("watch-startup", "执行中");
                 store.EnsureRecordsMigrated();
                 store.ClearProgress();
                 SetupWatchers();
@@ -191,6 +195,10 @@ namespace ArcFlow.Core.Watch
                     published = true;
                 }
                 store.Log("目录监视已启动");
+                core.FlowTrace.SetStep("watch-startup", "完成");
+                core.FlowTrace.SetStep("watch-settings", "执行中");
+                core.FlowTrace.SetStep("watch-settings", "完成");
+                core.FlowTrace.SetStep("watch-loop", "执行中");
                 lock (gate)
                 {
                     if (state != WatchHostState.Starting) return;
@@ -199,10 +207,24 @@ namespace ArcFlow.Core.Watch
                 }
                 core.NotifyStartup();
                 Loop();
+                core.FlowTrace.SetStep("watch-loop", "完成");
+                core.FlowTrace.SetStep("watch-cleanup", "回溯中");
+                core.FlowTrace.SetStep("watch-cleanup", "回溯完成");
             }
-            catch (Exception ex) { if (acquired) store.Log("监视异常：" + ex.Message); }
+            catch (Exception ex)
+            {
+                traceReason = "监听异常：" + ex.Message;
+                if (acquired) store.Log("监视异常：" + ex.Message);
+            }
             finally
             {
+                if (core.FlowTrace.StatusOf("watch-loop") != "")
+                {
+                    core.FlowTrace.SetStep("watch-loop", "完成");
+                    core.FlowTrace.SetStep("watch-cleanup", "回溯中");
+                    core.FlowTrace.SetStep("watch-cleanup", "回溯完成");
+                }
+                core.FlowTrace.Stop(traceReason);
                 lock (gate) state = WatchHostState.Stopping;
                 if (acquired)
                 {
@@ -277,7 +299,9 @@ namespace ArcFlow.Core.Watch
                 if (IsStopping()) break;
                 var delay = Math.Max(0, (int)(poll - DateTime.UtcNow).TotalMilliseconds);
                 if (!Paused) delay = core.NextDelay(delay);
+                core.FlowTrace.SetStep("watch-wait", "执行中");
                 var signal = WaitHandle.WaitAny(wait, delay);
+                core.FlowTrace.SetStep("watch-wait", "完成");
                 if (signal == 2) RequestRefresh();
                 // 合并突发写入；兜底轮询的截止时间与增量事件独立。
                 if (signal == 0 && !IsStopping()) Thread.Sleep(80);
@@ -293,6 +317,7 @@ namespace ArcFlow.Core.Watch
 
         private void SetupWatchers()
         {
+            core.FlowTrace.SetStep("watch-notify-sync", "执行中");
             CloseWatchers();
             var dirs = core.WatchDirs;
             var recursive = core.Config.GetBool("watchRecursive", true);
@@ -352,6 +377,7 @@ namespace ArcFlow.Core.Watch
             foreach (var dir in degraded) encoded.Add(CacheCodec.Encode(dir));
             sb.Append("degraded=").Append(string.Join("|", encoded.ToArray())).Append('\n');
             try { WatchStateStore.WatchWriteTextAtomic(store.ModePath, sb.ToString()); } catch { }
+            core.FlowTrace.SetStep("watch-notify-sync", "完成");
         }
 
         public void RequestStop()

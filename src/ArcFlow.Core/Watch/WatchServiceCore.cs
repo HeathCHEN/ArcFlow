@@ -6,6 +6,7 @@ using System.Threading;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Flow;
 
 namespace ArcFlow.Core.Watch
 {
@@ -41,6 +42,7 @@ namespace ArcFlow.Core.Watch
 
         public volatile ConfigSnapshot Config;
         public readonly WatchStateStore Store;
+        public readonly WatchFlowTrace FlowTrace;
         public readonly List<string> WatchDirs;
         public string SevenZipExe;
         public long AppliedVersion { get { return Interlocked.Read(ref version); } }
@@ -73,6 +75,7 @@ namespace ArcFlow.Core.Watch
             initialEngine = sevenZipExe;
             WatchDirs = new List<string>();
             Store = new WatchStateStore(dataDir, WatchDirs);
+            FlowTrace = new WatchFlowTrace(Store.DataDir);
             Apply(config);
         }
 
@@ -182,20 +185,47 @@ namespace ArcFlow.Core.Watch
         {
             var result = new WatchScanResult();
             if (!Enabled || Interrupted) return result;
-            if (Store.EnsureDir() == "") throw new IOException("监视数据目录不可用");
+            FlowTrace.EnsureStarted(Config);
+            FlowTrace.SetStep("watch-notify-flush", "执行中");
+            FlowTrace.SetStep("watch-prune", "执行中");
+            FlowTrace.SetStep("watch-scan", "执行中");
+            FlowTrace.SetMeta("扫描监视目录");
+            FlowTrace.SetStep("watch-pending-volumes", "已跳过");
+            FlowTrace.SetStep("watch-stable", "已跳过");
+            FlowTrace.SetStep("watch-prompt", "已跳过");
+            FlowTrace.SetStep("watch-dispatch", "已跳过");
+            FlowTrace.SetStep("watch-after", "已跳过");
+            if (Store.EnsureDir() == "")
+            {
+                FlowTrace.SetStep("watch-scan", "已停止");
+                throw new IOException("监视数据目录不可用");
+            }
             if (unsaved != null) Flush();
             var state = Store.LoadWatchState();
             EnsurePending();
             if (changed == null && Store.PruneWatchState(state) != 0) unsaved = state;
+            FlowTrace.SetStep("watch-prune", "完成");
+            FlowTrace.SetStep("watch-recover", "执行中");
             try { Discover(state, result, now, changed); }
             finally
             {
-                if (pendingChanged)
+                try
                 {
-                    WatchVolumes.Save(Store, pending);
-                    pendingChanged = false;
+                    FlowTrace.SetStep("watch-notify-flush", "完成");
+                    FlowTrace.SetStep("watch-scan", "完成");
+                    FlowTrace.SetStep("watch-recover", result.Recovered.Count > 0 ? "完成" : "已跳过");
+                    FlowTrace.SetStep("watch-cycle-cleanup", "回溯中");
+                    if (pendingChanged)
+                    {
+                        WatchVolumes.Save(Store, pending);
+                        pendingChanged = false;
+                    }
+                    if (unsaved != null) Flush();
+                    FlowTrace.SetStep("watch-cycle-cleanup", "回溯完成");
+                    if (FlowTrace.StatusOf("watch-stable") != "等待")
+                        FlowTrace.SetMeta("等待下一次扫描");
                 }
-                if (unsaved != null) Flush();
+                catch { throw; }
             }
             return result;
         }
@@ -206,7 +236,11 @@ namespace ArcFlow.Core.Watch
             unsaved = null;
         }
 
-        internal void NotifyStartup() { Emit("startup", "", "下载监视已启动", true, ""); }
+        internal void NotifyStartup()
+        {
+            Emit("startup", "", "下载监视已启动", true, "");
+            FlowTrace.SetMeta("下载监视已启动");
+        }
 
         private void Emit(string kind, string source, string message, bool success, string chain)
         {
@@ -319,6 +353,8 @@ namespace ArcFlow.Core.Watch
                     }
                 }
             };
+            FlowTrace.SetStep("watch-dispatch", "执行中");
+            FlowTrace.SetMeta("正在解压: " + name);
             ExtractionResult extracted;
             try
             {
@@ -330,14 +366,21 @@ namespace ArcFlow.Core.Watch
             {
                 extracted = new ExtractionResult { Cancelled = ex is OperationCanceledException };
                 extracted.Errors.Add(new ExtractionIssue { Path = first, Message = ex.Message });
+                FlowTrace.SetStep("watch-dispatch", "已停止");
             }
             finally { Store.ClearProgress(); }
             if (extracted.Busy)
             {
+                FlowTrace.SetStep("watch-dispatch", "已跳过");
+                FlowTrace.SetMeta("其他解压任务正在运行，稍后重试: " + name);
                 Schedule(first, DateTime.UtcNow.AddSeconds(3));
                 result.Pending.Add(first);
                 return;
             }
+            FlowTrace.SetStep("watch-dispatch", extracted.Cancelled ? "已停止" : "完成");
+            FlowTrace.SetStep("watch-after", "执行中");
+            FlowTrace.SetStep("watch-after", "完成");
+            FlowTrace.SetMeta("等待下一次扫描");
             result.Results.Add(extracted);
             var cancelled = extracted.Cancelled || extracted.Status == "cancelled";
             if (!started && !cancelled) Emit("start", first, "开始解压：" + name, true, chain);
