@@ -30,20 +30,8 @@ namespace ArcFlow.Settings
         private FrameworkElement passwordFileActions;
         private readonly List<PasswordFileRow> passwordFileEntries = new List<PasswordFileRow>();
         private string[] savedPasswordFiles = new string[0];
-        private void ClearPasswordFilesForInternalVault()
-        {
-            foreach (var row in passwordFileEntries.ToArray())
-            {
-                foreach (var state in pathChecks.FindAll(state => state.Input == row.Input))
-                    state.Timer.Stop();
-                pathChecks.RemoveAll(state => state.Input == row.Input);
-                passwordFileRows.Children.Remove(row.View);
-            }
-            passwordFileEntries.Clear();
-            AddPasswordFileRow("");
-            UpdatePasswordFileDividers();
-            UpdatePasswordProtectionControls();
-        }
+        private bool externalPasswordSource;
+        private readonly List<Control> passwordEditors = new List<Control>();
 
         private sealed class PasswordFileRow
         {
@@ -111,6 +99,8 @@ namespace ArcFlow.Settings
             passwordExportButton = Button("导出密码", ExportPasswords, "按字典格式导出全部密码：每行一个密码，无标题行，可直接作为字典文件使用。");
             passwordExportButton.IsEnabled = false;
             var commands = new StackPanel { Orientation = Orientation.Horizontal };
+            passwordEditors.Add(add);
+            passwordEditors.Add(import);
             commands.Children.Add(add);
             commands.Children.Add(import);
             commands.Children.Add(passwordExportButton);
@@ -165,6 +155,7 @@ namespace ArcFlow.Settings
             passwordListCategoryBar = categoryBar;
             categoryBar.Children.Add(categoryLabel);
             categoryBar.Children.Add(passwordCategoryFilter);
+            passwordEditors.Add(addCategory);
             categoryBar.Children.Add(addCategory);
             categoryBar.Children.Add(renamePasswordCategory);
             categoryBar.Children.Add(deletePasswordCategory);
@@ -213,7 +204,7 @@ namespace ArcFlow.Settings
                 "自动保存密码设置", "展开或收起自动保存密码设置");
 
             var passwordFilesRow = PasswordFilesField(
-                "可添加多个密码文件或字典文件（每行一个密码）。第一个非空文件作为密码库主文件（用于密码列表读写与保存），其余文件在密码库候选之后按列表顺序尝试；各文件中的密码会自动合并到主密码库并在密码列表中显示。支持 UTF-8/ANSI/UTF-16 编码，最多读取前 200 万条。");
+                "设置页只显示主库。首个非空路径是外部主文件，只供查看和导出。要编辑或加密内置库，请先移除外部路径。启用内置库保护时优先显示内置库，外部文件不会被迁移或删除。");
             var passProbeMaster = (CheckBox)Check("passProbeEnabled", "密码探测",
                 "主开关：关闭后不使用密码库、密码文件和字典文件自动尝试密码，仍可手动输入；展开后可管理密码文件，并配置常用密码排序与并发解密。");
             Func<FrameworkElement, Border> subRow = content =>
@@ -319,17 +310,18 @@ namespace ArcFlow.Settings
         {
             bool protectedLibrary = passwordProtectionMode.Length != 0;
             bool available = passwordViewReady && !passwordWritePending;
-            bool externalVault = PasswordLibraryUsesExternalFile();
+            bool externalVault = !protectedLibrary && (externalPasswordSource || PasswordLibraryUsesExternalFile());
             bool locked = !passwordViewUnlocked;
+            bool editable = available && !externalVault && !locked && passwordListLoaded;
+            foreach (var editor in passwordEditors) editor.IsEnabled = editable;
+            passwordList.IsEnabled = editable;
             passwordProtectionToggle.IsChecked = protectedLibrary;
-            passwordProtectionToggle.IsEnabled = available;
+            passwordProtectionToggle.IsEnabled = available && !externalVault;
             if (refreshPasswordButton != null)
                 refreshPasswordButton.IsEnabled = available && passwordViewUnlocked;
             SetToggleLabel(passwordProtectionToggle, "密码库保护",
-                externalVault ? "当前使用外部密码/字典文件（明文保存）。开启保护后会将密码迁入内置加密密码库，并清空「密码 / 字典文件」列表（外部文件本身不会被删除）。"
-                    : "开启后加密保存密码库，使用时需输入解锁密码。");
-            ToolTipService.SetToolTip(passwordProtectionToggle,
-                externalVault ? "当前使用外部密码/字典文件（明文保存）。开启保护后会将密码迁入内置加密密码库，并清空文件列表（外部文件本身不会被删除）。" : null);
+                externalVault ? "外部主文件只供查看和导出。请先移除外部路径，再为内置密码库开启保护。"
+                    : "开启后加密保存内置密码库，使用时需输入解锁密码。");
             passwordUnlockModeRow.Visibility = protectedLibrary ? Visibility.Visible : Visibility.Collapsed;
             passwordUnlockMode.SelectedIndex = passwordProtectionMode == "restart" ? 1 : 0;
             passwordUnlockMode.IsEnabled = available && passwordViewUnlocked;
@@ -373,7 +365,7 @@ namespace ArcFlow.Settings
 
         private bool PasswordLibraryUsesExternalFile()
         {
-            return CollectPasswordFiles().Length > 0;
+            return passwordFileEntries.Any(row => NormalizePathText(row.Input.Text) != "");
         }
 
         private static bool IsPasswordReadErrorStatus(string text)
@@ -392,6 +384,7 @@ namespace ArcFlow.Settings
         {
             Send("password-leave");
             passwordReloadAfterWrite = passwordWritePending;
+            ResetPasswordList(PasswordListLoadingHint);
             if (passwordProtectionMode.Length == 0)
                 return;
             SetPasswordProtection(passwordProtectionMode, false);
@@ -409,7 +402,7 @@ namespace ArcFlow.Settings
                 refreshPasswordGlyphRotate.BeginAnimation(RotateTransform.AngleProperty, null);
                 refreshPasswordGlyphRotate.BeginAnimation(RotateTransform.AngleProperty, PathSpinnerAnimation);
             }
-            Send("password-list", "refresh");
+            SendAfterSaving("password-list", "refresh");
         }
 
         private void StopPasswordRefresh()
@@ -444,13 +437,7 @@ namespace ArcFlow.Settings
             if (!passwordViewReady || passwordWritePending || (passwordProtectionToggle.IsChecked == true) != enabling)
                 return;
             passwordProtectionToggle.IsChecked = !enabling;
-            if (enabling && PasswordLibraryUsesExternalFile())
-            {
-                if (!ShowConfirmDialog("开启密码库保护",
-                    "当前使用外部密码/字典文件（明文保存）。开启密码库保护后会将密码迁入内置加密密码库，并清空「密码 / 字典文件」列表；外部文件本身不会被删除。是否继续？",
-                    "迁移并开启"))
-                    return;
-            }
+            if (enabling && (externalPasswordSource || PasswordLibraryUsesExternalFile())) return;
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (!IsPasswordLibraryOpen || passwordWritePending)
@@ -460,16 +447,7 @@ namespace ArcFlow.Settings
                     enabling ? "开启保护" : "关闭保护", enabling);
                 if (password == null)
                     return;
-                if (enabling && PasswordLibraryUsesExternalFile())
-                {
-                    ClearPasswordFilesForInternalVault();
-                    passwordWritePending = true;
-                    passwordReloadAfterWrite = true;
-                    UpdatePasswordProtectionControls();
-                    actionsAfterSave.Enqueue(new[] { "password-protection", "ask", password });
-                    SaveChanges();
-                    return;
-                }
+                if (enabling && (externalPasswordSource || PasswordLibraryUsesExternalFile())) return;
                 StartPasswordWrite("password-protection", enabling ? "ask" : "", password);
             }));
         }
@@ -571,8 +549,8 @@ namespace ArcFlow.Settings
                 emptyPasswordList.Visibility = Visibility.Visible;
             }
             bool custom = category != AllPasswordCategories && category != UncategorizedPasswords;
-            renamePasswordCategory.IsEnabled = custom;
-            deletePasswordCategory.IsEnabled = custom && visible.Count == 0;
+            renamePasswordCategory.IsEnabled = custom && !externalPasswordSource;
+            deletePasswordCategory.IsEnabled = custom && !externalPasswordSource && visible.Count == 0;
             deletePasswordCategory.ToolTip = custom ? "只有空分类可以删除。" : "请选择自行创建的分类。";
             var scroll = PasswordScroll;
             if (scroll != null)
@@ -739,11 +717,16 @@ namespace ArcFlow.Settings
                 FileName = Localization.T("ArcFlow-密码字典.txt"), DefaultExt = ".txt", AddExtension = true, CheckPathExists = true
             };
             if (file.ShowDialog(this) == true)
-                Send("export-passwords", file.FileName);
+                SendAfterSaving("export-passwords", file.FileName);
         }
 
         private void StartPasswordWrite(params string[] values)
         {
+            if (externalPasswordSource || !CollectPasswordFiles().SequenceEqual(savedPasswordFiles, StringComparer.OrdinalIgnoreCase))
+            {
+                SetStatus("密码库来源尚未确认或为只读，请刷新后重试。");
+                return;
+            }
             passwordWritePending = true;
             UpdatePasswordProtectionControls();
             Send(values);
@@ -753,9 +736,9 @@ namespace ArcFlow.Settings
         {
             passwordWritePending = false;
             UpdatePasswordProtectionControls();
-            if (passwordReloadAfterWrite && IsPasswordLibraryOpen)
-                Send("password-list");
+            bool reload = passwordReloadAfterWrite && IsPasswordLibraryOpen;
             passwordReloadAfterWrite = false;
+            if (reload) Send("password-list");
             SaveChanges();
         }
 

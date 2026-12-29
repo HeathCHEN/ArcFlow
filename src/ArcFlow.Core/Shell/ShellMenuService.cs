@@ -1,58 +1,69 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
+using System.Linq;
+using ArcFlow.Core.Util;
 using System.IO;
 using System.Reflection;
 using Microsoft.Win32;
 
 namespace ArcFlow.Core.Shell
 {
-    /// <summary>Windows 资源管理器右键子菜单注册（ArcFlow 子菜单，兼容旧版 SmartZip 路径不覆盖）。</summary>
+    public sealed class ShellMenuItem
+    {
+        public readonly string Key, Verb, Command, Label, Arguments;
+        public readonly bool ForFolders, Settings;
+
+        internal ShellMenuItem(string key, string verb, string command, string label, string arguments,
+            bool forFolders = false, bool settings = false)
+        {
+            Key = key;
+            Verb = verb;
+            Command = command;
+            Label = label;
+            Arguments = arguments;
+            ForFolders = forFolders;
+            Settings = settings;
+        }
+
+        public string Executable(string appDir)
+        {
+            return Path.Combine(appDir ?? "", Settings ? "ArcFlow.Settings.exe" : "ArcFlow.exe");
+        }
+    }
+
     public static class ShellMenuService
     {
-        public static readonly string[] Keys =
-        {
-            "openZipName", "unZipName", "addZipName", "unZipCPName", "panelName",
-            "previewName", "checkZipName", "unZipToName", "unZipHereName"
-        };
-        public static readonly string[] Verbs =
-        {
-            "OpenZip", "UnZip", "AddZip", "UnZipCP", "Panel", "Preview", "CheckZip", "UnZipTo", "UnZipHere"
-        };
-        public static readonly string[] Commands = { "o", "x", "a", "xc", "", "preview", "t", "xto", "xhere" };
-        public static readonly string[] DefaultLabels =
-        {
-            "用 7-Zip 打开", "智能解压", "创建压缩包", "手动指定代码页解压", "打开ArcFlow控制面板",
-            "解压前预览", "检查压缩包", "解压到…", "解压到当前位置"
-        };
+        // Key is the stable configuration ID. Keep legacy wire and registration order.
+        public static readonly IList<ShellMenuItem> Items = Array.AsReadOnly(new[] {
+            new ShellMenuItem("openZipName", "OpenZip", "o", "用 7-Zip 打开", "o", true),
+            new ShellMenuItem("unZipName", "UnZip", "x", "智能解压", "x --notify=off --open-folder=off"),
+            new ShellMenuItem("addZipName", "AddZip", "a", "创建压缩包", "a --format=zip", true),
+            new ShellMenuItem("unZipCPName", "UnZipCP", "xc", "手动指定代码页解压", "xc --notify=off --open-folder=off"),
+            new ShellMenuItem("panelName", "Panel", "", "打开ArcFlow控制面板", "--standalone", true, true),
+            new ShellMenuItem("previewName", "Preview", "preview", "解压前预览", "--preview", false, true),
+            new ShellMenuItem("checkZipName", "CheckZip", "t", "检查压缩包", "t --notify=off"),
+            new ShellMenuItem("unZipToName", "UnZipTo", "xto", "解压到…", "xto"),
+            new ShellMenuItem("unZipHereName", "UnZipHere", "xhere", "解压到当前位置", "xhere")
+        });
+        public static readonly string[] Keys = Items.Select(i => i.Key).ToArray();
+        public static readonly string[] Verbs = Items.Select(i => i.Verb).ToArray();
+        public static readonly string[] Commands = Items.Select(i => i.Command).ToArray();
+        public static readonly string[] DefaultLabels = Items.Select(i => i.Label).ToArray();
         public const string RootName = "ArcFlow";
         public const string ClassicMenuClsid = "{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
 
         public static string NormalizeLabel(string value, int index)
         {
             value = value ?? "";
-            value = value.Replace("SmartZip", "ArcFlow");
+            if (Items[index].Key == "panelName" && value == "打开SmartZip控制面板") value = Items[index].Label;
             return value.Trim() == "" ? DefaultLabels[index] : value;
         }
 
-        private static string CommandFor(int index, string appDir)
+        public static string CommandFor(int index, string appDir)
         {
-            var exe = Path.Combine(appDir ?? "", "ArcFlow.exe");
-            var settings = Path.Combine(appDir ?? "", "ArcFlow.Settings.exe");
-            switch (index)
-            {
-                case 0: return "\\\"" + exe + "\\\" o \\\"%1\\\"";
-                case 1: return "\\\"" + exe + "\\\" x --notify=off --open-folder=off \\\"%1\\\"";
-                case 2: return "powershell.exe -NoProfile -WindowStyle Hidden -Command \\\"& '" + exe.Replace("'", "''")
-                    + "' a --format=zip --output=(Split-Path -Parent '%1') '%1'\\\"";
-                case 3: return "\\\"" + exe + "\\\" xc --notify=off --open-folder=off \\\"%1\\\"";
-                case 4: return "\\\"" + settings + "\\\" --standalone";
-                case 5: return "\\\"" + settings + "\\\" --preview \\\"%1\\\"";
-                case 6: return "\\\"" + exe + "\\\" t --notify=off \\\"%1\\\"";
-                case 7: return "\\\"" + exe + "\\\" xto \\\"%1\\\"";
-                case 8: return "\\\"" + exe + "\\\" xhere \\\"%1\\\"";
-            }
-            return "";
+            var item = Items[index];
+            return PathUtil.QuoteArg(item.Executable(appDir)) + " " + item.Arguments
+                + (item.Command == "" ? "" : " \"%1\"");
         }
 
         private static void SetValue(RegistryKey key, string name, string value)
@@ -88,8 +99,8 @@ namespace ArcFlow.Core.Shell
             var folderRootPath = classesRoot + "\\Directory\\shell\\" + RootName;
             var any = false;
             for (var i = 0; i < selected.Length && i < Keys.Length; i++) any |= selected[i];
-            try { Registry.CurrentUser.DeleteSubKeyTree(fileRootPath, false); } catch { }
-            try { Registry.CurrentUser.DeleteSubKeyTree(folderRootPath, false); } catch { }
+            Registry.CurrentUser.DeleteSubKeyTree(fileRootPath, false);
+            Registry.CurrentUser.DeleteSubKeyTree(folderRootPath, false);
             if (!any) return "已删除 ArcFlow 静态右键子菜单。";
             var icon = "";
             try
@@ -108,8 +119,8 @@ namespace ArcFlow.Core.Shell
             using (var folderRoot = Registry.CurrentUser.CreateSubKey(folderRootPath))
             {
                 WriteMenuRoot(folderRoot, icon);
-                foreach (var i in new[] { 0, 2, 4 })
-                    if (i < selected.Length && selected[i]) WriteMenuItem(folderRoot, i, labels != null && i < labels.Length ? labels[i] : DefaultLabels[i], icon, appDir);
+                for (var i = 0; i < Items.Count && i < selected.Length; i++)
+                    if (Items[i].ForFolders && selected[i]) WriteMenuItem(folderRoot, i, labels != null && i < labels.Length ? labels[i] : DefaultLabels[i], icon, appDir);
             }
             return "已更新 ArcFlow 右键子菜单。";
         }
@@ -150,6 +161,7 @@ namespace ArcFlow.Core.Shell
                 var label = labels != null && i < labels.Length ? labels[i] : DefaultLabels[i];
                 var name = (label ?? "").Trim();
                 if (name == "") name = DefaultLabels[i];
+                if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name == "." || name == "..") continue;
                 if (!name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) name += ".lnk";
                 result[i] = File.Exists(Path.Combine(folder, name));
             }
@@ -168,16 +180,18 @@ namespace ArcFlow.Core.Shell
                 var label = labels != null && i < labels.Length ? labels[i] : DefaultLabels[i];
                 var name = (label ?? "").Trim();
                 if (name == "") name = DefaultLabels[i];
+                if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name == "." || name == "..")
+                    throw new ArgumentException("发送到菜单名称不能包含路径或无效字符。");
                 if (!name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) name += ".lnk";
                 var link = Path.Combine(folder, name);
                 var enabled = i < selected.Length && selected[i];
                 if (!enabled)
                 {
-                    try { if (File.Exists(link)) File.Delete(link); } catch { }
+                    if (File.Exists(link)) File.Delete(link);
                     continue;
                 }
-                var exe = Path.Combine(appDir ?? "", i == 4 || i == 5 ? "ArcFlow.Settings.exe" : "ArcFlow.exe");
-                var args = i == 4 ? "--standalone" : i == 5 ? "--preview" : Commands[i];
+                var exe = Items[i].Executable(appDir);
+                var args = Items[i].Arguments;
                 var shell = Activator.CreateInstance(shellType);
                 var shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { link });
                 var scType = shortcut.GetType();

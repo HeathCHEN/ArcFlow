@@ -22,6 +22,8 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
+using ArcFlow.Core.Shell;
+
 namespace ArcFlow.Settings
 {
     internal sealed partial class SettingsWindow : Window
@@ -40,20 +42,20 @@ namespace ArcFlow.Settings
         private readonly HashSet<string> pathFields = new HashSet<string>();
         private readonly Dictionary<string, RuleField> rules = new Dictionary<string, RuleField>();
         private readonly Dictionary<string, CheckBox[]> menus = new Dictionary<string, CheckBox[]>();
-        private static readonly string[] MenuFieldKeys = { "openZipName", "unZipName", "addZipName", "unZipCPName", "panelName", "previewName", "checkZipName", "unZipToName", "unZipHereName" };
         private CheckBox classicMenuCheck;
         private Button classicMenuButton;
-        private static readonly Tuple<string, string>[] MenuActions = {
-            Tuple.Create("用 7-Zip 打开", "在 7-Zip 中打开压缩包。选中普通文件或文件夹时，先创建压缩包。"),
-            Tuple.Create("智能解压", "按 ArcFlow 当前设置解压选中的压缩包。"),
-            Tuple.Create("创建压缩包", "把选中的文件或文件夹打包成压缩包。"),
-            Tuple.Create("指定文件名编码解压", "先选择文件名编码再解压，适合解压后文件名出现乱码的压缩包。"),
-            Tuple.Create("打开 ArcFlow 设置", "打开此窗口，查看或修改 ArcFlow 的设置。"),
-            Tuple.Create("解压前预览", "查看文件数、解压后大小、加密状态和目录结构。"),
-            Tuple.Create("检查压缩包", "检查压缩包是否完整、分卷有没有缺卷，并直接指出缺失的分卷文件名。"),
-            Tuple.Create("解压到…", "先选择目标文件夹，再按当前设置把选中的压缩包解压到那里。"),
-            Tuple.Create("解压到当前位置", "直接解压到压缩包所在文件夹，不再新建同名子文件夹。")
-        };
+        private static readonly Dictionary<string, Tuple<string, string>> MenuActions =
+            new Dictionary<string, Tuple<string, string>> {
+                { "openZipName", Tuple.Create("用 7-Zip 打开", "在 7-Zip 中打开压缩包。选中普通文件或文件夹时，先创建压缩包。") },
+                { "unZipName", Tuple.Create("智能解压", "按 ArcFlow 当前设置解压选中的压缩包。") },
+                { "addZipName", Tuple.Create("创建压缩包", "把选中的文件或文件夹打包成压缩包。") },
+                { "unZipCPName", Tuple.Create("指定文件名编码解压", "先选择文件名编码再解压，适合解压后文件名出现乱码的压缩包。") },
+                { "panelName", Tuple.Create("打开 ArcFlow 设置", "打开此窗口，查看或修改 ArcFlow 的设置。") },
+                { "previewName", Tuple.Create("解压前预览", "查看文件数、解压后大小、加密状态和目录结构。") },
+                { "checkZipName", Tuple.Create("检查压缩包", "检查压缩包是否完整、分卷有没有缺卷，并直接指出缺失的分卷文件名。") },
+                { "unZipToName", Tuple.Create("解压到…", "先选择目标文件夹，再按当前设置把选中的压缩包解压到那里。") },
+                { "unZipHereName", Tuple.Create("解压到当前位置", "直接解压到压缩包所在文件夹，不再新建同名子文件夹。") }
+            };
         private readonly List<SettingsPage> pages = new List<SettingsPage>();
         private readonly CheckBox compactMode;
         private readonly Style settingDescriptionStyle = new Style(typeof(TextBlock));
@@ -336,8 +338,7 @@ namespace ArcFlow.Settings
                     nestedAutoCheck,
                     Check("embeddedAuto", "自动识别压缩包格式（忽略扩展名）",
                         "开启后，右键「智能解压」、拖入和命令行 x 按文件内容识别 ZIP、RAR、7z，不依赖扩展名；扩展名改为 MP4、PDF、自定义后缀或没有扩展名的文件仍可解压。关闭后不再扫描文件内容，普通文件不会自动作为压缩包处理；已知压缩后缀、分卷及命令行 --as-ext 仍可用。"),
-                    Check("watchInProgressMark", "后缀标记解压中文件",
-                        "开启后，下载监视自动解压时把当前正在解压的源文件或嵌套层临时改名为「原名.解压中」，结束后恢复原名；分卷成员不改名。关闭后解压过程不修改文件名（右键「智能解压」和命令行解压本来就不会添加此后缀）。默认开启。"),
+                    SettingDescription("当前版本不支持监视期间临时改名，处理中的源文件保留原名。"),
                     Number("successPercent", "解压不完整判定阈值（%）", 100,
                         "当 7-Zip 返回非零退出码且任务未取消时，若已解出总大小达到原包大小的该百分比，仍判定为成功；结果大小不小于原包时同样判定成功。"),
                     Number("hideRunSize", "隐藏进度窗口的大小阈值（MB）", 3600,
@@ -555,9 +556,7 @@ namespace ArcFlow.Settings
             aboutLinks.Children.Add(AboutIconButton("\uE774", "GitHub 项目", "打开 GitHub 项目主页", "github", true));
             aboutLinks.Children.Add(AboutIconButton("\uE735", "Star 收藏", "在 GitHub 上 Star 收藏 ArcFlow", "github"));
             aboutUpdateStatus = Hint("尚未检查更新");
-            aboutCheckUpdateButton = Button("检查更新", () => Send("check-update"));
-            var rollbackUpdateButton = Button("回滚到上一版本", () => Send("rollback-update"),
-                "把程序文件恢复到最近一次自动更新前的备份并重新启动。更新失败或新版本有问题时使用；没有备份时会提示。");
+            aboutCheckUpdateButton = Button("打开发布页", () => Send("open", "releases"));
             pages.Add(new SettingsPage("新增内容", "", "\uE789", ScrollablePage("新增内容", releaseNotes), true));
             commandReferencePanel = BuildCommandReferenceContent();
             commandReferenceToggle = Button("展开命令行参考", ToggleCommandReference,
@@ -565,9 +564,7 @@ namespace ArcFlow.Settings
             pages.Add(new SettingsPage("关于", "", "\uE946", ScrollablePage("关于",
                 Section("版本", version, buildTime, aboutLinks),
                 Section("更新",
-                    Check("autoUpdate", "打开设置时自动检查更新",
-                        "打开 ArcFlow 设置时查询 GitHub 上的最新版本。发现新版本后可在主页选择是否安装。"),
-                    aboutUpdateStatus, ButtonRow(aboutCheckUpdateButton, rollbackUpdateButton)),
+                    aboutUpdateStatus, ButtonRow(aboutCheckUpdateButton)),
                 Section("命令行参考",
                     Hint("完整命令行参数、示例和供 AI Agent 使用的调用指南，点击下方按钮展开。"),
                     ButtonRow(commandReferenceToggle)),
@@ -801,6 +798,7 @@ namespace ArcFlow.Settings
             AutomationProperties.SetName(limit, limitLabel);
             AutomationProperties.SetHelpText(limit, limitDescription);
             var toolbar = ButtonRow(Button("清除筛选", () => search.Clear()),
+                Button("刷新列表", () => Send("refresh-tasks")),
                 Button("清空历史", () => Send("clear-log")),
                 Button("打开日志文件", () => Send("open", "log")));
             foreach (Button button in toolbar.Children)
@@ -868,8 +866,10 @@ namespace ArcFlow.Settings
             retryTask = Button("重试", () =>
             {
                 var row = logTable.SelectedItem as LogRow;
-                if (row != null)
-                    SendAfterSaving("retry-task", row.Key);
+                if (row != null && row.CanRetry && SettingsMessageDialog.Confirm(this, Localization.T("重试"),
+                    Localization.T("将按记录中的参数和当前设置重新处理全部输入，包括已成功的项目。请确认输出位置和删除选项。密码不会从历史记录中恢复。"),
+                    Localization.T("重试")))
+                    SendAfterSaving("retry-task", row.Key, logGeneration);
             }, "使用当前设置重新运行此任务");
             pauseTask = Button("暂停", PauseSelectedTask, "暂停或继续这个正在运行的任务");
             cancelTask = Button("取消任务", CancelSelectedTask, "结束这个正在运行的任务；已写出的文件会保留");
@@ -1030,7 +1030,7 @@ namespace ArcFlow.Settings
 
         private FrameworkElement BuildFlowPanel(string kind)
         {
-            var summary = FlowText("暂无流程数据", 12);
+            var summary = FlowText("当前独立设置窗口不提供实时流水线数据。请在任务列表中查看已记录的步骤和耗时。", 12);
             summary.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             summary.TextWrapping = TextWrapping.Wrap;
             summary.Margin = new Thickness(2, 4, 2, 8);
@@ -1724,7 +1724,7 @@ namespace ArcFlow.Settings
 
         private FrameworkElement WatchRecordsSection()
         {
-            watchLogView = new WatchLogView(null, () => Send("watch-restart"), () => Send("watch-clear"), () => Send("watch-prune"), ShowChainVisible);
+            watchLogView = new WatchLogView(null, () => SendAfterSaving("watch-restart"), () => SendAfterSaving("watch-clear"), () => SendAfterSaving("watch-prune"), ShowChainVisible);
             var section = new StackPanel { Margin = new Thickness(0, 0, 0, 13) };
             var heading = Text("监视记录", 16, FontWeights.Medium);
             heading.Margin = new Thickness(0, 0, 0, 7);
@@ -1811,7 +1811,7 @@ namespace ArcFlow.Settings
 
         private FrameworkElement MenuSection(string key, string heading, string description)
         {
-            var choices = MenuActions.Select(action => CreateToggle(action.Item1, action.Item2)).ToArray();
+            var choices = ShellMenuService.Items.Select(item => MenuActions[item.Key]).Select(action => CreateToggle(action.Item1, action.Item2)).ToArray();
             menus.Add(key, choices);
             var register = Button("应用" + heading + "设置", () => SendAfterSaving(new[] { "register", key }
                 .Concat(choices.Select(choice => choice.IsChecked == true ? "1" : "0")).ToArray()));
@@ -1823,7 +1823,7 @@ namespace ArcFlow.Settings
         {
             classicMenuCheck = CreateToggle("使用 Windows 11 经典右键菜单（全局）",
                 "把整个资源管理器的右键菜单切换为 Windows 10 经典样式。");
-            classicMenuButton = Button("应用并重启资源管理器", ApplyClassicMenu);
+            classicMenuButton = Button("应用经典菜单设置", ApplyClassicMenu);
             var section = Section("Windows 11 经典菜单",
                 SettingDescription("Windows 11 的新右键菜单只接受带包身份的扩展，注册表写入的 ArcFlow 子菜单默认在「显示更多选项」里。开启此项会把整个系统切回经典菜单，ArcFlow 子菜单即可直接出现在一级菜单。\n\n这是系统级改动，影响所有程序和文件；Windows 更新后可能被重置，可随时在这里关闭恢复。"),
                 classicMenuCheck, ButtonRow(classicMenuButton));
@@ -1836,8 +1836,8 @@ namespace ArcFlow.Settings
         {
             bool enable = classicMenuCheck.IsChecked == true;
             string message = enable
-                ? "将把整个资源管理器的右键菜单切换为 Windows 10 经典样式，并重启资源管理器。\n\n此改动影响所有程序；Windows 更新后可能需要重新设置。\n\n继续吗？"
-                : "将恢复 Windows 11 默认右键菜单，并重启资源管理器。\n\n继续吗？";
+                ? "将把整个资源管理器的右键菜单切换为 Windows 10 经典样式。请在方便时注销并重新登录以生效。\n\n此改动影响所有程序；Windows 更新后可能需要重新设置。\n\n继续吗？"
+                : "将恢复 Windows 11 默认右键菜单。请在方便时注销并重新登录以生效。\n\n继续吗？";
             if (!SettingsMessageDialog.Confirm(this, Localization.T("经典右键菜单"), Localization.T(message), Localization.T("继续")))
                 return;
             classicMenuButton.IsEnabled = false;
@@ -1948,7 +1948,7 @@ namespace ArcFlow.Settings
                     if (keepIntermediateToggle.IsChecked == true && keepOriginalToggle.IsChecked == true)
                     {
                         keepOriginalToggle.IsChecked = false;
-                        delSourceField.IsChecked = false;
+                        delSourceField.IsChecked = true;
                         delWhenHasPassField.IsChecked = false;
                     }
                     delIntermediateField.IsChecked = keepIntermediateToggle.IsChecked != true;
@@ -2468,37 +2468,17 @@ namespace ArcFlow.Settings
         {
             switch (data[0])
             {
+                case "settings-protocol":
+                    numberedSaves = data.Length > 1 && data[1] == "2";
+                    break;
+                case "reload-settings":
+                    BeginConfigurationReload();
+                    break;
                 case "setting":
-                    Control control;
-                    if (fields.TryGetValue(data[1], out control))
+                    SettingsFieldAdapter adapter;
+                    if (adapters.TryGetValue(data[1], out adapter))
                     {
-                        var check = control as CheckBox;
-                        var combo = control as ComboBox;
-                        if (check != null)
-                        {
-                            check.IsChecked = data[2] == "1";
-                            savedFields[data[1]] = check.IsChecked == true ? "1" : "0";
-                        }
-                        else if (combo != null)
-                        {
-                            string value = data[2];
-                            if (!combo.Items.Contains(value))
-                                value = combo.Items.Count > 0 ? combo.Items[0] as string ?? "" : "";
-                            combo.SelectedItem = value;
-                            savedFields[data[1]] = value;
-                        }
-                        else
-                        {
-                            string value = data[2] ?? "";
-                            if (pathFields.Contains(data[1]))
-                                value = NormalizePathText(value);
-                            var number = control as SettingsNumberBox;
-                            if (number != null)
-                                number.SetStoredValue(value);
-                            else
-                                ((TextBox)control).Text = value;
-                            savedFields[data[1]] = value;
-                        }
+                        savedFields[data[1]] = adapter.Load(data[2]);
                         // 外观和语言是窗口自身的状态，设置到达时立刻生效（不触发保存）。
                         if (data[1] == "appearance")
                         {
@@ -2545,7 +2525,7 @@ namespace ArcFlow.Settings
                     foreach (var group in menus.Values)
                         for (int i = 0; i < group.Length && i + 1 < data.Length; i++)
                         {
-                            var action = MenuActions[i];
+                            var action = MenuActions[ShellMenuService.Items[i].Key];
                             string menuName = data[i + 1];
                             string description = action.Item2;
                             string displayDefault = Localization.T(action.Item1);
@@ -2558,13 +2538,13 @@ namespace ArcFlow.Settings
                     isUpdatingMenuFields = true;
                     try
                     {
-                        for (int i = 0; i < MenuFieldKeys.Length && i + 1 < data.Length; i++)
+                        for (int i = 0; i < ShellMenuService.Items.Count && i + 1 < data.Length; i++)
                         {
                             Control menuControl;
-                            var input = fields.TryGetValue(MenuFieldKeys[i], out menuControl) ? menuControl as TextBox : null;
+                            var input = fields.TryGetValue(ShellMenuService.Items[i].Key, out menuControl) ? menuControl as TextBox : null;
                             if (input == null)
                                 continue;
-                            savedFields[MenuFieldKeys[i]] = data[i + 1];
+                            savedFields[ShellMenuService.Items[i].Key] = data[i + 1];
                             if (input.Text != data[i + 1])
                                 input.Text = data[i + 1];
                         }
@@ -2593,6 +2573,7 @@ namespace ArcFlow.Settings
                 case "ready":
                     foreach (var rule in rules)
                         savedRules.Add(rule.Key, rule.Value.Items.Select(entry => entry.Value).ToArray());
+                    if (configurationImportPending) RestoreAfterConfigurationImport();
                     settingsReady = body.IsEnabled = true;
                     NormalizeNestedOptions();
                     if (IsPasswordLibraryOpen)
@@ -2665,7 +2646,10 @@ namespace ArcFlow.Settings
                     break;
                 case "password-protection-state":
                     if (IsPasswordLibraryOpen && !passwordReloadAfterWrite)
+                    {
+                        externalPasswordSource = data.Length > 3 && data[3] == "external";
                         SetPasswordProtection(data[1], data[2] == "1");
+                    }
                     break;
                 case "password-operation-complete":
                     CompletePasswordWrite();
@@ -2692,24 +2676,29 @@ namespace ArcFlow.Settings
                     SettingsMessageDialog.Info(this, Localization.T("导入配置失败"), Localization.T(data[1]), true);
                     SaveChanges();
                     break;
+                case "settings-reset-error":
+                    RestoreAfterConfigurationImport();
+                    SettingsMessageDialog.Info(this, Localization.T("重置设置失败"), Localization.T(data[1]), true);
+                    SaveChanges();
+                    break;
                 case "settings-reset":
                     SettingsReset(data[1]);
                     break;
                 case "saved":
-                    CompleteSave();
+                    CompleteSave(data.Length > 1 ? data[1] : "");
                     break;
                 case "save-error":
-                    SaveFailed(data[1]);
+                    SaveFailed(data.Length > 2 ? data[2] : "", data[1]);
                     break;
                 case "status":
-                    SetStatus(data[1]);
+                    SetStatus(Localization.T(data[1]));
                     break;
                 case "clear-password-read-status":
                     if (IsPasswordReadErrorStatus(status.Text))
                         SetStatus("");
                     break;
                 case "watch-status":
-                    watchStatus.Text = data[1];
+                    watchStatus.Text = Localization.T(data[1]);
                     // 修正监视文件夹后，「监视文件夹不存在」的旧提示会一直留在上方状态条；
                     // 监视状态变为运行中或已关闭时清除这条过期提示。
                     if ((data[1].StartsWith("运行中", StringComparison.Ordinal) || data[1].StartsWith("未启用", StringComparison.Ordinal)
@@ -2774,7 +2763,7 @@ namespace ArcFlow.Settings
             else
                 homeUpdateButton.ClearValue(StyleProperty);
             homeUpdateButton.Visibility = updateAvailable || state == "error" ? Visibility.Visible : Visibility.Collapsed;
-            aboutCheckUpdateButton.IsEnabled = state != "checking" && state != "installing" && state != "unavailable";
+            aboutCheckUpdateButton.IsEnabled = true;
         }
 
         private void LoadTasks(string[] data)
@@ -2884,6 +2873,8 @@ namespace ArcFlow.Settings
             detailRow.Height = row == null ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
             detailCard.Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
             retryTask.IsEnabled = row != null && row.CanRetry;
+            retryTask.ToolTip = Localization.T(retryTask.IsEnabled ? "使用记录的参数和当前设置重新运行全部输入"
+                : "仅可重试有完整参数和输入记录的失败、部分成功、取消或中断任务。");
             copyTaskPath.IsEnabled = row != null && row.CanCopy;
             bool canControl = row != null && row.CanControl;
             pauseTask.Visibility = cancelTask.Visibility = canControl ? Visibility.Visible : Visibility.Collapsed;

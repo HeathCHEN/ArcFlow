@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+using ArcFlow.Core;
 using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Passwords;
@@ -22,8 +25,9 @@ namespace ArcFlow.Settings
         private readonly string appDir;
         private readonly string iniPath;
         private readonly Action<string[]> send;
-        private readonly string[] ruleSections = { "compressExclude", "ext", "extExp", "extForOpen", "excludeExt", "excludeName", "deleteExp", "renameExt", "renameName", "renameExp" };
-        private readonly string[] menuFieldKeys = { "openZipName", "unZipName", "addZipName", "unZipCPName", "panelName", "previewName", "checkZipName", "unZipToName", "unZipHereName" };
+        private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+        private Task watchWork = Task.FromResult(0);
+        private int watchGeneration;
         private bool started;
         private int taskGeneration;
         private readonly Dictionary<string, TaskLogEntry> taskRows = new Dictionary<string, TaskLogEntry>(StringComparer.Ordinal);
@@ -41,39 +45,39 @@ namespace ArcFlow.Settings
 
         private ConfigSnapshot LoadSnapshot()
         {
-            var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
-            return service.Snapshot();
+            return OpenConfig().Snapshot();
+        }
+
+        private ConfigService OpenConfig()
+        {
+            return ConfigService.Open(iniPath, new ConfigOptions(appDir, true, ProductInfo.ConfigRevision));
         }
 
         private void Emit(params string[] values)
         {
-            try { send(values); } catch { }
+            send(values);
         }
 
         public void Start()
         {
             if (started) return;
             started = true;
-            var snapshot = LoadSnapshot();
+            Emit("settings-protocol", "2");
+            PublishSettings(LoadSnapshot(), false);
+        }
+
+        private void PublishSettings(ConfigSnapshot snapshot, bool reload)
+        {
+            if (reload) Emit("reload-settings");
             foreach (var entry in ConfigSchema.Entries)
             {
                 if (entry.Key == "lastPass" || entry.Key == "version") continue;
-                var value = snapshot.Get(entry.Key);
-                value = value.Replace("%SmartZipDir%", "%ArcFlowDir%")
-                    .Replace("SmartZip.ini", "ArcFlow.ini").Replace("SmartZip.log", "ArcFlow.log")
-                    .Replace("SmartZip.exe", "ArcFlow.exe").Replace("SmartZip-Agent.md", "ArcFlow-Agent.md");
-                if (entry.Key == "panelName" && value == "打开SmartZip控制面板") value = "打开ArcFlow控制面板";
-                if (entry.Key == "icon" && string.Equals(value, "%ArcFlowDir%\\SmartZip.exe", StringComparison.OrdinalIgnoreCase))
-                    value = "%ArcFlowDir%\\ArcFlow.exe";
-                Emit("setting", entry.Key, value);
+                Emit("setting", entry.Key, snapshot.Get(entry.Key));
             }
-            var text = snapshot.ToText();
-            foreach (var section in ruleSections)
-                EmitRules(section, section, text);
-            EmitRules("watchDirs", "watchDirs", text);
-            EmitRules("passFiles", "passFiles", text);
-            var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
-            Emit("meta", "1.0.0", "", appDir,
+            foreach (var section in SettingsSaveRequest.RuleSections.Concat(new[] { "watchDirs", "passFiles" }))
+                EmitRules(section, snapshot.GetList(section));
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            Emit("meta", ProductInfo.Release, File.Exists(exe) ? File.GetLastWriteTime(exe).ToString("yyyy-MM-dd HH:mm") : "未知", appDir,
                 File.Exists(Path.Combine(appDir, "log.txt")) ? "1" : "0",
                 File.Exists(Path.Combine(appDir, "cmdLog.txt")) ? "1" : "0",
                 exe, "");
@@ -83,18 +87,17 @@ namespace ArcFlow.Settings
             Emit(menuLabelMessage.ToArray());
             Emit("classic-menu-status", ShellMenuService.ClassicMenuActive() ? "1" : "0");
             EmitMenuState(menuLabels);
-            EnsureWatcherOnStartup(snapshot);
-            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
-            Emit("update-status", "unavailable", "", "ArcFlow 独立设置模式。");
+            Emit("update-status", "unavailable", "", "当前版本不提供自动更新或回滚，请到发布页手动下载。");
             RenderTasks();
+            QueueWatch(reload ? "apply" : "startup");
             Emit("ready");
         }
 
         private string[] GetMenuLabels(ConfigSnapshot snapshot)
         {
-            var menuLabels = new string[menuFieldKeys.Length];
-            for (var i = 0; i < menuFieldKeys.Length; i++)
-                menuLabels[i] = ShellMenuService.NormalizeLabel(snapshot.Get(menuFieldKeys[i]), i);
+            var menuLabels = new string[ShellMenuService.Items.Count];
+            for (var i = 0; i < ShellMenuService.Items.Count; i++)
+                menuLabels[i] = ShellMenuService.NormalizeLabel(snapshot.Get(ShellMenuService.Items[i].Key), i);
             return menuLabels;
         }
 
@@ -113,7 +116,7 @@ namespace ArcFlow.Settings
         private void RegisterMenu(string[] data)
         {
             var kind = data.Length > 1 ? data[1] : "context";
-            var selected = new bool[ShellMenuService.Keys.Length];
+            var selected = new bool[ShellMenuService.Items.Count];
             for (var i = 0; i < selected.Length && i + 2 < data.Length; i++)
                 selected[i] = data[i + 2] == "1";
             var menuLabels = GetMenuLabels(LoadSnapshot());
@@ -128,20 +131,6 @@ namespace ArcFlow.Settings
                 Emit("notice", ShellMenuService.RegisterContext(appDir, menuLabels, selected));
             }
             EmitMenuState(menuLabels);
-        }
-
-        private static void RestartExplorer()
-        {
-            try
-            {
-                foreach (var process in Process.GetProcessesByName("explorer"))
-                {
-                    try { process.Kill(); } catch { }
-                }
-                System.Threading.Thread.Sleep(600);
-                Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
-            }
-            catch { }
         }
 
         private void RenderTasks()
@@ -162,7 +151,11 @@ namespace ArcFlow.Settings
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Emit("status", "读取任务日志失败，请重试。 " + ex.Message);
+                return;
+            }
             var index = 0;
             for (var i = entries.Count - 1; i >= 0; i--)
             {
@@ -176,8 +169,8 @@ namespace ArcFlow.Settings
                 msg.Add(TaskLog.ActionName(entry));
                 msg.Add(string.IsNullOrEmpty(entry.Result) ? "成功" : entry.Result);
                 msg.Add(entry.Sources != null ? entry.Sources.Count.ToString() : "0");
-                msg.Add("0");
-                msg.Add("0");
+                msg.Add(ShellTaskRetry.Arguments(entry) != null ? "1" : "0");
+                msg.Add(TaskLog.CanControlTask(entry) ? "1" : "0");
                 msg.Add("0");
                 index++;
             }
@@ -193,14 +186,15 @@ namespace ArcFlow.Settings
                 return;
             }
             int index;
-            if (!int.TryParse(indexText, out index) || index < 0 || index >= entry.Outputs.Count) return;
-            var path = entry.Outputs[index];
+            if (!int.TryParse(indexText, out index) || index < 1 || index > entry.Outputs.Count)
+                throw new InvalidOperationException("找不到该产物，请刷新任务列表。");
+            var path = entry.Outputs[index - 1];
             if (!File.Exists(path) && !Directory.Exists(path))
             {
                 Emit("status", "产物已移动或删除：" + path);
                 return;
             }
-            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { }
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
 
         private void HandleCopyTaskPath(string key)
@@ -215,7 +209,11 @@ namespace ArcFlow.Settings
             if (paths.Count == 0) return;
             var text = string.Join("\r\n", paths.ToArray());
             try { System.Windows.Clipboard.SetText(text); }
-            catch { }
+            catch (Exception ex)
+            {
+                Emit("status", "复制任务路径失败，请检查剪贴板后重试。 " + ex.Message);
+                return;
+            }
             Emit("status", entry.Outputs.Count > 0 ? "已复制产物路径" : "已复制源路径");
         }
 
@@ -227,31 +225,43 @@ namespace ArcFlow.Settings
                 Emit("status", "这条任务记录已移出列表");
                 return;
             }
-            if (entry.Sources.Count == 0 || !File.Exists(entry.Sources[0]) && !Directory.Exists(entry.Sources[0]))
-            {
-                Emit("status", "源文件或文件夹已不存在：" + (entry.Sources.Count > 0 ? entry.Sources[0] : ""));
-                return;
-            }
-            try
-            {
-                var exe = Path.Combine(appDir, "ArcFlow.exe");
-                if (!File.Exists(exe)) throw new InvalidOperationException("找不到 ArcFlow.exe");
-                var args = (entry.Action == "a" ? "a " : entry.Action == "copy" ? "copy " : "x ");
-                if (entry.Action != "copy") args += "--notify=off --open-folder=off ";
-                foreach (var option in entry.Options)
-                    if (!string.IsNullOrEmpty(option) && !option.StartsWith("--output=", StringComparison.OrdinalIgnoreCase)) args += option + " ";
-                args += PathUtil.QuoteArg(entry.Sources[0]);
-                System.Diagnostics.Process.Start(new ProcessStartInfo(exe, args)
-                {
+            var arguments = ShellTaskRetry.Arguments(entry);
+            if (arguments == null)
+                throw new InvalidOperationException("这条任务缺少可安全重试的参数，请重新选择输入。");
+            foreach (var path in entry.Sources)
+                if (!File.Exists(path) && !Directory.Exists(path))
+                    throw new InvalidOperationException("源文件或文件夹已不存在：" + path);
+            RunTask(arguments, "已重新启动任务");
+        }
+
+        private void RunTask(string arguments, string status)
+        {
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            if (!File.Exists(exe)) throw new InvalidOperationException("找不到 ArcFlow.exe");
+            var process = new Process {
+                StartInfo = new ProcessStartInfo(exe, arguments) {
                     WorkingDirectory = appDir, UseShellExecute = false, CreateNoWindow = true,
                     WindowStyle = ProcessWindowStyle.Hidden
-                });
-                Emit("status", "已重新启动任务");
-            }
-            catch (Exception ex)
+                }
+            };
+            process.Exited += (sender, e) =>
             {
-                Emit("status", "无法重新启动任务：" + ex.Message);
+                dispatcher.BeginInvoke(new Action(() =>
+                {
+                    using (process)
+                    {
+                        Emit("status", process.ExitCode == 0 ? "处理完成" : "处理未成功，退出码 " + process.ExitCode);
+                        RenderTasks();
+                    }
+                }));
+            };
+            try
+            {
+                process.EnableRaisingEvents = true;
+                if (!process.Start()) throw new InvalidOperationException("未能启动任务。");
             }
+            catch { process.Dispose(); throw; }
+            Emit("status", status);
         }
 
         private void HandleDetail(string key)
@@ -293,9 +303,8 @@ namespace ArcFlow.Settings
             Emit(timeline.ToArray());
         }
 
-        private void EmitRules(string messageKey, string section, string text)
+        private void EmitRules(string messageKey, IEnumerable<string> values)
         {
-            var values = ReadSectionValues(text, section);
             var msg = new List<string> { "rules", messageKey };
             foreach (var value in values)
             {
@@ -305,98 +314,75 @@ namespace ArcFlow.Settings
             Emit(msg.ToArray());
         }
 
-        private static List<string> ReadSectionValues(string text, string section)
+        // Serialize stop, maintenance and start without blocking the dispatcher.
+        private void QueueWatch(string operation)
         {
-            var values = new List<string>();
-            var current = "";
-            foreach (var raw in (text ?? "").Split('\n'))
+            int generation = ++watchGeneration;
+            Emit("watch-busy", operation == "startup" ? "正在读取监视状态…" : "正在核对监视配置…");
+            watchWork = watchWork.ContinueWith(previous =>
             {
-                var line = raw.TrimEnd('\r');
-                var trimmed = line.Trim();
-                if (trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal))
+                string status;
+                try { status = ApplyWatchSettings(LoadSnapshot(), operation); }
+                catch (Exception ex) { status = "监视操作失败，请重试。 " + ex.Message; }
+                dispatcher.BeginInvoke(new Action(() =>
                 {
-                    current = trimmed.Substring(1, trimmed.Length - 2).Trim().ToLowerInvariant();
-                    continue;
-                }
-                if (current != section.ToLowerInvariant()) continue;
-                var pos = line.IndexOf('=');
-                if (pos < 0) continue;
-                var value = line.Substring(pos + 1).Trim();
-                if (value != "") values.Add(value);
-            }
-            return values;
+                    if (generation != watchGeneration) return;
+                    Emit("watch-status", status);
+                    Emit("watch-idle");
+                }));
+            }, TaskScheduler.Default);
         }
 
-        private string BuildWatchStatus(ConfigSnapshot snapshot)
+        internal static bool OwnsWatcher(WatchOwnerInfo owner, string directory)
         {
-            try
-            {
-                var enabled = snapshot.GetBool("watchEnabled", false);
-                var auto = snapshot.GetBool("watchAuto", false);
-                int interval;
-                int.TryParse(snapshot.Get("watchInterval"), out interval);
-                if (interval == 0) interval = 15;
-                var silent = snapshot.GetBool("watchSilent", true);
-                var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
-                WatchOwnerInfo owner = null;
-                try { owner = WatchOwnership.ReadOwner(); } catch { }
-                WatchModeData mode = null;
-                var running = false;
-                if (owner != null)
-                {
-                    running = true;
-                    try
-                    {
-                        var store = CreateWatchStore(snapshot);
-                        mode = store.ModeInfo();
-                    }
-                    catch { }
-                }
-                return WatchStateStore.StatusText(false, enabled, auto, interval, silent, running, owner, mode, "1.0.0", 174, dirs);
-            }
-            catch { return "已启用，但监视进程未运行。保存设置或重新登录后会启动。"; }
+            return owner != null && !owner.Legacy && string.Equals(owner.Exe,
+                Path.Combine(Path.GetFullPath(directory), "ArcFlow.exe"), StringComparison.OrdinalIgnoreCase);
         }
 
-        private void StopWatcherProcess()
+        private string ApplyWatchSettings(ConfigSnapshot snapshot, string operation)
         {
-            try { WatchOwnership.StopLegacyWatcher(); } catch { }
-            try
+            var owner = WatchOwnership.ReadOwner();
+            if (owner != null && !OwnsWatcher(owner, appDir))
+                return "检测到其他安装或旧版监视实例，无法确认本次配置已生效。未停止该实例。";
+            var enabled = snapshot.GetBool("watchEnabled", false);
+            var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
+            var run = enabled && dirs.Any(Directory.Exists);
+            var maintenance = operation == "watch-clear" || operation == "watch-prune";
+            var store = CreateWatchStore(snapshot);
+            var note = "";
+            if (owner != null && (maintenance || operation == "watch-restart" || !run && operation == "apply"))
             {
-                var owner = WatchOwnership.ReadOwner();
-                if (owner != null && !string.IsNullOrEmpty(owner.Exe))
-                {
-                    // 只停止同一程序目录下的 ArcFlow 监视进程，避免测试副本/其它版本互相误杀。
-                    try
-                    {
-                        var ownerDir = Path.GetDirectoryName(Path.GetFullPath(owner.Exe));
-                        var myDir = Path.GetFullPath(appDir);
-                        if (!string.Equals((ownerDir ?? "").TrimEnd('\\'), myDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-                            owner = null;
-                    }
-                    catch { }
-                }
-                if (owner != null)
-                {
-                    WatchOwnership.StopOwnerProcess(owner);
-                    WatchOwnership.ClearOwner(owner.Pid);
-                    System.Threading.Thread.Sleep(150);
-                }
+                if (!WatchOwnership.RequestStop(owner, appDir, 3000))
+                    return "尚未确认监视已停止，可能仍在处理任务。未清理记录或重启，请稍后重试。";
+                owner = null;
             }
-            catch { }
-        }
-
-        private void EnsureWatcherOnStartup(ConfigSnapshot snapshot)
-        {
-            try
+            if (maintenance)
             {
-                if (!snapshot.GetBool("watchEnabled", false)) { StopWatcherProcess(); return; }
-                var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
-                if (!dirs.Any(d => Directory.Exists(d))) return;
-                if (WatchOwnership.ReadOwner() != null) return;
-                WatchOwnership.StopLegacyWatcher();
+                try { note = MaintainWatchState(store, operation == "watch-clear") + " "; }
+                catch (Exception ex) { note = "清理监视记录失败，请重试。 " + ex.Message + " "; }
+            }
+            if (!run && owner != null)
+                return "当前配置已关闭监视或没有可用目录，监视进程仍存在。请检查并重启监视。";
+            if (run && owner == null && operation != "watch-status")
+            {
+                if (WatchOwnership.ReadOwner() != null) return note + "监视实例已变化，请重新检查。";
                 StartWatcherProcess();
+                return note + "已请求启动监视，等待后台确认。请刷新状态查看生效代次。";
             }
-            catch { }
+            if (owner != null && operation == "apply")
+            {
+                if (!WatchOwnership.RequestRefresh(owner, appDir))
+                    return note + "刷新请求未送达，无法确认后台使用了新配置。请重试或重启监视。";
+                note += "刷新请求已送达，生效情况请以后台代次为准。 ";
+            }
+            if (owner != null)
+            {
+                var mode = store.ModeInfo();
+                return note + "监视运行中，后台生效代次：" + (mode.AppliedVersion > 0 ? mode.AppliedVersion.ToString() : "待确认")
+                    + "。监视方式：" + (string.IsNullOrEmpty(mode.Mode) ? "待确认" : mode.Mode) + "。";
+            }
+            return note + WatchStateStore.StatusText(false, enabled, snapshot.GetBool("watchAuto"), snapshot.GetInt("watchInterval", 15),
+                snapshot.GetBool("watchSilent", true), false, null, null, ProductInfo.Release, ProductInfo.ConfigRevision, dirs);
         }
 
         private void StartWatcherProcess()
@@ -404,51 +390,12 @@ namespace ArcFlow.Settings
             var exe = Path.Combine(appDir, "ArcFlow.exe");
             if (!File.Exists(exe))
                 throw new InvalidOperationException("找不到 ArcFlow.exe，无法启动后台监视。");
-            var psi = new ProcessStartInfo(exe, "watch")
+            using (var process = Process.Start(new ProcessStartInfo(exe, "watch")
             {
-                WorkingDirectory = appDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            Process.Start(psi);
-            for (var i = 0; i < 20; i++)
-            {
-                System.Threading.Thread.Sleep(100);
-                try { if (WatchOwnership.ReadOwner() != null) break; } catch { }
-            }
-        }
-
-        private void ApplyWatchSettings()
-        {
-            try
-            {
-                var snapshot = LoadSnapshot();
-                var enabled = snapshot.GetBool("watchEnabled", false);
-                var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
-                var existing = dirs.Any(d => Directory.Exists(d));
-                if (enabled && existing)
-                {
-                    StopWatcherProcess();
-                    StartWatcherProcess();
-                }
-                else
-                {
-                    StopWatcherProcess();
-                    if (enabled)
-                    {
-                        var missing = dirs.Where(d => !Directory.Exists(d)).ToList();
-                        Emit("status", dirs.Count > 0
-                            ? "监视文件夹不存在：" + WatchStateStore.JoinWatchDirs(missing)
-                            : "请先选择要监视的文件夹。");
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Emit("status", "监视设置已保存，但后台进程操作失败：" + ex.Message);
-            }
-            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+                WorkingDirectory = appDir, UseShellExecute = false,
+                CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
+            }))
+                if (process == null) throw new InvalidOperationException("监视进程未启动。");
         }
 
         public void HandleUiMessage(string[] data)
@@ -462,13 +409,10 @@ namespace ArcFlow.Settings
                         Start();
                         break;
                     case "save":
-                        var watchChanged = ApplySave(data);
-                        Emit("saved");
-                        if (watchChanged) ApplyWatchSettings();
-                        else Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
+                        Save(SettingsSaveRequest.Decode(data));
                         break;
                     case "restart-settings":
-                        Emit("restart-close");
+                        PublishSettings(LoadSnapshot(), true);
                         break;
                     case "import-config":
                         TransferConfiguration(true, data.Length > 1 ? data[1] : "");
@@ -486,9 +430,21 @@ namespace ArcFlow.Settings
                         Emit("notice", "已清理 " + new PreviewCacheService().Clear() + " 个预览缓存文件。");
                         break;
                     case "clear-log":
-                        try { File.Delete(PathUtil.LogPath(appDir)); } catch { }
+                        try
+                        {
+                            NativeMutex.WithNamedMutex("Local\\ArcFlow.Tasks." + NativeMutex.PathCrcKey(appDir), 3000,
+                                "任务记录暂时无法访问。", () => File.Delete(PathUtil.LogPath(appDir)));
+                        }
+                        catch (Exception ex)
+                        {
+                            Emit("status", "清空任务日志失败，请重试。 " + ex.Message);
+                            break;
+                        }
                         RenderTasks();
                         Emit("status", "已清空任务日志。");
+                        break;
+                    case "refresh-tasks":
+                        RenderTasks();
                         break;
                     case "detail":
                         HandleDetail(data.Length > 2 ? data[2] : "");
@@ -500,34 +456,36 @@ namespace ArcFlow.Settings
                         HandleCopyTaskPath(data.Length > 1 ? data[1] : "");
                         break;
                     case "retry-task":
-                        HandleRetryTask(data.Length > 1 ? data[1] : "");
+                        if (data.Length > 2 && data[2] != taskGeneration.ToString())
+                            Emit("status", "任务列表已刷新，请重新选择任务。");
+                        else HandleRetryTask(data.Length > 1 ? data[1] : "");
                         break;
                     case "pause-task":
                     case "resume-task":
                     case "cancel-task":
-                        Emit("status", "这条任务记录已移出列表");
+                        Emit("status", "历史记录不支持控制运行中的任务。");
                         break;
                     case "open":
                         HandleOpen(data.Length > 1 ? data[1] : "");
                         break;
                     case "check-update":
-                        Emit("update-status", "unavailable", "", "ArcFlow 独立设置模式。");
+                    case "install-update":
+                    case "rollback-update":
+                        Emit("notice", "当前版本不提供自动更新或回滚，请到发布页手动下载。");
                         break;
+                    case "watch-status":
                     case "watch-restart":
-                        ApplyWatchSettings();
-                        break;
                     case "watch-clear":
-                        ClearWatchState();
-                        break;
                     case "watch-prune":
-                        PruneWatchState();
+                        QueueWatch(data[0]);
                         break;
                     case "classic-menu":
                         {
                             var enable = data.Length > 1 && data[1] == "1";
                             var ok = ShellMenuService.SetClassicMenu(enable);
-                            Emit("classic-menu-status", enable ? "1" : "0");
-                            if (ok) RestartExplorer();
+                            var active = ShellMenuService.ClassicMenuActive();
+                            Emit("classic-menu-status", active ? "1" : "0");
+                            Emit("notice", ok && active == enable ? "菜单设置已保存，请注销并重新登录。" : "未能应用菜单设置，请检查权限后重试。");
                             break;
                         }
                     case "register":
@@ -540,7 +498,7 @@ namespace ArcFlow.Settings
                         SendPasswordList(false);
                         break;
                     case "password-leave":
-                        passwordGrant = null;
+                        ForgetLibrary();
                         break;
                     case "password-unlock":
                         UnlockPasswordLibrary(data.Length > 1 ? data[1] : "");
@@ -564,6 +522,7 @@ namespace ArcFlow.Settings
                     case "close":
                         break;
                     default:
+                        Emit("status", "独立设置窗口暂不支持此操作。");
                         break;
                 }
             }
@@ -573,22 +532,59 @@ namespace ArcFlow.Settings
                 if (command.StartsWith("password-", StringComparison.Ordinal) || command == "export-passwords" || command == "import" || command == "confirm-import")
                     Emit("password-error", ex.Message);
                 else if (command == "import-config") Emit("config-import-error", ex.Message);
-                else if (command == "save") Emit("save-error", ex.Message);
+                else if (command == "reset-settings") Emit("settings-reset-error", ex.Message);
+                else if (command == "save") Emit("save-error", ex.Message, data.Length > 1 ? data[1] : "");
                 else Emit("error", ex.Message);
             }
         }
 
-        private string ReadIniText()
+        private string displayedSource;
+
+        private void ForgetLibrary()
         {
-            return PasswordLibraryStore.ReadIniText(iniPath);
+            passwordGrant = null;
+            displayedSource = null;
+            pendingImportPath = "";
+            pendingImportRows = new string[0];
+            pendingImportSkipHeader = false;
+        }
+
+        internal static string ExternalSource(ConfigSnapshot snapshot)
+        {
+            return snapshot.IsVaultProtected() ? "" : PasswordLibrary.ExternalVaultPath(
+                IniDocument.FromText(snapshot.ConfigPath, snapshot.ToText()), snapshot.AppDir);
+        }
+
+        private ConfigSnapshot CheckSource(bool writing)
+        {
+            var snapshot = LoadSnapshot();
+            var source = ExternalSource(snapshot);
+            if (!string.Equals(displayedSource, source, StringComparison.OrdinalIgnoreCase))
+            {
+                ForgetLibrary();
+                throw new InvalidOperationException("密码库来源已更改，请刷新后重试。");
+            }
+            if (writing && source.Length != 0)
+                throw new InvalidOperationException("外部主文件只供查看和导出。请先切换到内置库。");
+            return snapshot;
+        }
+
+        private PasswordLibraryData ReadLibrary(bool writing)
+        {
+            var info = PasswordLibraryStore.ReadConfiguredLibrary(CheckSource(writing), passwordGrant);
+            if (info.Status != "ok" && info.Status != "empty")
+                throw new InvalidOperationException("密码库读取失败，请检查主文件后重试。");
+            return info;
         }
 
         private void SendPasswordList(bool changed)
         {
-            var text = ReadIniText();
-            var vault = PasswordVault.Parse(text);
-            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
-                passwordGrant = null;
+            var snapshot = LoadSnapshot();
+            var source = ExternalSource(snapshot);
+            if (!string.Equals(source, displayedSource, StringComparison.OrdinalIgnoreCase)) ForgetLibrary();
+            displayedSource = source;
+            var vault = PasswordVault.Parse(snapshot.ToText());
+            if (vault == null || !PasswordVault.Matches(vault, passwordGrant)) passwordGrant = null;
             if (vault != null && passwordGrant == null)
             {
                 Emit("password-protection-state", vault.Mode, "0");
@@ -596,7 +592,12 @@ namespace ArcFlow.Settings
                 return;
             }
             PasswordLibraryData info;
-            try { info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant); }
+            try
+            {
+                info = PasswordLibraryStore.ReadConfiguredLibrary(snapshot, passwordGrant);
+                if (info.Status != "ok" && info.Status != "empty")
+                    throw new InvalidOperationException("密码库读取失败，请检查主文件后重试。");
+            }
             catch
             {
                 if (vault != null)
@@ -606,7 +607,7 @@ namespace ArcFlow.Settings
                 }
                 throw;
             }
-            Emit("password-protection-state", vault != null ? vault.Mode : "", "1");
+            Emit("password-protection-state", vault != null ? vault.Mode : "", "1", source.Length == 0 ? "internal" : "external");
             var message = new List<string> { changed ? "passwords-changed" : "passwords", info.Categories.Count.ToString() };
             foreach (var kv in info.Categories.OrderBy(k => k.Key))
             {
@@ -625,7 +626,7 @@ namespace ArcFlow.Settings
 
         private void UnlockPasswordLibrary(string password)
         {
-            var text = ReadIniText();
+            var text = CheckSource(false).ToText();
             var vault = PasswordVault.Parse(text);
             if (vault == null)
             {
@@ -641,9 +642,8 @@ namespace ArcFlow.Settings
         {
             if (mode != "" && mode != "ask" && mode != "restart")
                 throw new InvalidOperationException("请选择有效的解锁方式。");
-            var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
-            var original = ReadIniText();
-            var current = PasswordVault.Parse(original);
+            var snapshot = CheckSource(true);
+            var current = PasswordVault.Parse(snapshot.ToText());
             VaultCredential credential = null;
             PasswordLibraryData info;
             if (current != null)
@@ -652,7 +652,7 @@ namespace ArcFlow.Settings
                 else credential = passwordGrant;
                 if (!PasswordVault.Matches(current, credential))
                     throw new InvalidOperationException("请先解锁密码库。");
-                info = PasswordLibrary.ParsePasswordLibrary(original, credential);
+                info = PasswordLibraryStore.ReadConfiguredLibrary(snapshot, credential);
             }
             else
             {
@@ -660,7 +660,7 @@ namespace ArcFlow.Settings
                 if (string.IsNullOrEmpty(password) || password.Trim() == "" || password.Length < 8)
                     throw new InvalidOperationException("请设置至少 8 个字符的解锁密码。");
                 credential = PasswordVault.Derive(password);
-                info = PasswordLibrary.ParsePasswordLibrary(original, null);
+                info = PasswordLibraryStore.ReadConfiguredLibrary(snapshot);
             }
             PasswordLibraryStore.WriteToIni(iniPath, info, credential, mode, true);
             passwordGrant = mode != "" ? credential : null;
@@ -670,12 +670,7 @@ namespace ArcFlow.Settings
         private void ChangePasswordLibrary(string[] data)
         {
             var command = data.Length > 0 ? data[0] : "";
-            var operation = data.Length > 1 ? data[1] : "";
-            var text = ReadIniText();
-            var vault = PasswordVault.Parse(text);
-            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
-                throw new InvalidOperationException("请先解锁密码库。");
-            var info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant);
+            var info = ReadLibrary(true);
             if (command == "password-category-change")
                 ChangePasswordCategory(info, data);
             else
@@ -786,11 +781,7 @@ namespace ArcFlow.Settings
             var ext = (Path.GetExtension(path ?? "") ?? "").TrimStart('.').ToLowerInvariant();
             if (ext != "txt" && ext != "dic" && ext != "lst")
                 throw new InvalidOperationException("请选择 .txt、.dic 或 .lst 字典文件保存密码。");
-            var text = ReadIniText();
-            var vault = PasswordVault.Parse(text);
-            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
-                throw new InvalidOperationException("请先解锁密码库。");
-            var info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant);
+            var info = ReadLibrary(false);
             if (info.Values.Count == 0)
             {
                 Emit("status", "密码库为空，没有可导出的密码。");
@@ -799,13 +790,17 @@ namespace ArcFlow.Settings
             }
             var lines = new System.Text.StringBuilder();
             foreach (var value in info.Values) lines.Append(value).Append("\r\n");
-            File.WriteAllText(path, lines.ToString(), new System.Text.UTF8Encoding(false));
+            if (!string.IsNullOrEmpty(displayedSource) && string.Equals(Path.GetFullPath(path),
+                Path.GetFullPath(displayedSource), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("导出不能覆盖外部主文件。");
+            FileIo.WriteTextAtomic(path, lines.ToString(), new System.Text.UTF8Encoding(false));
             Emit("status", "已按字典格式导出 " + info.Values.Count + " 条密码");
             Emit("password-operation-complete");
         }
 
         private void StartPasswordImport(string path)
         {
+            CheckSource(true);
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
                 throw new InvalidOperationException("找不到要导入的密码文件。");
             var ext = (Path.GetExtension(path) ?? "").TrimStart('.').ToLowerInvariant();
@@ -840,11 +835,14 @@ namespace ArcFlow.Settings
 
         private void FinishPasswordImport(string choice)
         {
-            var text = ReadIniText();
-            var vault = PasswordVault.Parse(text);
-            if (vault != null && !PasswordVault.Matches(vault, passwordGrant))
-                throw new InvalidOperationException("请先解锁密码库。");
-            var info = PasswordLibrary.ParsePasswordLibrary(text, passwordGrant);
+            if (choice != "skip" && choice != "keep")
+            {
+                pendingImportPath = "";
+                pendingImportRows = new string[0];
+                Emit("password-operation-complete");
+                return;
+            }
+            var info = ReadLibrary(true);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var value in info.Values) seen.Add(value);
             var added = 0;
@@ -904,238 +902,69 @@ namespace ArcFlow.Settings
             return new WatchStateStore(null, dirs);
         }
 
-        private void ClearWatchState()
+        private static string MaintainWatchState(WatchStateStore store, bool clear)
         {
-            StopWatcherProcess();
-            try
-            {
-                var snapshot = LoadSnapshot();
-                var store = CreateWatchStore(snapshot);
-                var state = store.LoadWatchState();
-                var changed = false;
+            var state = store.LoadWatchState();
+            var removed = 0;
+            if (clear)
                 foreach (var kv in state.Items.ToArray())
-                    if (kv.Value.Status != "done") { state.Items.Remove(kv.Key); changed = true; }
-                if (store.PruneWatchState(state) > 0) changed = true;
-                if (changed) store.SaveWatchState(state);
-                Emit("status", "已重置未完成记录，下次扫描会重新检查失败、跳过或提示过的文件。");
-            }
-            catch (Exception ex)
-            {
-                Emit("status", "重置监视记录失败：" + ex.Message);
-            }
-            ApplyWatchSettings();
-        }
-
-        private void PruneWatchState()
-        {
-            StopWatcherProcess();
-            try
-            {
-                var snapshot = LoadSnapshot();
-                var store = CreateWatchStore(snapshot);
-                var state = store.LoadWatchState();
-                var removed = store.PruneWatchState(state);
-                if (removed > 0) store.SaveWatchState(state);
-                if (removed > 0) Emit("status", "已清理 " + removed + " 条失效处理标记，仍存在的产物标记已保留。");
-                else Emit("status", "没有需要清理的失效处理标记。");
-            }
-            catch (Exception ex)
-            {
-                Emit("status", "清理失效处理标记失败：" + ex.Message);
-            }
-            Emit("watch-status", BuildWatchStatus(LoadSnapshot()));
-            ApplyWatchSettings();
+                    if (kv.Value.Status != "done" && state.Items.Remove(kv.Key)) removed++;
+            removed += store.PruneWatchState(state);
+            if (removed > 0) store.SaveWatchState(state);
+            return "已清理 " + removed + " 条监视记录。";
         }
 
         private void TransferConfiguration(bool importing, string path)
         {
-            if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("请选择 .ini 配置文件。");
-            var ext = (Path.GetExtension(path) ?? "").TrimStart('.').ToLowerInvariant();
-            if (ext != "ini") throw new InvalidOperationException("请选择 .ini 配置文件。");
-            if (importing && string.Equals(Path.GetFullPath(path), Path.GetFullPath(iniPath), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("请选择程序当前使用的 ArcFlow.ini 以外的文件。");
             if (importing)
             {
-                if (!File.Exists(path)) throw new InvalidOperationException("找不到要导入的配置文件。");
-                var importedText = File.ReadAllText(path, System.Text.Encoding.UTF8);
-                var doc = IniDocument.FromText(path, importedText);
-                if (!doc.Has("set", "zipDir"))
-                    throw new InvalidOperationException("这个文件缺少 ArcFlow 的配置项。请选择 ArcFlow.ini 或导出的配置备份。");
-                PasswordVault.Parse(importedText);
-                var backupName = "ArcFlow-导入前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
-                    + Process.GetCurrentProcess().Id + ".ini";
-                try { File.Copy(iniPath, Path.Combine(appDir, backupName), true); } catch { }
-                File.Copy(path, iniPath, true);
-                passwordGrant = null;
-                started = false;
-                Emit("config-imported", backupName);
+                var service = OpenConfig();
+                var backup = service.ImportWithBackup(path);
+                AfterReplacement(service.Snapshot(), "config-imported", backup);
+                return;
             }
-            else
-            {
-                File.Copy(iniPath, path, true);
-                Emit("status", "配置已导出");
-            }
+            if (!string.Equals(Path.GetExtension(path), ".ini", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请选择 .ini 配置文件。");
+            if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(iniPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请选择其他文件，不能覆盖当前配置。");
+            FileIo.WriteTextAtomic(path, PasswordLibraryStore.ReadIniText(iniPath));
+            Emit("status", "配置已导出");
         }
 
         private void ResetAllSettings()
         {
-            var backupName = "ArcFlow-重置前-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-"
-                + Process.GetCurrentProcess().Id + ".ini";
-            try { File.Copy(iniPath, Path.Combine(appDir, backupName), true); }
-            catch { throw new InvalidOperationException("无法备份当前配置，未执行重置。"); }
-            var oldText = ReadIniText();
-            var oldDoc = IniDocument.FromText(iniPath, oldText);
-            var keepKeys = new[] { "vaultPath", "passDictFile", "passProbeEnabled", "passProbe",
-                "passProbeThreads", "dynamicPassSort", "autoAddPass", "autoRemovePass", "addDir2Pass" };
-            var keepSections = new[] { "password", "passwordSort", "passwordCategories", "passwordCategory",
-                "passwordMeta", "passwordVault", "passFiles" };
-            var tempPath = Path.Combine(Path.GetTempPath(), "ArcFlow-reset-" + Guid.NewGuid().ToString("N") + ".ini");
+            var service = OpenConfig();
+            var backup = service.ResetWithBackup();
+            AfterReplacement(service.Snapshot(), "settings-reset", backup);
+        }
+
+        private void AfterReplacement(ConfigSnapshot snapshot, string message, string backup)
+        {
+            ForgetLibrary();
+            try { PublishSettings(snapshot, true); }
+            catch (Exception ex)
+            {
+                Emit("error", "配置已写入并备份到 " + backup + "，但重新加载失败，请重新打开设置。 " + ex.Message);
+                return;
+            }
+            Emit(message, Path.GetFileName(backup));
+        }
+
+        private void Save(SettingsSaveRequest request)
+        {
+            var service = OpenConfig();
+            service.Apply(request.Changes());
+            if (request.Rules.ContainsKey("passFiles")) ForgetLibrary();
+            QueueWatch("apply");
+            Emit("saved", request.Id);
+            if (!request.Fields.Keys.Any(key => key.StartsWith("previewCacheMax", StringComparison.Ordinal))) return;
             try
             {
-                var service = ConfigService.Open(tempPath, new ConfigOptions(appDir, true, 174));
-                var freshText = service.Snapshot().ToText();
-                var freshDoc = IniDocument.FromText(tempPath, freshText);
-                foreach (var key in keepKeys)
-                    if (oldDoc.Has("set", key)) freshDoc.Set("set", key, oldDoc.Get("set", key));
-                if (oldDoc.Has("temp", "lastPass"))
-                    freshDoc.Set("temp", "lastPass", oldDoc.Get("temp", "lastPass"));
-                freshText = freshDoc.ToText();
-                foreach (var section in keepSections)
-                {
-                    var block = ExtractSectionBlock(oldText, section);
-                    if (block == "") continue;
-                    freshText = RemoveSection(freshText, section);
-                    freshText = freshText.TrimEnd('\r', '\n') + "\r\n\r\n" + block.TrimEnd('\r', '\n') + "\r\n";
-                }
-                ConfigFileLock.WithLock(iniPath, () => FileIoWrite(iniPath, freshText));
+                var snap = service.Snapshot();
+                new PreviewCacheService().Trim(snap.GetInt("previewCacheMaxMB"), snap.GetInt("previewCacheMaxDays"),
+                    snap.GetInt("previewCacheMaxFiles"));
             }
-            finally
-            {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
-            }
-            passwordGrant = null;
-            started = false;
-            ApplyWatchSettings();
-            Emit("settings-reset", backupName);
-        }
-
-        private static void FileIoWrite(string path, string text)
-        {
-            var tmp = path + ".tmp." + Process.GetCurrentProcess().Id;
-            File.WriteAllText(tmp, text, new System.Text.UTF8Encoding(false));
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(tmp, path);
-        }
-
-        private static string ExtractSectionBlock(string text, string section)
-        {
-            var lines = (text ?? "").Split('\n');
-            var keep = new List<string>();
-            var active = false;
-            foreach (var raw in lines)
-            {
-                var line = raw.TrimEnd('\r');
-                var trimmed = line.Trim();
-                if (trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal))
-                {
-                    var name = trimmed.Substring(1, trimmed.Length - 2).Trim();
-                    if (active) break;
-                    if (string.Equals(name, section, StringComparison.OrdinalIgnoreCase)) active = true;
-                    continue;
-                }
-                if (active) keep.Add(line);
-            }
-            if (!active) return "";
-            return "[" + section + "]\r\n" + string.Join("\r\n", keep.ToArray());
-        }
-
-        private static string RemoveSection(string text, string section)
-        {
-            var lines = (text ?? "").Split('\n');
-            var sb = new System.Text.StringBuilder();
-            var skip = false;
-            foreach (var raw in lines)
-            {
-                var line = raw.TrimEnd('\r');
-                var trimmed = line.Trim();
-                if (trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal))
-                {
-                    var name = trimmed.Substring(1, trimmed.Length - 2).Trim();
-                    skip = string.Equals(name, section, StringComparison.OrdinalIgnoreCase);
-                }
-                if (!skip) sb.Append(line).Append("\r\n");
-            }
-            return sb.ToString();
-        }
-
-        private bool ApplySave(string[] data)
-        {
-            var index = 3;
-            var watchChanged = false;
-            var cacheChanged = false;
-            var watchKeys = new[] { "watchEnabled", "watchAuto", "watchSilent", "watchRecursive", "watchInterval", "watchStable" };
-            var cacheKeys = new[] { "previewCacheMaxMB", "previewCacheMaxDays", "previewCacheMaxFiles" };
-            if (data.Length < 3) return false;
-            int fieldCount;
-            int.TryParse(data[2], out fieldCount);
-            var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
-            service.Mutate(doc =>
-            {
-                for (var i = 0; i < fieldCount && index + 1 < data.Length; i++)
-                {
-                    var key = data[index++];
-                    var value = data[index++];
-                    if (Array.IndexOf(watchKeys, key) >= 0) watchChanged = true;
-                    if (Array.IndexOf(cacheKeys, key) >= 0) cacheChanged = true;
-                    var entry = ConfigSchema.Find(key);
-                    if (entry == null) continue;
-                    doc.Set(entry.Section, entry.Key, value ?? "");
-                }
-                while (index < data.Length)
-                {
-                    var section = data[index++];
-                    if (index >= data.Length) break;
-                    int count;
-                    int.TryParse(data[index++], out count);
-                    var values = new List<string>();
-                    for (var i = 0; i < count && index < data.Length; i++)
-                        values.Add(data[index++]);
-                    if (section == "watchDirs" || section == "passFiles" || Array.IndexOf(ruleSections, section) >= 0)
-                    {
-                        if (section == "watchDirs") watchChanged = true;
-                        ClearSection(doc, section);
-                        for (var i = 0; i < values.Count; i++)
-                            if (values[i] != "") doc.Set(section, (i + 1).ToString(), values[i]);
-                        if (section == "watchDirs" && doc.Has("set", "watchDir")) doc.Delete("set", "watchDir");
-                    }
-                }
-            });
-            if (cacheChanged)
-            {
-                try
-                {
-                    var snap = LoadSnapshot();
-                    var cache = new PreviewCacheService();
-                    cache.Trim(snap.GetInt("previewCacheMaxMB"), snap.GetInt("previewCacheMaxDays"), snap.GetInt("previewCacheMaxFiles"));
-                }
-                catch { }
-            }
-            return watchChanged;
-        }
-
-        private static void ClearSection(IniDocument doc, string section)
-        {
-            // 移除该节所有编号键（含尾部空行由 Set/Save 重新生成）。
-            for (var i = 1; i <= 100000; i++)
-            {
-                if (!doc.Has(section, i.ToString())) break;
-                doc.Delete(section, i.ToString());
-            }
-            // 删除可能存在的中间空洞/旧编号。
-            for (var i = 1; i <= 1000; i++)
-            {
-                if (doc.Has(section, i.ToString())) doc.Delete(section, i.ToString());
-            }
+            catch (Exception ex) { Emit("status", "设置已保存，但清理预览缓存失败。 " + ex.Message); }
         }
 
         private void HandleOpen(string key)
@@ -1144,6 +973,7 @@ namespace ArcFlow.Settings
             else if (key == "ini") OpenFile(iniPath);
             else if (key == "debug") OpenFile(Path.Combine(appDir, "log.txt"));
             else if (key == "command") OpenFile(Path.Combine(appDir, "cmdLog.txt"));
+            else if (key == "releases") OpenUrl("https://github.com/HeathCHEN/ArcFlow/releases");
             else if (key == "github") OpenUrl("https://github.com/HeathCHEN/ArcFlow");
             else if (key == "feedback") OpenUrl("https://github.com/HeathCHEN/ArcFlow/issues/new/choose");
             else OpenDirectory(appDir);
@@ -1151,69 +981,26 @@ namespace ArcFlow.Settings
 
         private void OpenUrl(string url)
         {
-            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
 
         private void HandleDrop(string[] data)
         {
-            try
-            {
-                var paths = new List<string>();
-                for (var i = 1; i < data.Length; i++)
-                    if (!string.IsNullOrEmpty(data[i])) paths.Add(data[i]);
-                if (paths.Count == 0)
-                {
-                    Emit("status", "缺少输入路径。");
-                    return;
-                }
-                var exe = Path.Combine(appDir, "ArcFlow.exe");
-                if (!File.Exists(exe))
-                {
-                    Emit("status", "找不到 ArcFlow.exe，无法处理拖入文件。");
-                    return;
-                }
-                var args = "x --notify=off --open-folder=off " + string.Join(" ", paths.Select(p => PathUtil.QuoteArg(p)).ToArray());
-                var process = Process.Start(new ProcessStartInfo(exe, args)
-                {
-                    WorkingDirectory = appDir, UseShellExecute = false, CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                });
-                Emit("status", "处理中…");
-                if (process != null)
-                {
-                    process.EnableRaisingEvents = true;
-                    process.Exited += (sender, e) =>
-                    {
-                        var code = 0;
-                        try { code = process.ExitCode; } catch { }
-                        Emit("status", code == 0 ? "处理完成" : "处理失败");
-                    };
-                }
-            }
-            catch (Exception ex)
-            {
-                Emit("status", "处理失败");
-                Emit("error", ex.Message);
-            }
+            var paths = data.Skip(1).Where(path => !string.IsNullOrEmpty(path)).ToArray();
+            if (paths.Length == 0) throw new InvalidOperationException("缺少输入路径。");
+            RunTask("x --notify=off --open-folder=off -- " + string.Join(" ", paths.Select(PathUtil.QuoteArg)), "处理中…");
         }
 
         private void OpenDirectory(string dir)
         {
-            try
-            {
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
-            }
-            catch { }
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo("explorer.exe", PathUtil.QuoteArg(dir)) { UseShellExecute = true });
         }
 
         private void OpenFile(string path)
         {
-            try
-            {
-                if (File.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-            }
-            catch { }
+            if (!File.Exists(path)) throw new FileNotFoundException("找不到文件：" + path);
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
     }
 }

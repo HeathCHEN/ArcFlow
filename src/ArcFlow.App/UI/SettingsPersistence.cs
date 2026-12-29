@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -17,7 +16,9 @@ namespace ArcFlow.Settings
         private readonly Dictionary<string, string[]> savedRules = new Dictionary<string, string[]>();
         private readonly Queue<string[]> actionsAfterSave = new Queue<string[]>();
         private readonly DispatcherTimer saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        private SettingsChanges pendingSave;
+        private readonly Dictionary<string, SettingsFieldAdapter> adapters = new Dictionary<string, SettingsFieldAdapter>();
+        private SettingsSaveRequest pendingSave;
+        private bool numberedSaves;
         private bool settingsReady;
         private bool closeAfterSave;
         private bool allowClose;
@@ -31,7 +32,7 @@ namespace ArcFlow.Settings
             if (file.ShowDialog(this) != true)
                 return;
             if (!SettingsMessageDialog.Confirm(this, Localization.T("导入配置"),
-                Localization.T("导入会替换当前配置和密码库。ArcFlow 会先备份当前配置，导入后重新打开设置。"), Localization.T("导入")))
+                Localization.T("导入会替换当前配置和密码库。ArcFlow 会先备份当前配置，导入后重新加载设置。"), Localization.T("导入")))
                 return;
 
             configurationImportPending = true;
@@ -54,7 +55,7 @@ namespace ArcFlow.Settings
         {
             SettingsMessageDialog.Info(this, Localization.T("重置设置"),
                 Localization.T("已重置全部设置，密码库已保留。原配置已备份到程序目录中的「") + backupName + Localization.T("」。"));
-            Send("restart-settings");
+            if (!numberedSaves) Send("restart-settings");
         }
 
         private void ExportConfiguration()
@@ -71,7 +72,23 @@ namespace ArcFlow.Settings
         {
             SettingsMessageDialog.Info(this, Localization.T("导入配置"),
                 Localization.T("配置已导入。原配置已备份到程序目录中的「") + backupName + Localization.T("」。"));
-            Send("restart-settings");
+            if (!numberedSaves) Send("restart-settings");
+        }
+
+        private void BeginConfigurationReload()
+        {
+            settingsReady = false;
+            saveTimer.Stop();
+            actionsAfterSave.Clear();
+            savedRules.Clear();
+            savedFields.Clear();
+            foreach (var rule in rules.Values) rule.Items.Clear();
+            StopPasswordRefresh();
+            ResetPasswordList(PasswordListLoadingHint);
+            passwordViewReady = false;
+            passwordReloadAfterWrite = false;
+            passwordProtectionMode = "";
+            passwordViewUnlocked = false;
         }
 
         private void CloseForConfigurationRestart()
@@ -92,25 +109,10 @@ namespace ArcFlow.Settings
             saveTimer.Tick += (sender, args) => SaveChanges();
             foreach (var pair in fields)
             {
-                var check = pair.Value as CheckBox;
-                if (check != null)
-                {
-                    check.Checked += (sender, args) => ScheduleSave();
-                    check.Unchecked += (sender, args) => ScheduleSave();
-                    continue;
-                }
-                var combo = pair.Value as ComboBox;
-                if (combo != null)
-                {
-                    combo.SelectionChanged += (sender, args) => ScheduleSave();
-                    continue;
-                }
-                var input = (TextBox)pair.Value;
                 string key = pair.Key;
-                input.TextChanged += (sender, args) => ScheduleSave();
-                var number = input as SettingsNumberBox;
-                if (number != null)
-                    number.LostKeyboardFocus += (sender, args) => ValidateNumber(key, number);
+                adapters.Add(key, SettingsFieldAdapter.Bind(pair.Value, ScheduleSave,
+                    number => ValidateNumber(key, number),
+                    pathFields.Contains(key) ? new Func<string, string>(NormalizePathText) : null));
             }
             foreach (var rule in rules.Values)
                 rule.Items.CollectionChanged += (sender, args) => ScheduleSave();
@@ -159,45 +161,28 @@ namespace ArcFlow.Settings
             if (!settingsReady || pendingSave != null)
                 return;
 
-            var changes = new SettingsChanges();
-            foreach (var pair in fields)
+            var changedFields = new Dictionary<string, string>();
+            var changedRules = new Dictionary<string, string[]>();
+            foreach (var pair in adapters)
             {
-                var check = pair.Value as CheckBox;
-                var number = pair.Value as SettingsNumberBox;
-                var combo = pair.Value as ComboBox;
-                if (number != null && !number.HasValidValue)
-                    continue;
-                string value;
-                if (number != null)
-                    value = number.GetStoredValue();
-                else if (check != null)
-                    value = check.IsChecked == true ? "1" : "0";
-                else if (combo != null)
-                    value = combo.SelectedItem as string ?? "";
-                else
-                {
-                    var input = (TextBox)pair.Value;
-                    if (pathFields.Contains(pair.Key))
-                        NormalizePathInput(input);
-                    value = input.Text;
-                }
-                if (value != savedFields[pair.Key])
-                    changes.Fields.Add(pair.Key, value);
+                var value = pair.Value.Read();
+                if (value != null && value != savedFields[pair.Key])
+                    changedFields.Add(pair.Key, value);
             }
             foreach (var pair in rules)
             {
                 var ruleValues = pair.Value.Items.Select(entry => entry.Value);
                 if (!ruleValues.SequenceEqual(savedRules[pair.Key]))
-                    changes.Rules.Add(pair.Key, ruleValues.ToArray());
+                    changedRules.Add(pair.Key, ruleValues.ToArray());
             }
             var watchFolders = CollectWatchFolders();
             if (!watchFolders.SequenceEqual(savedWatchFolders, StringComparer.OrdinalIgnoreCase))
-                changes.Rules.Add(WatchFoldersKey, watchFolders);
+                changedRules.Add(WatchFoldersKey, watchFolders);
             var passFiles = CollectPasswordFiles();
             if (!passFiles.SequenceEqual(savedPasswordFiles, StringComparer.OrdinalIgnoreCase))
-                changes.Rules.Add(PasswordFilesKey, passFiles);
+                changedRules.Add(PasswordFilesKey, passFiles);
 
-            if (changes.Fields.Count == 0 && changes.Rules.Count == 0)
+            if (changedFields.Count == 0 && changedRules.Count == 0)
             {
                 while (actionsAfterSave.Count > 0)
                     Send(actionsAfterSave.Dequeue());
@@ -209,44 +194,53 @@ namespace ArcFlow.Settings
                 return;
             }
 
-            var values = new List<string> { "save", "apply", changes.Fields.Count.ToString(CultureInfo.InvariantCulture) };
-            foreach (var field in changes.Fields)
+            var request = new SettingsSaveRequest(numberedSaves ? Guid.NewGuid().ToString("N") : "apply",
+                changedFields, changedRules);
+            pendingSave = request;
+            try { Send(request.Encode()); }
+            catch (Exception ex)
             {
-                values.Add(field.Key);
-                values.Add(field.Value);
+                if (pendingSave == request) SaveFailed(request.Id, ex.Message);
+                else throw;
             }
-            foreach (var rule in changes.Rules)
-            {
-                values.Add(rule.Key);
-                values.Add(rule.Value.Length.ToString(CultureInfo.InvariantCulture));
-                values.AddRange(rule.Value);
-            }
-            pendingSave = changes;
-            Send(values.ToArray());
         }
 
-        private void CompleteSave()
+        private void CompleteSave(string id)
         {
+            if (pendingSave == null || !pendingSave.Matches(id)) return;
+            bool sourceChanged = pendingSave.Rules.ContainsKey(PasswordFilesKey);
             foreach (var field in pendingSave.Fields)
                 savedFields[field.Key] = field.Value;
             foreach (var rule in pendingSave.Rules)
             {
                 if (rule.Key == WatchFoldersKey)
-                    savedWatchFolders = rule.Value;
+                    savedWatchFolders = rule.Value.ToArray();
                 else if (rule.Key == PasswordFilesKey)
-                    savedPasswordFiles = rule.Value;
+                    savedPasswordFiles = rule.Value.ToArray();
                 else
-                    savedRules[rule.Key] = rule.Value;
+                    savedRules[rule.Key] = rule.Value.ToArray();
             }
             pendingSave = null;
+            if (sourceChanged)
+            {
+                ResetPasswordList(PasswordListLoadingHint);
+                if (IsPasswordLibraryOpen && !passwordWritePending) Send("password-list");
+            }
             if (status.Text.StartsWith("保存设置失败", StringComparison.Ordinal) ||
                 status.Text.StartsWith(Localization.T("保存设置失败"), StringComparison.Ordinal))
                 SetStatus("");
             SaveChanges();
         }
 
-        private void SaveFailed(string error)
+        private void SaveFailed(string id, string error)
         {
+            if (pendingSave == null || !pendingSave.Matches(id)) return;
+            if (passwordWritePending && actionsAfterSave.Count > 0)
+            {
+                passwordWritePending = false;
+                passwordReloadAfterWrite = false;
+                UpdatePasswordProtectionControls();
+            }
             pendingSave = null;
             actionsAfterSave.Clear();
             if (configurationImportPending)
@@ -264,10 +258,5 @@ namespace ArcFlow.Settings
             }
         }
 
-        private sealed class SettingsChanges
-        {
-            internal readonly Dictionary<string, string> Fields = new Dictionary<string, string>();
-            internal readonly Dictionary<string, string[]> Rules = new Dictionary<string, string[]>();
-        }
     }
 }
