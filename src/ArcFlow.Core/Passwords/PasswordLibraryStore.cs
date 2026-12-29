@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text;
 using ArcFlow.Core.Config;
@@ -13,25 +11,54 @@ namespace ArcFlow.Core.Passwords
     {
         public static string ReadIniText(string iniPath)
         {
-            if (!File.Exists(iniPath)) return "";
-            return TextFile.ReadAuto(iniPath);
+            return ConfigFileLock.WithLock(iniPath, () => IniDocument.ReadTextLocked(iniPath, true));
         }
 
         public static PasswordLibraryData ReadFromIni(string iniPath, VaultCredential credential)
         {
-            return PasswordLibrary.ParsePasswordLibrary(ReadIniText(iniPath), credential);
+            return ConfigFileLock.WithLock(iniPath, () =>
+            {
+                var info = PasswordLibrary.ParsePasswordLibrary(IniDocument.ReadTextLocked(iniPath, true), credential);
+                if (!System.IO.File.Exists(iniPath)) info.SourceRevision = null;
+                return info;
+            });
+        }
+
+        /// <summary>设置页按授权读取当前主库，不合并附加文件，不隐式回写。</summary>
+        public static PasswordLibraryData ReadConfiguredLibrary(ConfigSnapshot config, VaultCredential credential = null)
+        {
+            if (config == null) throw new ArgumentNullException("config");
+            var text = config.ToText();
+            var ini = IniDocument.FromText(config.ConfigPath, text);
+            if (config.IsVaultProtected() || PasswordLibrary.ExternalVaultPath(ini, config.AppDir) == "")
+                return PasswordLibrary.ParsePasswordLibrary(text, credential);
+            return PasswordLibrary.ReadExternalPasswordLibrary(ini, config.AppDir, credential);
         }
 
         public static void WriteToIni(string iniPath, PasswordLibraryData info, VaultCredential credential,
             string protectionMode = null, bool protectionSpecified = false)
         {
             if (info == null) throw new ArgumentNullException("info");
-            var original = ReadIniText(iniPath);
-            if (original == "" && File.Exists(iniPath) && new FileInfo(iniPath).Length > 3)
-                throw new InvalidOperationException("无法读取配置文件，请稍后重试。");
+            if (info.ExternalPath != null || info.Status != "ok")
+                throw new InvalidOperationException("外部密码库或读取失败的内容不能直接写入配置文件。");
+            ConfigFileLock.WithLock(iniPath, () =>
+            {
+                var original = IniDocument.ReadTextLocked(iniPath, info.SourceRevision == null);
+                WriteLocked(iniPath, original, info, credential, protectionMode, protectionSpecified);
+            });
+        }
+
+        private static void WriteLocked(string iniPath, string original, PasswordLibraryData info,
+            VaultCredential credential, string protectionMode, bool protectionSpecified)
+        {
             var vault = PasswordVault.Parse(original);
-            if (vault != null && !PasswordVault.Matches(vault, credential))
+            if ((vault == null && PasswordLibrary.HasVaultSection(original))
+                || (vault != null && !PasswordVault.Matches(vault, credential)))
                 throw new InvalidOperationException("密码库保护已更改，请重新解锁。");
+            if (info.SourceRevision != null && info.SourceRevision != PasswordLibrary.LibraryRevision(original))
+                throw new InvalidOperationException("密码库已被其他窗口修改，请刷新后重试。");
+            if (info.Values.Count > 2000)
+                throw new InvalidOperationException("密码库条目超过上限，未保存。");
             var mode = protectionSpecified ? (protectionMode ?? "") : (vault != null ? vault.Mode : "");
             var text = PasswordLibrary.StripPasswordSections(original, info.LastPass ?? "", mode == "");
             var passwords = new StringBuilder("[password]\r\n");
@@ -58,7 +85,9 @@ namespace ArcFlow.Core.Passwords
                 library = PasswordVault.Seal(library + "\r\n[temp]\r\nlastPass=" + (info.LastPass ?? "") + "\r\n", credential, mode);
             }
             text = text.TrimEnd('\r', '\n') + "\r\n\r\n" + library;
-            FileIo.WriteTextAtomic(iniPath, text, new UTF8Encoding(false));
+            var updated = PasswordLibrary.LibraryRevision(text);
+            FileIo.WriteTextAtomic(iniPath, text);
+            info.SourceRevision = updated;
         }
     }
 }

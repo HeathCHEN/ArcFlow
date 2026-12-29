@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Util;
 
@@ -11,70 +12,78 @@ namespace ArcFlow.Core.Passwords
     /// </summary>
     public sealed class PasswordSession
     {
-        public readonly List<string> Candidates = new List<string>();
-        public readonly List<string> Used = new List<string>();
-        public PasswordLibraryData LibraryInfo;
-        public string Issue = "";
+        private readonly List<string> candidates = new List<string>();
+        private readonly HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        public ReadOnlyCollection<string> Candidates { get; private set; }
+        public SuccessHistory Used { get; private set; }
+        public PasswordLibraryData LibraryInfo { get; private set; }
+        public string Issue { get; private set; }
+        public int CandidateCount { get { return candidates.Count; } }
 
-        public int CandidateCount
+        public PasswordSession()
         {
-            get
+            Candidates = candidates.AsReadOnly();
+            Used = new SuccessHistory(new List<string>());
+            Issue = "";
+        }
+
+        // Internal Add preserves the original Core caller until it uses RecordSuccess.
+        public sealed class SuccessHistory : ReadOnlyCollection<string>
+        {
+            internal SuccessHistory(List<string> values) : base(values) { }
+            internal void Add(string value)
             {
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                var n = 0;
-                foreach (var p in Candidates)
-                    if (!string.IsNullOrEmpty(p) && seen.Add(p)) n++;
-                return n;
+                if (!string.IsNullOrEmpty(value) && !Contains(value)) Items.Add(value);
             }
+        }
+
+        public void RecordSuccess(string password)
+        {
+            Used.Add(password);
+        }
+
+        private void Include(string value)
+        {
+            if (!string.IsNullOrEmpty(value) && seen.Add(value)) candidates.Add(value);
         }
 
         public static PasswordSession Create(ConfigSnapshot config, string commandPassword, VaultCredential credential = null)
         {
             var session = new PasswordSession();
-            if (!string.IsNullOrEmpty(commandPassword)) session.Candidates.Add(commandPassword);
-            if (config == null) return session;
-            var appDir = config.AppDir;
-            var text = config.ToText();
-            PasswordLibraryData info = null;
-            if (config.IsVaultProtected())
+            session.Include(commandPassword);
+            if (config == null || !config.GetBool("passProbeEnabled", true)) return session;
+
+            var locked = config.IsVaultProtected();
+            if (locked && credential == null)
             {
-                if (credential != null)
-                {
-                    try { info = PasswordLibrary.ParsePasswordLibrary(text, credential); }
-                    catch (Exception ex) { session.Issue = ex.Message; }
-                }
-                else
-                {
-                    session.Issue = "密码库已锁定，无可用密码";
-                }
+                session.Issue = "密码库已锁定，无可用密码";
+                return session;
             }
-            else
+            try
             {
-                var rawExternal = PathUtil.TrimPathText(config.Get("vaultPath"));
-                if (rawExternal != "")
+                var text = config.ToText();
+                var info = !locked && PathUtil.TrimPathText(config.Get("vaultPath")) != ""
+                    ? PasswordLibrary.ReadExternalPasswordLibrary(IniDocument.FromText(config.ConfigPath, text), config.AppDir, credential)
+                    : PasswordLibrary.ParsePasswordLibrary(text, credential);
+                session.LibraryInfo = info;
+                if (info.Status != "ok")
                 {
-                    var ini = IniDocument.FromText(config.ConfigPath, text);
-                    info = PasswordLibrary.ReadExternalPasswordLibrary(ini, appDir);
-                    if (info.Status != "ok") session.Issue = "密码库读取失败";
+                    session.Issue = "密码库读取失败";
+                    return session;
                 }
-                else
-                {
-                    try { info = PasswordLibrary.ParsePasswordLibrary(text); }
-                    catch (Exception ex) { session.Issue = ex.Message; }
-                }
+                session.Include(info.LastPass);
+                foreach (var value in info.Values) session.Include(value);
             }
-            session.LibraryInfo = info;
-            if (info != null)
+            catch (Exception)
             {
-                if (!string.IsNullOrEmpty(info.LastPass)) session.Candidates.Add(info.LastPass);
-                foreach (var value in info.Values) session.Candidates.Add(value);
+                session.Issue = locked ? "密码库已锁定，请重新解锁。" : "密码库读取失败";
             }
             return session;
         }
 
         public bool Contains(string password)
         {
-            return Candidates.Contains(password ?? "");
+            return seen.Contains(password ?? "");
         }
     }
 }

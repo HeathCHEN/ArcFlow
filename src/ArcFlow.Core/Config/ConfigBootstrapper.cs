@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -9,12 +10,18 @@ namespace ArcFlow.Core.Config
 {
     public sealed class ConfigOptions
     {
-        public string AppDir { get; set; }
-        public bool IsCompiled { get; set; }
-        public int BuildVersion { get; set; }
+        public string AppDir { get; private set; }
+        public bool IsCompiled { get; private set; }
+        public int BuildVersion { get; private set; }
+
+        public bool DiscoverLegacy { get; private set; }
 
         public ConfigOptions(string appDir, bool isCompiled, int buildVersion)
+            : this(appDir, isCompiled, buildVersion, true) { }
+
+        public ConfigOptions(string appDir, bool isCompiled, int buildVersion, bool discoverLegacy)
         {
+            DiscoverLegacy = discoverLegacy;
             AppDir = appDir ?? "";
             IsCompiled = isCompiled;
             BuildVersion = buildVersion;
@@ -26,23 +33,26 @@ namespace ArcFlow.Core.Config
     {
         public sealed class Entry
         {
-            public string Key, Section, DefaultValue;
-            public Entry(string key, string defaultValue, string section = "set")
+            public readonly string Key, Section, DefaultValue, InitialValue;
+            public Entry(string key, string defaultValue, string section = "set", string initialValue = null)
             {
-                Key = key; DefaultValue = defaultValue; Section = section;
+                Key = key;
+                Section = section;
+                DefaultValue = defaultValue;
+                InitialValue = initialValue ?? defaultValue;
             }
         }
 
-        public static readonly Entry[] Entries = new[]
+        public static readonly ReadOnlyCollection<Entry> Entries = Array.AsReadOnly(new[]
         {
-            new Entry("zipDir", ""), new Entry("icon", ""), new Entry("targetDir", ""),
+            new Entry("zipDir", "", initialValue: "%ArcFlowDir%\\7-zip"), new Entry("icon", ""), new Entry("targetDir", ""),
             new Entry("extractToSameNameFolder", "0"), new Entry("delSource", "0"), new Entry("delWhenHasPass", "0"),
             new Entry("delIntermediate", "1"), new Entry("successPercent", "90"), new Entry("extractPrecheck", "1"),
-            new Entry("embeddedAuto", "1"), new Entry("logLevel", "0"), new Entry("nesting", "0"),
+            new Entry("embeddedAuto", "1"), new Entry("logLevel", "0"), new Entry("nesting", "0", initialValue: "1"),
             new Entry("nestingMuilt", "0"), new Entry("hideRunSize", "10"), new Entry("cmdLog", "0"),
             new Entry("dynamicPassSort", "1"), new Entry("passProbeEnabled", "1"), new Entry("passProbe", "1"),
             new Entry("passProbeThreads", "0"), new Entry("passDictFile", ""), new Entry("vaultPath", ""),
-            new Entry("test", "0"), new Entry("partSkip", "0"), new Entry("autoRemovePass", "0"),
+            new Entry("test", "0"), new Entry("partSkip", "0", initialValue: "1"), new Entry("autoRemovePass", "0"),
             new Entry("autoAddPass", "0"), new Entry("resultNotify", "1"), new Entry("compactSettings", "0"),
             new Entry("appearance", "auto"), new Entry("language", "zh-CN"), new Entry("openFolderAfter", "0"),
             new Entry("autoUpdate", "1"), new Entry("parallel", "0"), new Entry("copyTo", "0"),
@@ -62,13 +72,13 @@ namespace ArcFlow.Core.Config
             new Entry("compressFormat", "zip"), new Entry("compressLevel", "5"), new Entry("compressMethod", "lzma2"),
             new Entry("compressPassword", ""), new Entry("compressHeader", "1"), new Entry("compressVolume", ""),
             new Entry("compressSolid", "0"), new Entry("compressThreads", "0"), new Entry("compressDeleteSource", "0"),
-            new Entry("openZipName", "", "menu"), new Entry("unZipName", "", "menu"),
+            new Entry("openZipName", "", "menu", initialValue: "用7-Zip打开"), new Entry("unZipName", "", "menu", initialValue: "智能解压"),
             new Entry("unZipToName", "解压到…", "menu"), new Entry("unZipHereName", "解压到当前位置", "menu"),
             new Entry("checkZipName", "检查压缩包", "menu"), new Entry("previewName", "解压前预览", "menu"),
-            new Entry("unZipCPName", "", "menu"), new Entry("panelName", "打开ArcFlow控制面板", "menu"),
-            new Entry("addZipName", "", "menu"), new Entry("add", "", "7z"), new Entry("openAdd", "", "7z"),
+            new Entry("unZipCPName", "", "menu", initialValue: "手动指定代码页解压"), new Entry("panelName", "打开ArcFlow控制面板", "menu"),
+            new Entry("addZipName", "", "menu", initialValue: "压缩"), new Entry("add", "", "7z", initialValue: ".zip\""), new Entry("openAdd", "", "7z", initialValue: ".zip\" -tzip -mx=0 -aou -ad"),
             new Entry("lastPass", "", "temp"), new Entry("version", "0", "temp")
-        };
+        });
 
         private static readonly Dictionary<string, Entry> ByKey = BuildMap();
 
@@ -111,18 +121,31 @@ namespace ArcFlow.Core.Config
 
         public static IniDocument LoadOrCreate(string path, ConfigOptions options)
         {
-            var existed = File.Exists(path);
-            var doc = existed ? IniDocument.Load(path) : IniDocument.Empty(path);
-            if (!existed)
-                WriteNew(doc, options);
-            else
-                MigrateExisting(doc, options);
+            if (options == null) throw new ArgumentNullException("options");
+            path = ConfigMigration.WritablePath(path);
+            return ConfigFileLock.WithLock(path, () =>
+            {
+                var current = IniDocument.Load(path);
+                var original = current.ToText();
+                var primary = ConfigMigration.IsPrimary(path);
+                var imported = primary ? ConfigMigration.ReadLegacy(path, current, options.DiscoverLegacy) : null;
+                var doc = imported ?? current;
+                if (imported == null && !File.Exists(path))
+                    doc = CreateDefaultDocument(path, options);
+                else
+                    Upgrade(doc, options);
+                if (primary) ConfigMigration.MarkComplete(doc);
+                if (doc.ToText() != original) doc.Save();
+                return doc;
+            });
+        }
+
+        internal static void Upgrade(IniDocument doc, ConfigOptions options)
+        {
+            MigrateExisting(doc, options);
             EnsureCoreDefaults(doc);
-            var versionRaw = doc.Get("temp", "version", "");
-            if (!existed || versionRaw != options.BuildVersion.ToString())
+            if (doc.Get("temp", "version") != options.BuildVersion.ToString())
                 Set(doc, "version", options.BuildVersion.ToString());
-            doc.Save();
-            return doc;
         }
 
         public static IniDocument CreateDefaultDocument(string path, ConfigOptions options)
@@ -134,92 +157,41 @@ namespace ArcFlow.Core.Config
             return doc;
         }
 
+        // Keep the historical INI order independent of the schema's UI order.
+        private static void SetInitial(IniDocument doc, params string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                var entry = ConfigSchema.Find(key);
+                doc.Set(entry.Section, entry.Key, entry.InitialValue);
+            }
+        }
+
         private static void WriteNew(IniDocument doc, ConfigOptions options)
         {
-            doc.Set("set", "zipDir", "%ArcFlowDir%\\7-zip");
+            SetInitial(doc, "zipDir");
             doc.Set("set", "icon", options.IsCompiled ? "%ArcFlowDir%\\ArcFlow.exe" : "%ArcFlowDir%\\ico.ico");
-            Set(doc, "nesting", "1");
-            Set(doc, "nestingMuilt", "0");
-            Set(doc, "partSkip", "1");
-            Set(doc, "delSource", "0");
-            Set(doc, "delWhenHasPass", "0");
-            Set(doc, "delIntermediate", "1");
-            Set(doc, "autoAddPass", "0");
-            Set(doc, "resultNotify", "1");
-            Set(doc, "openFolderAfter", "0");
-            Set(doc, "autoUpdate", "1");
-            Set(doc, "dynamicPassSort", "1");
-            Set(doc, "passProbeEnabled", "1");
-            Set(doc, "passProbe", "1");
-            Set(doc, "passProbeThreads", "0");
-            Set(doc, "passDictFile", "");
-            Set(doc, "vaultPath", "");
-            Set(doc, "autoRemovePass", "0");
-            Set(doc, "targetDir", "");
-            Set(doc, "test", "0");
-            Set(doc, "successPercent", "90");
-            Set(doc, "extractPrecheck", "1");
-            Set(doc, "embeddedAuto", "1");
-            Set(doc, "appearance", "auto");
-            Set(doc, "language", "zh-CN");
-            Set(doc, "logLevel", "0");
-            Set(doc, "cmdLog", "0");
-            Set(doc, "hideRunSize", "10");
-            Set(doc, "parallel", "0");
-            Set(doc, "copyTo", "0");
-            Set(doc, "copyToDir", "");
-            Set(doc, "delAfterCopy", "0");
-            Set(doc, "copyCancelCleanup", "1");
-            Set(doc, "winrarFallback", "1");
-            Set(doc, "winrarDir", "");
-            Set(doc, "bsdtarFallback", "1");
-            Set(doc, "bsdtarExe", "%ArcFlowDir%\\tar.exe");
-            Set(doc, "logMax", "100");
-            Set(doc, "previewCache", "1");
-            Set(doc, "previewCacheMaxMB", "200");
-            Set(doc, "previewCacheMaxDays", "30");
-            Set(doc, "previewCacheMaxFiles", "200");
-            Set(doc, "previewAutoProbe", "1");
-            Set(doc, "previewMaxNested", "30");
-            Set(doc, "previewMaxProbeCandidates", "60");
-            Set(doc, "previewMaxEmbeddedProbes", "12");
-            Set(doc, "previewMaxProbeMB", "10240");
-            Set(doc, "previewPasswordBudgetSec", "15");
-            Set(doc, "previewPageSize", "250");
-            Set(doc, "previewMaxTreeCacheNodes", "4000");
-            Set(doc, "mojibakeFix", "1");
-            Set(doc, "watchEnabled", "0");
+            SetInitial(doc, "nesting", "nestingMuilt", "partSkip", "delSource", "delWhenHasPass",
+                "delIntermediate", "autoAddPass", "resultNotify", "openFolderAfter", "autoUpdate",
+                "dynamicPassSort", "passProbeEnabled", "passProbe", "passProbeThreads", "passDictFile",
+                "vaultPath", "autoRemovePass", "targetDir", "test", "successPercent", "extractPrecheck",
+                "embeddedAuto", "appearance", "language", "logLevel", "cmdLog", "hideRunSize", "parallel",
+                "copyTo", "copyToDir", "delAfterCopy", "copyCancelCleanup", "winrarFallback", "winrarDir",
+                "bsdtarFallback", "bsdtarExe", "logMax", "previewCache", "previewCacheMaxMB",
+                "previewCacheMaxDays", "previewCacheMaxFiles", "previewAutoProbe", "previewMaxNested",
+                "previewMaxProbeCandidates", "previewMaxEmbeddedProbes", "previewMaxProbeMB",
+                "previewPasswordBudgetSec", "previewPageSize", "previewMaxTreeCacheNodes", "mojibakeFix",
+                "watchEnabled");
             doc.Set("set", "watchDir", "");
             doc.Set("watchDirs", "1", "");
-            Set(doc, "watchAuto", "0");
-            Set(doc, "watchNotifyEnabled", "1");
-            Set(doc, "watchNotifyStartup", "1");
-            Set(doc, "watchNotifyExtractStart", "1");
-            Set(doc, "watchNotifyExtractDone", "1");
-            Set(doc, "watchShowChain", "0");
-            Set(doc, "watchInProgressMark", "1");
-            Set(doc, "watchSilent", "1");
-            Set(doc, "watchRecursive", "1");
-            Set(doc, "watchInterval", "15");
-            Set(doc, "watchStable", "15");
-            Set(doc, "compressFormat", "zip");
-            Set(doc, "compressLevel", "5");
-            Set(doc, "compressMethod", "lzma2");
-            Set(doc, "compressPassword", "");
-            Set(doc, "compressHeader", "1");
-            Set(doc, "compressVolume", "");
-            Set(doc, "compressSolid", "0");
-            Set(doc, "compressThreads", "0");
-            Set(doc, "compressDeleteSource", "0");
+            SetInitial(doc, "watchAuto", "watchNotifyEnabled", "watchNotifyStartup", "watchNotifyExtractStart",
+                "watchNotifyExtractDone", "watchShowChain", "watchInProgressMark", "watchSilent",
+                "watchRecursive", "watchInterval", "watchStable", "compressFormat", "compressLevel",
+                "compressMethod", "compressPassword", "compressHeader", "compressVolume", "compressSolid",
+                "compressThreads", "compressDeleteSource");
             doc.Set("set", "addDir2Pass", "0");
-            doc.Set("menu", "openZipName", "用7-Zip打开");
-            doc.Set("menu", "unZipName", "智能解压");
-            doc.Set("menu", "unZipToName", "解压到…");
-            doc.Set("menu", "unZipHereName", "解压到当前位置");
-            doc.Set("menu", "checkZipName", "检查压缩包");
-            doc.Set("menu", "unZipCPName", "手动指定代码页解压");
-            doc.Set("menu", "panelName", "打开ArcFlow控制面板");
-            doc.Set("menu", "addZipName", "压缩");
+            SetInitial(doc, "openZipName", "unZipName", "unZipToName", "unZipHereName", "checkZipName",
+                "unZipCPName", "panelName", "addZipName");
             WriteList(doc, "ext", new[] { "zip", "rar", "7z", "001", "cab", "bz2", "gz", "gzip", "tar" });
             WriteList(doc, "extExp", new[] { "^\\d+$", "zi", "7", "z" });
             WriteList(doc, "extForOpen", new[] { "iso", "apk", "wim", "exe" });
@@ -228,8 +200,7 @@ namespace ArcFlow.Core.Config
             doc.Set("renameExp", "1", "");
             doc.Set("excludeExt", "1", "");
             doc.Set("deleteExp", "1", "");
-            doc.Set("7z", "openAdd", ".zip\" -tzip -mx=0 -aou -ad");
-            doc.Set("7z", "add", ".zip\"");
+            SetInitial(doc, "openAdd", "add");
             WriteList(doc, "unZipCheckError", new[] { "Wrong password<--->1", "Cannot open encrypted archive<--->1", "No files to process<--->1", "ERROR:<--->10" });
             doc.Set("unZipCheckErrorExp", "1", "");
             doc.Set("unZipCheckSuccess", "1", "Everything is Ok<--->1");

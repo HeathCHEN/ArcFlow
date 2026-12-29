@@ -110,16 +110,10 @@ namespace ArcFlow.Core.Util
             return value ?? "";
         }
 
-        /// <summary>主路径 ArcFlow.ini；若主文件不存在而存在旧版 SmartZip.ini，则兼容使用旧路径。</summary>
+        /// <summary>只计算主路径。首次加载的迁移由 ConfigBootstrapper 负责。</summary>
         public static string ConfigPath(string appDir)
         {
-            var dir = appDir ?? "";
-            try { ArcFlow.Core.Config.ConfigMigration.EnsureMigrated(dir); } catch { }
-            var primary = Path.Combine(dir, "ArcFlow.ini");
-            var legacy = Path.Combine(dir, "SmartZip.ini");
-            if (File.Exists(primary)) return primary;
-            if (File.Exists(legacy)) return legacy;
-            return primary;
+            return Path.Combine(appDir ?? "", "ArcFlow.ini");
         }
 
         /// <summary>主路径 ArcFlow.log；若主文件不存在而存在旧版 SmartZip.log，则兼容使用旧路径。</summary>

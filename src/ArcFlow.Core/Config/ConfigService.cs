@@ -96,75 +96,84 @@ namespace ArcFlow.Core.Config
         }
     }
 
-    /// <summary>配置文件所有者：持有可变 IniDocument，写回经配置文件互斥锁；任务用 Snapshot。</summary>
-    public sealed class ConfigService
+    /// <summary>只发布提交成功的快照。每次修改都从锁内的最新文件开始。</summary>
+    public sealed partial class ConfigService
     {
-        private readonly IniDocument doc;
-        private readonly ConfigOptions options;
-
+        private volatile ConfigSnapshot current;
         public string ConfigPath { get; private set; }
-        public ConfigOptions Options { get { return options; } }
+        public ConfigOptions Options { get; private set; }
 
-        private ConfigService(string path, ConfigOptions options, IniDocument doc)
+        private ConfigService(IniDocument doc, ConfigOptions options)
         {
-            ConfigPath = path;
-            this.options = options;
-            this.doc = doc;
+            ConfigPath = doc.Path;
+            Options = options;
+            current = new ConfigSnapshot(ConfigPath, options.AppDir, doc.ToText());
         }
 
         public static ConfigService Open(string path, ConfigOptions options)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentException("path");
             if (options == null) throw new ArgumentNullException("options");
-            var loaded = ConfigFileLock.WithLock(path, () => ConfigBootstrapper.LoadOrCreate(path, options));
-            return new ConfigService(path, options, loaded);
+            return new ConfigService(ConfigBootstrapper.LoadOrCreate(path, options), options);
         }
 
         public string Get(string section, string key, string defaultValue = "")
         {
-            return doc.Get(section, key, defaultValue);
+            return current.Get(section, key, defaultValue);
         }
 
         public void Set(string key, string value)
         {
-            var def = ConfigSchema.Find(key);
-            if (def == null) throw new ArgumentException("Unknown config key: " + key);
-            Set(def.Section, key, value);
+            Apply(new ConfigChangeSet().Set(key, value));
         }
 
         public void Set(string section, string key, string value)
         {
-            ConfigFileLock.WithLock(ConfigPath, () =>
-            {
-                doc.Set(section, key, value ?? "");
-                doc.Save();
-                return 0;
-            });
+            Apply(new ConfigChangeSet().Set(section, key, value));
         }
 
         public void Delete(string section, string key)
         {
-            ConfigFileLock.WithLock(ConfigPath, () =>
-            {
-                doc.Delete(section, key);
-                doc.Save();
-                return 0;
-            });
+            Apply(new ConfigChangeSet().Delete(section, key));
+        }
+
+        public void Apply(ConfigChangeSet changes)
+        {
+            if (changes == null) throw new ArgumentNullException("changes");
+            Mutate(changes.ApplyTo);
         }
 
         public void Mutate(Action<IniDocument> action)
         {
+            if (action == null) throw new ArgumentNullException("action");
             ConfigFileLock.WithLock(ConfigPath, () =>
             {
-                action(doc);
-                doc.Save();
-                return 0;
+                var original = IniDocument.ReadTextLocked(ConfigPath);
+                // Compatibility callback receives a detached copy with no writable path.
+                var work = IniDocument.FromText("", original);
+                var before = work.ToText();
+                action(work);
+                var text = work.ToText();
+                // A compatibility callback can re-enter this thread's named mutex.
+                if (IniDocument.ReadTextLocked(ConfigPath) != original)
+                    throw new InvalidOperationException("配置已被其他操作修改，请刷新后重试。");
+                if (text == before)
+                    current = new ConfigSnapshot(ConfigPath, Options.AppDir, before);
+                else
+                    Commit(text);
             });
+        }
+
+        private void Commit(string text)
+        {
+            var snapshot = new ConfigSnapshot(ConfigPath, Options.AppDir, text);
+            FileIo.WriteTextAtomic(ConfigPath, text);
+            current = snapshot;
         }
 
         public ConfigSnapshot Snapshot()
         {
-            return ConfigFileLock.WithLock(ConfigPath, () => new ConfigSnapshot(ConfigPath, options.AppDir, doc.ToText()));
+            return current;
         }
     }
 }

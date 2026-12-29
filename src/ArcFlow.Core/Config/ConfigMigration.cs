@@ -5,13 +5,7 @@ using Microsoft.Win32;
 
 namespace ArcFlow.Core.Config
 {
-    /// <summary>
-    /// 旧 SmartZip 配置兼容迁移：
-    /// - 程序目录下只有 SmartZip.ini 时继续直接读取旧路径（由 PathUtil.ConfigPath 回退）；
-    /// - ArcFlow.ini 仍是打包默认模板/首次运行生成的默认配置时，自动用 SmartZip.ini 迁移覆盖；
-    /// - 没有本地 SmartZip.ini 时，尝试从旧 SmartZip 右键菜单注册表条目找到原安装目录的 SmartZip.ini。
-    /// 旧 SmartZip.ini 本身不被修改。
-    /// </summary>
+    /// <summary>只从旧文件读取，迁移结果和完成标记在新路径一次提交。</summary>
     public static class ConfigMigration
     {
         private static readonly string[] SmartZipMenuRoots =
@@ -20,96 +14,106 @@ namespace ArcFlow.Core.Config
             @"Software\Classes\Directory\shell\SmartZip"
         };
 
+        private const string Marker = "arcFlowLegacyMigration";
+
+        internal static bool IsPrimary(string path)
+        {
+            return string.Equals(Path.GetFileName(path), "ArcFlow.ini", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string WritablePath(string path)
+        {
+            var full = Path.GetFullPath(path);
+            if (string.Equals(Path.GetFileName(full), "SmartZip.ini", StringComparison.OrdinalIgnoreCase))
+            {
+                var primary = Path.Combine(Path.GetDirectoryName(full), "ArcFlow.ini");
+                if (File.Exists(full) || File.Exists(primary)) return primary;
+            }
+            return full;
+        }
+
         public static void EnsureMigrated(string appDir)
         {
-            try
+            EnsureMigrated(appDir, true);
+        }
+
+        public static void EnsureMigrated(string appDir, bool discoverLegacy)
+        {
+            if (string.IsNullOrEmpty(appDir)) return;
+            var primary = Path.Combine(Path.GetFullPath(appDir), "ArcFlow.ini");
+            ConfigFileLock.WithLock(primary, () =>
             {
-                if (string.IsNullOrEmpty(appDir)) return;
-                var dir = Path.GetFullPath(appDir);
-                var primary = Path.Combine(dir, "ArcFlow.ini");
-                var localLegacy = Path.Combine(dir, "SmartZip.ini");
-                if (File.Exists(primary))
-                {
-                    if (!IsPristineDefault(primary, dir)) return;
-                    var legacy = File.Exists(localLegacy) ? localLegacy : DiscoverRegistryLegacy();
-                    if (string.IsNullOrEmpty(legacy) || !File.Exists(legacy)) return;
-                    if (SamePath(legacy, primary)) return;
-                    ConfigFileLock.WithLock(primary, () =>
-                    {
-                        if (IsPristineDefault(primary, dir))
-                            ImportLegacy(legacy, primary);
-                    });
-                }
-                else
-                {
-                    // 同目录存在 SmartZip.ini 时保持 PathUtil.ConfigPath 的旧路径回退行为，不另建副本。
-                    if (File.Exists(localLegacy)) return;
-                    var legacy = DiscoverRegistryLegacy();
-                    if (string.IsNullOrEmpty(legacy) || !File.Exists(legacy)) return;
-                    ConfigFileLock.WithLock(primary, () =>
-                    {
-                        if (!File.Exists(primary) && !File.Exists(localLegacy))
-                            ImportLegacy(legacy, primary);
-                    });
-                }
-            }
-            catch
+                var imported = ReadLegacy(primary, IniDocument.Load(primary), discoverLegacy);
+                if (imported == null) return;
+                MarkComplete(imported);
+                imported.Save();
+            });
+        }
+
+        internal static void MarkComplete(IniDocument doc)
+        {
+            if (doc.Get("temp", Marker) != "1") doc.Set("temp", Marker, "1");
+        }
+
+        internal static IniDocument ReadLegacy(string primary, IniDocument current, bool discoverLegacy)
+        {
+            var dir = Path.GetDirectoryName(primary);
+            if (current.Get("temp", Marker) == "1" || !IsPristine(current, dir)) return null;
+            var source = Path.Combine(dir, "SmartZip.ini");
+            if (!File.Exists(source))
             {
+                if (!discoverLegacy) return null;
+                source = DiscoverRegistryLegacy();
+                if (string.IsNullOrEmpty(source)) return null;
             }
+            var imported = IniDocument.FromText(primary, IniDocument.Load(source).ToText());
+            if (imported.AllValues().Count == 0)
+                throw new InvalidDataException("旧配置中没有可迁移的配置项。");
+            NormalizePaths(imported);
+            return imported;
         }
 
         public static bool IsPristineDefault(string primaryPath, string appDir)
         {
-            try
-            {
-                var current = IniDocument.Load(primaryPath);
-                var currentValues = current.AllValues();
-                if (currentValues.Count == 0) return true;
-                var fresh = ConfigBootstrapper.CreateDefaultDocument(primaryPath, new ConfigOptions(appDir, true, 174));
-                var freshValues = fresh.AllValues();
-                foreach (var pair in currentValues)
-                {
-                    if (pair.Key.Equals("temp.version", StringComparison.OrdinalIgnoreCase)) continue;
-                    // 打包模板里的 icon= 空值等同于默认；首次运行后仅改过外观/语言/简洁模式也仍视为未配置，可迁移旧配置。
-                    if (pair.Key.Equals("set.icon", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(pair.Value)) continue;
-                    if (pair.Key.Equals("set.appearance", StringComparison.OrdinalIgnoreCase)
-                        || pair.Key.Equals("set.language", StringComparison.OrdinalIgnoreCase)
-                        || pair.Key.Equals("set.compactSettings", StringComparison.OrdinalIgnoreCase)) continue;
-                    string expected;
-                    if (!freshValues.TryGetValue(pair.Key, out expected)) return false;
-                    if (!string.Equals(pair.Value ?? "", expected ?? "", StringComparison.OrdinalIgnoreCase)) return false;
-                }
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            return IsPristine(IniDocument.Load(primaryPath), appDir);
         }
 
-        private static void ImportLegacy(string legacyPath, string primaryPath)
+        private static bool IsPristine(IniDocument current, string appDir)
         {
-            var legacy = IniDocument.Load(legacyPath);
-            if (!legacy.Has("set", "zipDir") && !legacy.Has("set", "nesting")) return;
-            var text = legacy.ToText();
-            text = Regex.Replace(text, "%SmartZipDir%", "%ArcFlowDir%", RegexOptions.IgnoreCase);
-            text = text.Replace("SmartZip.log", "ArcFlow.log")
-                .Replace("SmartZip.ini", "ArcFlow.ini")
-                .Replace("SmartZip.exe", "ArcFlow.exe")
-                .Replace("SmartZip-Agent.md", "ArcFlow-Agent.md");
-            IniDocument.FromText(primaryPath, text).Save();
+            var values = current.AllValues();
+            if (values.Count == 0) return string.IsNullOrWhiteSpace(current.ToText());
+            var fresh = ConfigBootstrapper.CreateDefaultDocument("", new ConfigOptions(appDir, true, 174));
+            var defaults = fresh.AllValues();
+            foreach (var pair in values)
+            {
+                if (pair.Key.Equals("temp.version", StringComparison.OrdinalIgnoreCase)) continue;
+                if (pair.Key.Equals("set.icon", StringComparison.OrdinalIgnoreCase) && pair.Value == "") continue;
+                string expected;
+                if (!defaults.TryGetValue(pair.Key, out expected)
+                    || !string.Equals(pair.Value, expected, StringComparison.Ordinal)) return false;
+            }
+            return true;
         }
 
-        private static bool SamePath(string left, string right)
+        internal static void NormalizePaths(IniDocument doc)
         {
-            try
-            {
-                return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
+            foreach (var key in new[] { "zipDir", "icon", "targetDir", "copyToDir", "winrarDir",
+                "bsdtarExe", "mojibakeExe", "vaultPath", "passDictFile", "watchDir" })
+                NormalizePath(doc, "set", key);
+            foreach (var section in new[] { "watchDirs", "passFiles" })
+                for (var i = 1; doc.Has(section, i.ToString()); i++)
+                    NormalizePath(doc, section, i.ToString());
+        }
+
+        private static void NormalizePath(IniDocument doc, string section, string key)
+        {
+            var value = doc.Get(section, key);
+            if (value == "") return;
+            var normalized = Regex.Replace(value, "%SmartZipDir%", "%ArcFlowDir%", RegexOptions.IgnoreCase);
+            if (section == "set" && key == "icon")
+                normalized = Regex.Replace(normalized, @"(?<![^\\/])SmartZip\.exe(?=""?(?:,\s*-?\d+)?$)",
+                    "ArcFlow.exe", RegexOptions.IgnoreCase);
+            if (normalized != value) doc.Set(section, key, normalized);
         }
 
         private static string DiscoverRegistryLegacy()

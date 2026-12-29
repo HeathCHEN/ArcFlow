@@ -22,6 +22,10 @@ namespace ArcFlow.Core.Passwords
         public int Total;
         public string Status = "ok";
         public int Attempts;
+        // Compare only the sections owned by the library, never unrelated settings.
+        internal string SourceRevision;
+        internal string ExternalPath;
+        internal string ExternalRevision;
     }
 
     public sealed class ExternalPasswordMetadata
@@ -201,7 +205,7 @@ namespace ArcFlow.Core.Passwords
                 if (!seen.Add(key)) continue;
                 files.Add(value);
             }
-            if (files.Count == 0)
+            if (!ini.Has("passFiles", "1"))
             {
                 foreach (var keyName in new[] { "vaultPath", "passDictFile" })
                 {
@@ -219,9 +223,8 @@ namespace ArcFlow.Core.Passwords
         {
             var files = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            var rawPrimary = PathUtil.TrimPathText(ini.Get("set", "vaultPath", ""));
-            if (rawPrimary != "")
-                seen.Add(PathUtil.RelativePath(rawPrimary, appDir).ToLowerInvariant());
+            var primary = ExternalVaultPath(ini, appDir);
+            if (primary != "") seen.Add(primary.ToLowerInvariant());
             foreach (var value in PassFileList(ini))
             {
                 var resolved = PathUtil.RelativePath(PathUtil.TrimPathText(value), appDir);
@@ -230,22 +233,20 @@ namespace ArcFlow.Core.Passwords
                 if (!seen.Add(key)) continue;
                 files.Add(resolved);
             }
-            var legacy = PathUtil.TrimPathText(ini.Get("set", "passDictFile", ""));
-            if (legacy != "")
-            {
-                var resolvedLegacy = PathUtil.RelativePath(legacy, appDir);
-                var key = resolvedLegacy.ToLowerInvariant();
-                if (seen.Add(key)) files.Add(resolvedLegacy);
-            }
             return files;
         }
 
         public static PasswordLibraryData ReadPasswordFile(string path, VaultCredential credential = null)
         {
-            var text = TextFile.ReadAuto(path);
-            if (PasswordLibraryLooksLikeIni(text))
-                return ParsePasswordLibrary(text, credential);
-            return ParsePasswordLines(text);
+            return ConfigFileLock.WithLock(path, () =>
+            {
+                var text = IniDocument.ReadTextLocked(path);
+                var info = PasswordLibraryLooksLikeIni(text)
+                    ? ParsePasswordLibrary(text, credential) : ParsePasswordLines(text);
+                info.ExternalPath = Path.GetFullPath(path);
+                info.ExternalRevision = Revision(text);
+                return info;
+            });
         }
 
         public static ExternalPasswordMetadata ReadExternalPasswordMetadata(string iniText)
@@ -295,7 +296,9 @@ namespace ArcFlow.Core.Passwords
 
         public static string ExternalVaultPath(IniDocument ini, string appDir)
         {
-            var raw = PathUtil.TrimPathText(ini.Get("set", "vaultPath", ""));
+            var raw = ini.Has("passFiles", "1")
+                ? PathUtil.TrimPathText(ini.Get("passFiles", "1"))
+                : PathUtil.TrimPathText(ini.Get("set", "vaultPath"));
             if (raw == "") return "";
             return PathUtil.RelativePath(raw, appDir);
         }
@@ -364,6 +367,11 @@ namespace ArcFlow.Core.Passwords
             }
             info.Status = status;
             info.Attempts = probeAttempts;
+            if (probeStatus == null && text == null && (status == "ok" || status == "empty"))
+            {
+                info.ExternalPath = Path.GetFullPath(path);
+                info.ExternalRevision = Revision(probeText);
+            }
             return info;
         }
 
@@ -399,10 +407,47 @@ namespace ArcFlow.Core.Passwords
 
         public static void WriteExternalPasswordFile(string path, PasswordLibraryData info)
         {
-            var text = "";
-            for (var i = 0; i < info.Values.Count && i < 2000; i++)
-                text += info.Values[i] + "\r\n";
-            FileIo.WriteTextAtomic(path, text, new UTF8Encoding(false));
+            if (info == null) throw new ArgumentNullException("info");
+            if (info.Values.Count > 2000) throw new InvalidOperationException("密码库条目超过上限，未保存。");
+            var text = new StringBuilder();
+            foreach (var value in info.Values) text.Append(value).Append("\r\n");
+            ConfigFileLock.WithLock(path, () =>
+            {
+                var target = Path.GetFullPath(path);
+                var editing = string.Equals(target, info.ExternalPath, StringComparison.OrdinalIgnoreCase);
+                var original = IniDocument.ReadTextLocked(target, !editing);
+                if (editing && info.ExternalRevision != Revision(original))
+                    throw new InvalidOperationException("外部密码库已更改，请刷新后重试。");
+                if (PasswordLibraryLooksLikeIni(original))
+                    throw new InvalidOperationException("不能用纯文本覆盖 INI 密码库。");
+                var updated = text.ToString();
+                var revision = Revision(updated);
+                FileIo.WriteTextAtomic(target, updated);
+                info.ExternalPath = target;
+                info.ExternalRevision = revision;
+            });
+        }
+
+        internal static string LibraryRevision(string original)
+        {
+            var snapshot = new StringBuilder();
+            var section = "";
+            foreach (var line in SplitLines(original))
+            {
+                var header = Regex.Match(line, @"^\s*\[(.*?)\]\s*$");
+                if (header.Success) section = header.Groups[1].Value.Trim().ToLowerInvariant();
+                if (line.Length == 0) continue;
+                if (Regex.IsMatch(section, @"^password(?:sort|category|categories|vault|meta)?$")
+                    || (section == "temp" && Regex.IsMatch(line, @"(?i)^\s*lastPass\s*=")))
+                    snapshot.Append(line).Append('\n');
+            }
+            return Revision(snapshot.ToString());
+        }
+
+        private static string Revision(string text)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(text)));
         }
 
         public static PasswordLibraryData ParsePasswordLibrary(string text, VaultCredential credential = null)
@@ -410,11 +455,12 @@ namespace ArcFlow.Core.Passwords
             const int maxPasswords = 2000;
             var res = new PasswordLibraryData();
             text = text ?? "";
+            res.SourceRevision = LibraryRevision(text);
             if (HasVaultSection(text))
             {
                 var vault = PasswordVault.Parse(text);
-                if (vault != null)
-                    text = PasswordVault.Open(vault, credential);
+                if (vault == null) throw new InvalidOperationException("密码库保护格式无法读取。");
+                text = PasswordVault.Open(vault, credential);
             }
             var section = "";
             var kept = new List<KeyValuePair<int, string>>();

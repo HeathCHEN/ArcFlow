@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Config
 {
@@ -14,7 +15,7 @@ namespace ArcFlow.Core.Config
     public sealed class IniDocument
     {
         private readonly string path;
-        private List<string> lines;
+        private readonly List<string> lines;
 
         public string Path { get { return path; } }
 
@@ -24,10 +25,36 @@ namespace ArcFlow.Core.Config
             this.lines = lines ?? new List<string>();
         }
 
+        internal void ClearNumberedKeys(string section)
+        {
+            var active = false;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                string name;
+                if (IsSectionLine(lines[i], out name))
+                    active = name.Equals(section, StringComparison.OrdinalIgnoreCase);
+                else if (active && Regex.IsMatch(lines[i], @"^\s*\d+\s*="))
+                    lines.RemoveAt(i--);
+            }
+        }
+
+        internal void CopySectionsFrom(IniDocument source, params string[] sections)
+        {
+            var selected = new HashSet<string>(sections, StringComparer.OrdinalIgnoreCase);
+            var active = false;
+            foreach (var line in source.lines)
+            {
+                string name;
+                if (IsSectionLine(line, out name))
+                    active = selected.Contains(name);
+                if (active) lines.Add(line);
+            }
+        }
+
         public static IniDocument Load(string path)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentException("path");
-            var text = ConfigFileLock.WithLock(path, () => ReadTextLocked(path));
+            var text = ConfigFileLock.WithLock(path, () => ReadTextLocked(path, true));
             return new IniDocument(path, SplitLines(text));
         }
 
@@ -63,35 +90,35 @@ namespace ArcFlow.Core.Config
             return result;
         }
 
-        private static string ReadTextLocked(string path)
+        internal static string ReadTextLocked(string path, bool allowMissing = false)
         {
             for (var attempt = 0; attempt < 20; attempt++)
             {
-                try { return ReadTextOnce(path); }
+                try { return Decode(File.ReadAllBytes(path)); }
+                catch (FileNotFoundException) { if (allowMissing) return ""; throw; }
+                catch (DirectoryNotFoundException) { if (allowMissing) return ""; throw; }
                 catch (IOException)
                 {
-                    if (attempt == 19) return "";
+                    if (attempt == 19) throw;
                     Thread.Sleep(10);
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    if (attempt == 19) return "";
+                    if (attempt == 19) throw;
                     Thread.Sleep(10);
                 }
             }
-            return "";
+            throw new IOException("无法读取配置文件。");
         }
 
-        private static string ReadTextOnce(string path)
+        internal static string Decode(byte[] bytes)
         {
-            if (!File.Exists(path)) return "";
-            var bytes = File.ReadAllBytes(path);
             if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
-                return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+                return new UnicodeEncoding(false, false, true).GetString(bytes, 2, bytes.Length - 2);
             if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
-                return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+                return new UnicodeEncoding(true, false, true).GetString(bytes, 2, bytes.Length - 2);
             if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-                return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+                return new UTF8Encoding(false, true).GetString(bytes, 3, bytes.Length - 3);
             try
             {
                 var strict = new UTF8Encoding(false, true);
@@ -99,7 +126,8 @@ namespace ArcFlow.Core.Config
             }
             catch (DecoderFallbackException)
             {
-                return Encoding.Default.GetString(bytes);
+                return Encoding.GetEncoding(Encoding.Default.CodePage,
+                    EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
             }
         }
 
@@ -254,45 +282,7 @@ namespace ArcFlow.Core.Config
         public void Save()
         {
             if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("path");
-            var sb = new StringBuilder();
-            foreach (var line in lines) sb.Append(line).Append("\r\n");
-            var bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
-            ConfigFileLock.WithLock(path, () => { SaveBytes(path, bytes); return 0; });
-        }
-
-        private static void SaveBytes(string targetPath, byte[] bytes)
-        {
-            var tmp = targetPath + ".tmp." + System.Diagnostics.Process.GetCurrentProcess().Id;
-            try
-            {
-                File.WriteAllBytes(tmp, bytes);
-                for (var attempt = 0; attempt < 4; attempt++)
-                {
-                    try
-                    {
-                        if (File.Exists(targetPath))
-                        {
-                            try { File.Replace(tmp, targetPath, null); }
-                            catch
-                            {
-                                File.Delete(targetPath);
-                                File.Move(tmp, targetPath);
-                            }
-                        }
-                        else File.Move(tmp, targetPath);
-                        return;
-                    }
-                    catch (IOException)
-                    {
-                        if (attempt == 3) throw;
-                        Thread.Sleep(15);
-                    }
-                }
-            }
-            finally
-            {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            }
+            ConfigFileLock.WithLock(path, () => FileIo.WriteTextAtomic(path, ToText()));
         }
     }
 }

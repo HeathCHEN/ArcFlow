@@ -9,27 +9,63 @@ namespace ArcFlow.Core.Util
     {
         public static void WriteTextAtomic(string path, string text, Encoding encoding = null)
         {
-            var temp = path + ".tmp." + System.Diagnostics.Process.GetCurrentProcess().Id;
+            Commit(path, text ?? "", encoding ?? new UTF8Encoding(false, true), false);
+        }
+
+        // Same-directory rename for new files. Never emulate replacement by deleting
+        // the destination. Only remove staging files created by this invocation.
+        private static void Commit(string path, string text, Encoding encoding, bool createOnly)
+        {
+            var target = Path.GetFullPath(path);
+            var temp = target + ".tmp." + Guid.NewGuid().ToString("N");
+            var ownsTemp = false;
             try
             {
-                File.WriteAllText(temp, text ?? "", encoding ?? new UTF8Encoding(false));
-                if (File.Exists(path)) File.Delete(path);
-                File.Move(temp, path);
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    ownsTemp = true;
+                    using (var writer = new StreamWriter(stream, encoding, 4096, true))
+                        writer.Write(text);
+                    stream.Flush(true);
+                }
+                if (createOnly || !File.Exists(target))
+                    File.Move(temp, target);
+                else
+                {
+                    // Windows can leave the old file at the backup path on a partial
+                    // ReplaceFile failure. Never discard that copy on an exception.
+                    var recovery = temp + ".bak";
+                    try { File.Replace(temp, target, recovery); }
+                    catch (IOException)
+                    {
+                        // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 may already have moved
+                        // the destination. A no-overwrite move cannot erase a newer file.
+                        if (!File.Exists(target) && File.Exists(recovery))
+                            File.Move(recovery, target);
+                        throw;
+                    }
+                    Cleanup(recovery);
+                }
+                ownsTemp = false;
             }
-            catch
+            finally
             {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                if (ownsTemp) Cleanup(temp);
             }
+        }
+
+        private static void Cleanup(string path)
+        {
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         public static int WriteResultFileAtomic(string path, string text, string errorLabel = "结果文件")
         {
-            var temp = path + ".tmp." + System.Diagnostics.Process.GetCurrentProcess().Id;
             try
             {
-                File.WriteAllText(temp, (text ?? "") + "\n", new UTF8Encoding(false));
-                if (File.Exists(path)) throw new IOException("文件已存在");
-                File.Move(temp, path);
+                Commit(path, (text ?? "") + "\n", new UTF8Encoding(false), true);
                 return 0;
             }
             catch (Exception ex)
@@ -37,16 +73,12 @@ namespace ArcFlow.Core.Util
                 try
                 {
                     var writer = Console.OpenStandardError();
-                    var bytes = new UTF8Encoding(false).GetBytes("SmartZip: 无法写入" + errorLabel + "：" + ex.Message + "\n");
+                    var bytes = new UTF8Encoding(false).GetBytes("ArcFlow: 无法写入" + errorLabel + "：" + ex.Message + "\n");
                     writer.Write(bytes, 0, bytes.Length);
                     writer.Flush();
                 }
                 catch { }
                 return 3;
-            }
-            finally
-            {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
             }
         }
     }
