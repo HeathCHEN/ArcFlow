@@ -85,9 +85,9 @@
 | compressThreads | set | 4.12.0 | 0 | 压缩线程数 | 0 自动，1-64 固定 |
 | compressDeleteSource | set | 4.12.0 | 0 | 压缩成功后删除源文件 | 使用 7-Zip 的 -sdel，不进入回收站 |
 | 1,2,3... | compressExclude | 4.12.0 |  | 压缩时排除的通配符 | 例如 *.tmp、Thumbs.db、node_modules |
-| delSource  | set | 2.0(0) | 0 | 删除所有解压成功的原压缩包 | 仅整次处理无错误、无跳过、无复制问题时删除外层原压缩包；设置页三选一映射：① delSource=0,delWhenHasPass=0；② delSource=1,delWhenHasPass=0；③ delSource=0,delWhenHasPass=1；旧配置 1+1 仍按删除全部执行；嵌套中间产物由 delIntermediate 独立控制 |
+| delSource  | set | 2.0(0) | 0 | 回收成功解压的原压缩包 | 设置页使用总开关和两个互斥的保留选项。关闭总开关时三个删除键均为 0。开启时勾选“保留原压缩包”会关闭外层回收。整次任务有错误、跳过、取消或复制问题时保留原件。 |
 | delIntermediate  | set | 4.15.37 | 1 | 删除嵌套中间压缩包 | 独立开关：开（默认）回收嵌套解压产生的中间压缩包，关保留在解压结果中；不删除最外层原压缩包，与是否删除外层原压缩包互不影响 |
-| delWhenHasPass  | set | 2.0(0) | 0 | 仅删除用密码解压成功的原压缩包 | 只删除确实使用密码成功解开的外层原压缩包；设置页映射为三选一的③（delSource=0, delWhenHasPass=1）；仅整次处理无错误时删除 |
+| delWhenHasPass  | set | 2.0(0) | 0 | 仅回收用密码解压成功的原压缩包 | 保留旧 INI 和 CLI 的密码条件。delSource=1 时优先按全部成功的外层原包处理。界面总开关会将任一外层回收选项显示为开启，重新切换总开关时不再保留密码条件。 |
 | hideRunSize  | set | 2.11(9) | 10 `MB` | 源大小 `<` `值`时隐藏界面运行 | 无干扰但稍慢 `0-100ms` |
 | successPercent  | set | 2.0(0) | 90 | 容忍解压不完整的最小比例（%） | 非零退出码且未取消时，解出总大小达到原包大小的该百分比仍判成功；结果等大或更大也算成功 |
 | logMax  | set | 4.12.13 | 100 | 任务历史保留条数 | 超过上限时移除最早记录 |

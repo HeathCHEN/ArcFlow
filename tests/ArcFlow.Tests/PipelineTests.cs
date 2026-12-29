@@ -8,6 +8,8 @@ namespace ArcFlow.Tests
     {
         private static void TestPipelineRepairs()
         {
+            Eq("legacy configuration revision independent of product release", 174, ArcFlow.Core.ProductInfo.ConfigRevision);
+            Check("display release is populated", !string.IsNullOrEmpty(ArcFlow.Core.ProductInfo.Release));
             var pipe = new Pipeline<TestCtx, TestFrame>("repairs");
             var ctx = new TestCtx();
             pipe.Add("first", 1, (c, f) => c.Log.Add("run " + f.Name), null,
