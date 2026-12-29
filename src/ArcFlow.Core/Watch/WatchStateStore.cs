@@ -25,6 +25,7 @@ namespace ArcFlow.Core.Watch
     public sealed class WatchModeData
     {
         public string Mode = "";
+        public long AppliedVersion;
         public long Realtime;
         public long Polling;
         public List<string> Degraded = new List<string>();
@@ -405,6 +406,8 @@ namespace ArcFlow.Core.Watch
             foreach (var line in SplitLines(text))
             {
                 if (line.StartsWith("mode=", StringComparison.Ordinal)) info.Mode = line.Substring(5);
+                else if (line.StartsWith("version=", StringComparison.Ordinal))
+                    long.TryParse(line.Substring(8), out info.AppliedVersion);
                 else if (line.StartsWith("realtime=", StringComparison.Ordinal))
                 {
                     long v; long.TryParse(line.Substring(9), out v); info.Realtime = v;

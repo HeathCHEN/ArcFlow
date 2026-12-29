@@ -1,147 +1,303 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Watch
 {
-    /// <summary>
-    /// 下载监视常驻循环：持有单实例互斥量、监视模式文件、实时文件事件与轮询扫描。
-    /// 所有运行状态归本实例；停止时清理 PID/模式/进度并释放互斥量。
-    /// </summary>
+    public enum WatchHostState { Stopped, Starting, Running, Paused, Stopping, Disposed }
+
+    // 同一线程持有和释放互斥量，独占监听器、配置版本及扫描。调用线程只投递请求。
     public sealed class WatchServiceHost : IDisposable
     {
         private readonly WatchServiceCore core;
         private readonly WatchStateStore store;
-        private readonly ConfigSnapshot config;
         private readonly string mutexName;
         private readonly bool registerOwner;
-        private readonly ManualResetEventSlim wake = new ManualResetEventSlim(false);
+        private readonly object gate = new object();
+        private readonly AutoResetEvent wake = new AutoResetEvent(false);
         private readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
+        private readonly HashSet<string> dirty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private Thread thread;
-        private Mutex mutex;
-        private volatile bool stopping;
-        private volatile bool paused;
-        private bool started;
-        private bool ownsOwner;
+        private volatile WatchHostState state;
+        private bool disposed, fullScan, rebuild, degradedMode;
+        private EventWaitHandle remoteStop, remoteRefresh, live, stopped;
 
-        public bool Paused { get { return paused; } }
-
+        public WatchHostState State { get { return state; } }
+        public bool Paused { get { return state == WatchHostState.Paused; } }
+        public bool IsRunning { get { return state == WatchHostState.Running || Paused; } }
         public bool AutoCopyEnabled { get { return core.Config.GetBool("copyTo", false); } }
+        public long AppliedVersion { get { return core.AppliedVersion; } }
+        public WatchStateStore Store { get { return store; } }
+        public event Action<WatchNotification> Notification
+        {
+            add { core.Notification += value; }
+            remove { core.Notification -= value; }
+        }
+
+        public WatchServiceHost(ConfigSnapshot config, string dataDir, string sevenZipExe, string mutexName = null, bool registerOwner = true)
+            : this(config, dataDir, sevenZipExe, mutexName, registerOwner, ExtractionService.Extract) { }
+
+        public WatchServiceHost(ConfigSnapshot config, string dataDir, string sevenZipExe, string mutexName,
+            bool registerOwner, Func<ExtractionRequest, ExtractionResult> extract)
+        {
+            this.mutexName = string.IsNullOrEmpty(mutexName) ? WatchOwnership.MutexName : mutexName;
+            this.registerOwner = registerOwner;
+            core = new WatchServiceCore(config, dataDir, sevenZipExe, extract);
+            core.StopRequested = IsStopping;
+            core.Paused = () => Paused;
+            store = core.Store;
+        }
 
         public void SetAutoCopy(string iniPath, string appDir, bool enabled)
         {
+            lock (gate)
+            {
+                if (disposed) throw new ObjectDisposedException("WatchServiceHost");
+                if (!IsRunning) throw new InvalidOperationException("监视未运行");
+            }
             var service = ConfigService.Open(iniPath, new ConfigOptions(appDir, true, 174));
             service.Set("copyTo", enabled ? "1" : "0");
-            core.Config = service.Snapshot();
+            RequestRefresh();
         }
 
         public void SetPaused(bool value)
         {
-            paused = value;
-            if (!value) wake.Set();
+            lock (gate)
+            {
+                if (!IsRunning || disposed) return;
+                state = value ? WatchHostState.Paused : WatchHostState.Running;
+                fullScan = true;
+                wake.Set();
+            }
         }
-
-        public WatchServiceHost(ConfigSnapshot config, string dataDir, string sevenZipExe, string mutexName = null, bool registerOwner = true)
-        {
-            this.config = config;
-            this.mutexName = string.IsNullOrEmpty(mutexName) ? WatchOwnership.MutexName : mutexName;
-            this.registerOwner = registerOwner;
-            core = new WatchServiceCore(config, dataDir, sevenZipExe);
-            store = core.Store;
-        }
-
-        public WatchStateStore Store { get { return store; } }
-        public bool IsRunning { get { return started && !stopping; } }
 
         public bool Start()
         {
-            if (started) return true;
-            try
+            lock (gate)
             {
-                bool created;
-                mutex = new Mutex(true, mutexName, out created);
-                if (!created)
+                if (disposed) return false;
+                if (state == WatchHostState.Stopped)
                 {
-                    try { mutex.Dispose(); } catch { }
-                    mutex = null;
-                    store.Log("已有其他监视实例在运行，本实例不重复启动");
-                    return false;
+                    fullScan = true;
+                    dirty.Clear();
+                    state = WatchHostState.Starting;
+                    thread = new Thread(Run) { IsBackground = true, Name = "ArcFlow.Watch" };
+                    try { thread.Start(); }
+                    catch { state = WatchHostState.Stopped; thread = null; throw; }
                 }
+                while (state == WatchHostState.Starting) Monitor.Wait(gate);
+                return IsRunning;
             }
-            catch
-            {
-                return false;
-            }
-            store.EnsureDir();
-            store.EnsureRecordsMigrated();
-            try { if (File.Exists(store.LogPath)) File.Delete(store.LogPath); } catch { }
-            try { WatchOwnership.StopLegacyWatcher(); } catch { }
-            store.WritePid();
-            WriteModeFile();
-            if (registerOwner)
-            {
-                try { WatchOwnership.WriteOwner("1.0.0", 174); ownsOwner = true; } catch { ownsOwner = false; }
-            }
-            store.Log("目录监视已启动");
-            stopping = false;
-            started = true;
-            thread = new Thread(Loop) { IsBackground = true, Name = "ArcFlow.Watch" };
-            thread.Start();
-            return true;
         }
+
+        public void RequestRefresh() { RequestScan(); }
+        public void ScanOnceNow() { RequestScan(); }
 
         public void RequestScan()
         {
-            wake.Set();
+            lock (gate)
+            {
+                if (!IsRunning || disposed) return;
+                fullScan = true;
+                wake.Set();
+            }
         }
 
-        public void ScanOnceNow()
+        private void Changed(string path, bool mayBeDirectory = false)
         {
-            try { core.ScanOnce(DateTime.Now); }
-            catch (Exception ex) { store.Log("监视异常：" + ex.Message); }
+            var isDirectory = mayBeDirectory && Directory.Exists(path);
+            lock (gate)
+            {
+                if (state != WatchHostState.Running || fullScan) return;
+                try
+                {
+                    if (dirty.Count >= 1024) fullScan = true;
+                    else
+                    {
+                        dirty.Add(Path.GetDirectoryName(path));
+                        if (isDirectory) dirty.Add(path);
+                    }
+                }
+                catch (ArgumentException) { fullScan = true; }
+                catch (PathTooLongException) { fullScan = true; }
+                wake.Set();
+            }
+        }
+
+        private void WatcherError(object sender, ErrorEventArgs args)
+        {
+            lock (gate)
+            {
+                if (!IsRunning) return;
+                rebuild = fullScan = true;
+                wake.Set();
+            }
+        }
+
+        private bool IsStopping()
+        {
+            if (state == WatchHostState.Stopping || state == WatchHostState.Disposed) return true;
+            if (remoteStop == null || !remoteStop.WaitOne(0)) return false;
+            RequestStop();
+            return true;
+        }
+
+        private static EventWaitHandle OpenChannel(WatchOwnerInfo owner, string action, EventResetMode mode)
+        {
+            bool created;
+            var handle = new EventWaitHandle(false, mode, WatchOwnership.Channel(owner, action), out created);
+            if (created) return handle;
+            handle.Dispose();
+            throw new IOException("监视控制通道已存在");
+        }
+
+        private void Register(WatchOwnerInfo owner)
+        {
+            remoteStop = OpenChannel(owner, "Stop", EventResetMode.ManualReset);
+            remoteRefresh = OpenChannel(owner, "Refresh", EventResetMode.AutoReset);
+            stopped = OpenChannel(owner, "Stopped", EventResetMode.ManualReset);
+            live = OpenChannel(owner, "Live", EventResetMode.ManualReset);
+            live.Set();
+            var assembly = System.Reflection.Assembly.GetEntryAssembly();
+            var version = assembly == null ? null : assembly.GetName().Version;
+            if (!WatchOwnership.Publish(owner, version == null ? "" : version.ToString(), 174))
+                throw new IOException("无法登记监视实例");
+        }
+
+        private void Run()
+        {
+            var acquired = false;
+            var published = false;
+            Mutex mutex = null;
+            try
+            {
+                mutex = new Mutex(false, mutexName);
+                try { acquired = mutex.WaitOne(0); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired || IsStopping()) return;
+                core.RefreshConfig();
+                if (!core.Enabled || store.EnsureDir() == "") return;
+                store.EnsureRecordsMigrated();
+                store.ClearProgress();
+                SetupWatchers();
+                store.WritePid();
+                if (registerOwner)
+                {
+                    Register(WatchOwnership.NewOwner());
+                    published = true;
+                }
+                store.Log("目录监视已启动");
+                lock (gate)
+                {
+                    if (state != WatchHostState.Starting) return;
+                    state = WatchHostState.Running;
+                    Monitor.PulseAll(gate);
+                }
+                core.NotifyStartup();
+                Loop();
+            }
+            catch (Exception ex) { if (acquired) store.Log("监视异常：" + ex.Message); }
+            finally
+            {
+                lock (gate) state = WatchHostState.Stopping;
+                if (acquired)
+                {
+                    CloseWatchers();
+                    store.ClearProgress();
+                    try { if (File.Exists(store.ModePath)) File.Delete(store.ModePath); } catch { }
+                    using (var process = Process.GetCurrentProcess())
+                    {
+                        if (store.ReadPid() == process.Id) WatchOwnership.ClearGlobalPid(store.DataDir, process.Id);
+                        if (published) WatchOwnership.ClearOwner(process.Id);
+                    }
+                    if (live != null) live.Reset();
+                    store.Log("目录监视已停止");
+                    mutex.ReleaseMutex();
+                }
+                if (mutex != null) mutex.Dispose();
+                if (stopped != null) stopped.Set();
+                foreach (var signal in new[] { remoteStop, remoteRefresh, live, stopped })
+                    if (signal != null) signal.Dispose();
+                remoteStop = remoteRefresh = live = stopped = null;
+                lock (gate)
+                {
+                    state = disposed ? WatchHostState.Disposed : WatchHostState.Stopped;
+                    thread = null;
+                    if (disposed) wake.Dispose();
+                    Monitor.PulseAll(gate);
+                }
+            }
         }
 
         private void Loop()
         {
-            while (!stopping)
+            var wait = registerOwner ? new WaitHandle[] { wake, remoteStop, remoteRefresh } : new WaitHandle[] { wake };
+            var poll = DateTime.MinValue;
+            var version = AppliedVersion;
+            while (!IsStopping())
             {
                 try
                 {
-                    if (!paused) core.ScanOnce(DateTime.Now);
+                    core.RefreshConfig();
+                    if (!core.Enabled) return;
+                    var now = DateTime.UtcNow;
+                    bool full, reset;
+                    List<string> changed;
+                    lock (gate)
+                    {
+                        reset = rebuild || version != AppliedVersion || (degradedMode && now >= poll);
+                        full = fullScan || reset || now >= poll;
+                        fullScan = rebuild = false;
+                        changed = new List<string>(dirty);
+                        dirty.Clear();
+                    }
+                    if (reset) SetupWatchers();
+                    version = AppliedVersion;
+                    if (full) poll = now.AddSeconds(WatchStateStore.ClampWatchSeconds(core.Config.Get("watchInterval")));
+                    if (state == WatchHostState.Running)
+                    {
+                        if (!full) changed.AddRange(core.DueDirectories(now));
+                        if (full || changed.Count != 0) core.Scan(DateTime.Now, full ? null : changed);
+                        if (core.RefreshNeeded) { RequestRefresh(); continue; }
+                    }
                 }
                 catch (Exception ex)
                 {
                     store.Log("监视异常：" + ex.Message);
+                    poll = DateTime.UtcNow.AddSeconds(3);
+                    // 配置或状态不可读时，已到期的稳定计时器不能导致忙循环。
+                    if (!IsStopping()) WaitHandle.WaitAny(wait, 3000);
+                    RequestScan();
+                    continue;
                 }
-                int interval;
-                int.TryParse(config.Get("watchInterval"), out interval);
-                if (interval <= 0) interval = 15;
-                if (interval < 3) interval = 3;
-                if (interval > 3600) interval = 3600;
-                var deadline = Environment.TickCount + interval * 1000;
-                while (!stopping)
-                {
-                    var remaining = deadline - Environment.TickCount;
-                    if (remaining <= 0) break;
-                    var wait = Math.Min(remaining, 200);
-                    if (wake.Wait(wait))
-                    {
-                        wake.Reset();
-                        Thread.Sleep(150);
-                        break;
-                    }
-                }
+                if (IsStopping()) break;
+                var delay = Math.Max(0, (int)(poll - DateTime.UtcNow).TotalMilliseconds);
+                if (!Paused) delay = core.NextDelay(delay);
+                var signal = WaitHandle.WaitAny(wait, delay);
+                if (signal == 2) RequestRefresh();
+                // 合并突发写入；兜底轮询的截止时间与增量事件独立。
+                if (signal == 0 && !IsStopping()) Thread.Sleep(80);
             }
+        }
+
+        private void CloseWatchers()
+        {
+            foreach (var watcher in watchers)
+                try { watcher.Dispose(); } catch { }
+            watchers.Clear();
         }
 
         private void SetupWatchers()
         {
-            var dirs = WatchStateStore.WatchDirsFromConfig(config);
-            var recursive = config.GetBool("watchRecursive", true);
+            CloseWatchers();
+            var dirs = core.WatchDirs;
+            var recursive = core.Config.GetBool("watchRecursive", true);
             var realtime = 0;
             var polling = 0;
             var degraded = new List<string>();
@@ -159,28 +315,32 @@ namespace ArcFlow.Core.Watch
                     degraded.Add(dir);
                     continue;
                 }
+                FileSystemWatcher watcher = null;
                 try
                 {
-                    var watcher = new FileSystemWatcher(dir)
+                    watcher = new FileSystemWatcher(dir)
                     {
                         IncludeSubdirectories = recursive,
                         NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
-                        EnableRaisingEvents = true
+                        EnableRaisingEvents = false
                     };
-                    watcher.Created += (s, e) => RequestScan();
-                    watcher.Changed += (s, e) => RequestScan();
-                    watcher.Renamed += (s, e) => RequestScan();
-                    watcher.Deleted += (s, e) => RequestScan();
-                    watcher.Error += (s, e) => RequestScan();
+                    watcher.Created += (s, e) => Changed(e.FullPath, true);
+                    watcher.Changed += (s, e) => Changed(e.FullPath);
+                    watcher.Renamed += (s, e) => { Changed(e.OldFullPath); Changed(e.FullPath, true); };
+                    watcher.Deleted += (s, e) => Changed(e.FullPath);
+                    watcher.Error += WatcherError;
+                    watcher.EnableRaisingEvents = true;
                     watchers.Add(watcher);
                     realtime++;
                 }
                 catch
                 {
+                    if (watcher != null) watcher.Dispose();
                     polling++;
                     degraded.Add(dir);
                 }
             }
+            degradedMode = polling != 0;
             string mode;
             if (realtime > 0 && polling > 0) mode = "mixed";
             else if (realtime > 0) mode = "realtime";
@@ -189,53 +349,47 @@ namespace ArcFlow.Core.Watch
             sb.Append("mode=").Append(mode).Append('\n');
             sb.Append("realtime=").Append(realtime).Append('\n');
             sb.Append("polling=").Append(polling).Append('\n');
+            sb.Append("version=").Append(AppliedVersion).Append('\n');
             var encoded = new List<string>();
             foreach (var dir in degraded) encoded.Add(CacheCodec.Encode(dir));
             sb.Append("degraded=").Append(string.Join("|", encoded.ToArray())).Append('\n');
             try { WatchStateStore.WatchWriteTextAtomic(store.ModePath, sb.ToString()); } catch { }
         }
 
-        private void WriteModeFile()
+        public void RequestStop()
         {
-            SetupWatchers();
+            lock (gate)
+            {
+                if (state == WatchHostState.Stopped || state == WatchHostState.Disposed) return;
+                state = WatchHostState.Stopping;
+                wake.Set();
+                Monitor.PulseAll(gate);
+            }
         }
 
-        public void Stop()
+        public bool TryStop(int milliseconds)
         {
-            if (!started) return;
-            stopping = true;
-            wake.Set();
-            try { if (thread != null && thread.IsAlive) thread.Join(3000); } catch { }
-            foreach (var watcher in watchers)
-            {
-                try { watcher.EnableRaisingEvents = false; watcher.Dispose(); } catch { }
-            }
-            watchers.Clear();
-            store.ClearProgress();
-            try { if (File.Exists(store.PidPath)) File.Delete(store.PidPath); } catch { }
-            if (ownsOwner)
-            {
-                WatchOwnership.ClearOwner(System.Diagnostics.Process.GetCurrentProcess().Id);
-                ownsOwner = false;
-            }
-            try
-            {
-                if (mutex != null)
-                {
-                    try { mutex.ReleaseMutex(); } catch { }
-                    mutex.Dispose();
-                }
-            }
-            catch { }
-            mutex = null;
-            started = false;
-            store.Log("目录监视已停止");
+            Thread worker;
+            lock (gate) { RequestStop(); worker = thread; }
+            return worker == null || (worker != Thread.CurrentThread && worker.Join(milliseconds));
         }
+
+        public void Stop() { TryStop(Timeout.Infinite); }
 
         public void Dispose()
         {
+            lock (gate)
+            {
+                if (disposed) return;
+                disposed = true;
+                if (thread == null)
+                {
+                    state = WatchHostState.Disposed;
+                    wake.Dispose();
+                    return;
+                }
+            }
             Stop();
-            wake.Dispose();
         }
     }
 }

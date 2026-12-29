@@ -2,15 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
-using ArcFlow.Core.Passwords;
 
 namespace ArcFlow.Core.Watch
 {
     public sealed class WatchScanResult
     {
+        public List<string> Prompted = new List<string>();
+        public List<string> Cancelled = new List<string>();
         public List<string> Processed = new List<string>();
         public List<string> Failed = new List<string>();
         public List<string> Pending = new List<string>();
@@ -18,60 +20,104 @@ namespace ArcFlow.Core.Watch
         public List<ExtractionResult> Results = new List<ExtractionResult>();
     }
 
-    /// <summary>
-    /// SmartZip 4.16 下载监视扫描/调度核心的基础迁移。
-    /// 运行状态（seen/state/pending）归实例持有，不依赖全局 this。
-    /// </summary>
-    public sealed class WatchServiceCore
+    public sealed class WatchNotification
+    {
+        public string Kind = "";
+        public string Source = "";
+        public string Message = "";
+        public string Chain = "";
+        public bool Success;
+        public bool Silent;
+        public bool Notify;
+    }
+
+    public sealed partial class WatchServiceCore
     {
         private sealed class SeenInfo
         {
-            public string Sig = "";
+            public string Sig;
             public DateTime Since;
         }
 
-        public ConfigSnapshot Config;
+        public volatile ConfigSnapshot Config;
         public readonly WatchStateStore Store;
         public readonly List<string> WatchDirs;
-        public readonly string SevenZipExe;
+        public string SevenZipExe;
+        public long AppliedVersion { get { return Interlocked.Read(ref version); } }
+        public event Action<WatchNotification> Notification;
+        private long version;
+        private ConfigSnapshot applied;
+        private readonly string initialEngine;
+        private readonly Func<ExtractionRequest, ExtractionResult> extract;
         private readonly Dictionary<string, SeenInfo> seen = new Dictionary<string, SeenInfo>(StringComparer.Ordinal);
+        private List<string> extensions;
         private PendingVolumesStore pending;
+        private bool pendingChanged;
+        private WatchStateFile unsaved;
+        internal Func<bool> StopRequested = () => false;
+        internal Func<bool> Paused = () => false;
+        internal bool RefreshNeeded { get; private set; }
+        internal bool Enabled { get { return Config.GetBool("watchEnabled", false); } }
+        private bool Interrupted { get { return StopRequested() || Paused() || RefreshNeeded; } }
 
         public WatchServiceCore(ConfigSnapshot config, string dataDir, string sevenZipExe)
+            : this(config, dataDir, sevenZipExe, ExtractionService.Extract) { }
+
+        public WatchServiceCore(ConfigSnapshot config, string dataDir, string sevenZipExe,
+            Func<ExtractionRequest, ExtractionResult> extract, Func<string, string[]> listFiles = null)
         {
-            Config = config;
-            SevenZipExe = sevenZipExe;
-            WatchDirs = WatchStateStore.WatchDirsFromConfig(config);
+            if (config == null) throw new ArgumentNullException("config");
+            if (extract == null) throw new ArgumentNullException("extract");
+            this.extract = extract;
+            this.listFiles = listFiles ?? new Func<string, string[]>(Directory.GetFiles);
+            initialEngine = sevenZipExe;
+            WatchDirs = new List<string>();
             Store = new WatchStateStore(dataDir, WatchDirs);
+            Apply(config);
         }
 
-        private string WatchAuto { get { return Config.GetBool("watchAuto", false) ? "1" : "0"; } }
-
-        private string GroupSig(VolumeSet vol)
+        private void Apply(ConfigSnapshot snapshot)
         {
-            var sb = new System.Text.StringBuilder();
-            foreach (var vp in vol.Volumes)
-            {
-                try
-                {
-                    var fi = new FileInfo(vp);
-                    sb.Append(vp.ToLowerInvariant()).Append('|').Append(fi.Length).Append('|')
-                      .Append(fi.LastWriteTime.ToString("yyyyMMddHHmmss")).Append('\n');
-                }
-                catch { }
-            }
-            foreach (var name in vol.Missing) sb.Append("missing|").Append(name.ToLowerInvariant()).Append('\n');
-            return sb.ToString();
+            var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
+            var zipDir = snapshot.ResolvePath("zipDir");
+            SevenZipExe = string.IsNullOrEmpty(zipDir) ? initialEngine : Path.Combine(zipDir, "7z.exe");
+            extensions = snapshot.GetList("ext");
+            WatchDirs.Clear();
+            WatchDirs.AddRange(dirs);
+            Store.WatchDirs.Clear();
+            Store.WatchDirs.AddRange(dirs);
+            due.Clear();
+            seen.Clear();
+            applied = snapshot;
+            Config = snapshot;
+            Interlocked.Increment(ref version);
         }
 
-        private static string ItemSig(string path)
+        private ConfigSnapshot ReadConfig()
         {
-            try
-            {
-                var fi = new FileInfo(path);
-                return fi.Length + "|" + fi.LastWriteTime.ToString("yyyyMMddHHmmss");
-            }
-            catch { return ""; }
+            var current = Config;
+            if (string.IsNullOrEmpty(current.ConfigPath)) return current;
+            var text = IniDocument.Load(current.ConfigPath).ToText();
+            if (string.IsNullOrWhiteSpace(text)) throw new IOException("监视配置不可用，拒绝按旧策略继续");
+            if (current.ToText() == text) return current;
+            return new ConfigSnapshot(current.ConfigPath, current.AppDir, text);
+        }
+
+        internal void RefreshConfig()
+        {
+            var next = ReadConfig();
+            if (next != applied) Apply(next);
+            RefreshNeeded = false;
+        }
+
+        // 取消与回收授权均复查磁盘快照。读取失败也必须撤销旧授权。
+        private bool StillCurrent()
+        {
+            if (StopRequested() || RefreshNeeded) return false;
+            try { if (ReadConfig() == applied) return !StopRequested(); }
+            catch (Exception ex) { Store.Log(ex.Message); }
+            RefreshNeeded = true;
+            return false;
         }
 
         private void EnsurePending()
@@ -79,12 +125,13 @@ namespace ArcFlow.Core.Watch
             if (pending == null) pending = WatchVolumes.Load(Store);
         }
 
-        private void RecordPending(VolumeSet vol, string selected, DateTime now)
+        private void RecordPending(VolumeSet vol, string selected, DateTime now, string reason)
         {
             EnsurePending();
             var first = vol.First;
             var entry = pending.Entries.FirstOrDefault(e => string.Equals(WatchStateStore.PathKey(e.First), WatchStateStore.PathKey(first), StringComparison.OrdinalIgnoreCase));
             var timeText = now.ToString("yyyy-MM-dd HH:mm:ss");
+            if (entry != null && entry.Reason == reason && entry.Members.SequenceEqual(vol.Volumes, StringComparer.OrdinalIgnoreCase)) return;
             if (entry == null)
             {
                 entry = new PendingVolumeEntry
@@ -94,22 +141,22 @@ namespace ArcFlow.Core.Watch
                     BaseName = Path.GetFileNameWithoutExtension(first),
                     Format = "", Kind = vol.Kind, First = first,
                     Created = timeText, Updated = timeText,
-                    Reason = "分卷还没到齐：" + ArchiveDetect.JoinNames(vol.Missing)
+                    Reason = reason
                 };
                 pending.Entries.Add(entry);
             }
             entry.Updated = timeText;
-            entry.Reason = "分卷还没到齐：" + ArchiveDetect.JoinNames(vol.Missing);
+            entry.Reason = reason;
             entry.Members = new List<string>(vol.Volumes);
             var sources = new List<string>();
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             WatchVolumes.PathListAdd(sources, seenPaths, selected);
             entry.Sources = sources;
             entry.Seed = entry.Members.Count > 0 ? entry.Members[0] : entry.First;
-            WatchVolumes.Save(Store, pending);
+            pendingChanged = true;
         }
 
-        private void CompletePending(string first, DateTime now)
+        private void CompletePending(string first)
         {
             EnsurePending();
             var changed = false;
@@ -122,137 +169,115 @@ namespace ArcFlow.Core.Watch
                     changed = true;
                 }
             }
-            if (changed) WatchVolumes.Save(Store, pending);
+            if (changed) pendingChanged = true;
         }
 
         public WatchScanResult ScanOnce(DateTime now)
         {
+            RefreshConfig();
+            return Scan(now, null);
+        }
+
+        internal WatchScanResult Scan(DateTime now, IEnumerable<string> changed)
+        {
             var result = new WatchScanResult();
-            Store.EnsureDir();
+            if (!Enabled || Interrupted) return result;
+            if (Store.EnsureDir() == "") throw new IOException("监视数据目录不可用");
+            if (unsaved != null) Flush();
             var state = Store.LoadWatchState();
-            if (Store.PruneWatchState(state) > 0) Store.SaveWatchState(state);
-            var groups = new Dictionary<string, KeyValuePair<VolumeSet, string>>(StringComparer.OrdinalIgnoreCase);
-            var order = new List<string>();
-            foreach (var dir in WatchDirs)
-            {
-                if (!Directory.Exists(dir)) continue;
-                IEnumerable<string> files;
-                try
-                {
-                    files = Directory.GetFiles(dir, "*", Config.GetBool("watchRecursive", true) ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
-                }
-                catch { continue; }
-                foreach (var file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
-                {
-                    var name = Path.GetFileName(file);
-                    if (WatchStateStore.IsInProgressPath(name))
-                    {
-                        var stripped = WatchStateStore.StripInProgressSuffix(file);
-                        var target = (!File.Exists(stripped) && !Directory.Exists(stripped))
-                            ? stripped : WatchStateStore.UniqueRecoverPath(stripped);
-                        if (File.Exists(target) || Directory.Exists(target))
-                            target = WatchStateStore.UniqueRecoverPath(stripped);
-                        try
-                        {
-                            File.Move(file, target);
-                            Store.Log("恢复遗留的解压中文件: " + file + " -> " + target);
-                            result.Recovered.Add(target);
-                        }
-                        catch { }
-                        continue;
-                    }
-                    var ext = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
-                    if (!ArchiveExtensions.IsArchiveExt(ext)) continue;
-                    var vol = ArchiveDetect.GroupInfo(file);
-                    var first = !string.IsNullOrEmpty(vol.First) ? vol.First : file;
-                    var key = WatchStateStore.PathKey(first);
-                    if (!groups.ContainsKey(key))
-                    {
-                        groups[key] = new KeyValuePair<VolumeSet, string>(vol, file);
-                        order.Add(key);
-                    }
-                    else if (vol.Missing.Count > 0)
-                    {
-                        // 后续卷可能补全信息；保留合并后的信息。
-                        var old = groups[key];
-                        if (old.Key.Missing.Count > vol.Missing.Count)
-                            groups[key] = new KeyValuePair<VolumeSet, string>(vol, old.Value);
-                    }
-                }
-            }
-
             EnsurePending();
-            foreach (var key in order)
+            if (changed == null && Store.PruneWatchState(state) != 0) unsaved = state;
+            try { Discover(state, result, now, changed); }
+            finally
             {
-                var item = groups[key];
-                var vol = item.Key;
-                var selected = item.Value;
-                var first = !string.IsNullOrEmpty(vol.First) ? vol.First : selected;
-                if (!vol.FirstExists || vol.Missing.Count > 0)
+                if (pendingChanged)
                 {
-                    if (!string.IsNullOrEmpty(vol.First))
-                    {
-                        RecordPending(vol, selected, now);
-                        result.Pending.Add(first);
-                    }
-                    continue;
+                    WatchVolumes.Save(Store, pending);
+                    pendingChanged = false;
                 }
-                if (vol.Zero.Count > 0)
-                {
-                    var names = vol.Zero.Select(Path.GetFileName).ToList();
-                    var reason = "分卷为空（可能还没下载完整）：" + ArchiveDetect.JoinNames(names);
-                    ProcessFailure(state, first, first, ItemSig(first), reason, now, result, false);
-                    continue;
-                }
-                if (!ArchiveDetect.IsArchiveFile(vol.First))
-                {
-                    // 非压缩包内容：静默跳过，和监视候选识别一致。
-                    continue;
-                }
-                var sig = GroupSig(vol);
-                SeenInfo info;
-                if (!seen.TryGetValue(key, out info) || info.Sig != sig)
-                {
-                    seen[key] = new SeenInfo { Sig = sig, Since = now };
-                    continue;
-                }
-                var stableSeconds = WatchStateStore.ClampWatchSeconds(Config.Get("watchStable"));
-                if ((now - info.Since).TotalSeconds < stableSeconds) continue;
-
-                WatchStateItem existing;
-                if (state.Items.TryGetValue(WatchStateStore.PathKey(first), out existing)
-                    && existing.Sig == ItemSig(first)
-                    && (existing.Status == "done" || existing.Status == "failed" || existing.Status == "prompted"))
-                    continue;
-                if (WatchAuto != "1") continue;
-
-                ExtractOne(state, vol, first, now, result);
+                if (unsaved != null) Flush();
             }
-            Store.SaveWatchState(state);
-            if (pending != null) WatchVolumes.Save(Store, pending);
             return result;
         }
 
-        private void ProcessFailure(WatchStateFile state, string source, string path, string sig, string reason, DateTime now, WatchScanResult result, bool appendRecord)
+        private void Flush()
         {
-            var timeText = now.ToString("yyyy-MM-dd HH:mm:ss");
-            state.Items[WatchStateStore.PathKey(path)] = new WatchStateItem
-            {
-                Path = path, Sig = sig, Status = "failed", Time = timeText, Output = ""
-            };
-            Store.Log("自动解压失败: " + path + " / " + reason);
-            if (appendRecord)
-                Store.AppendRecord(timeText, path, Path.GetFileName(path), Store.SourceDir(path), "失败", reason, "", SilentMode(), "");
-            result.Failed.Add(path);
+            Store.SaveWatchState(unsaved);
+            unsaved = null;
         }
 
-        private void ExtractOne(WatchStateFile state, VolumeSet vol, string first, DateTime now, WatchScanResult result)
+        internal void NotifyStartup() { Emit("startup", "", "下载监视已启动", true, ""); }
+
+        private void Emit(string kind, string source, string message, bool success, string chain)
         {
-            var timeText = now.ToString("yyyy-MM-dd HH:mm:ss");
-            Store.Log("开始自动解压: " + first);
+            var handlers = Notification;
+            if (handlers == null) return;
+            var option = kind == "startup" ? "watchNotifyStartup" : kind == "start" ? "watchNotifyExtractStart" : "watchNotifyExtractDone";
+            var notify = Config.GetBool("watchNotifyEnabled", true) && kind != "progress" &&
+                (kind == "prompt" || Config.GetBool(option, true));
+            foreach (Action<WatchNotification> handler in handlers.GetInvocationList())
+            {
+                try
+                {
+                    handler(new WatchNotification
+                    {
+                        Kind = kind, Source = source, Message = message, Chain = chain,
+                        Success = success, Silent = Config.GetBool("watchSilent", true), Notify = notify
+                    });
+                }
+                catch (Exception ex) { Store.Log("监视通知异常：" + ex.Message); }
+            }
+        }
+
+        private void Record(WatchStateFile state, string first, string sig, DateTime now,
+            string status, string label, string reason, string output, string chain)
+        {
+            var time = now.ToString("yyyy-MM-dd HH:mm:ss");
+            if (status != "")
+            {
+                state.Items[WatchStateStore.PathKey(first)] = new WatchStateItem
+                {
+                    Path = first, Sig = sig, Status = status, Time = time, Output = output
+                };
+                unsaved = state;
+            }
+            Store.AppendRecord(time, first, Path.GetFileName(first), Store.SourceDir(first), label, reason, output,
+                WatchStateStore.ModeName(Config.GetBool("watchSilent", true), false), chain);
+        }
+
+        private void ExtractOne(WatchStateFile state, string first, string sig, DateTime now, WatchScanResult result)
+        {
             var targetDir = Config.ResolvePath("targetDir");
             if (string.IsNullOrEmpty(targetDir)) targetDir = Path.GetDirectoryName(first) ?? "";
-            try { if (targetDir != "" && !Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir); } catch { }
+            var name = Path.GetFileName(first);
+            var showChain = Config.GetBool("watchShowChain", false);
+            var chain = showChain ? name : "";
+            var started = false;
+            var copying = false;
+            var phase = "";
+            var frames = new List<string> { name };
+            var layer = 0;
+            Action<string> progress = next =>
+            {
+                if (!started)
+                {
+                    started = true;
+                    Store.Log("开始自动解压: " + first);
+                    Emit("start", first, "开始解压：" + name, true, chain);
+                }
+                if (phase == next && layer == frames.Count) return;
+                phase = next;
+                layer = frames.Count;
+                var currentChain = showChain ? WatchStateStore.ChainArrowText(frames) : "";
+                if (showChain)
+                {
+                    if (currentChain.Length > chain.Length) chain = currentChain;
+                    try { Store.WriteProgress(true, phase, name, frames[layer - 1], layer, frames); }
+                    catch (Exception ex) { Store.Log("监视进度异常：" + ex.Message); }
+                }
+                if (showChain || !Config.GetBool("watchSilent", true))
+                    Emit("progress", first, phase, true, currentChain);
+            };
             var request = new ExtractionRequest
             {
                 Config = Config,
@@ -269,49 +294,79 @@ namespace ArcFlow.Core.Watch
                 DelSource = Config.GetBool("delSource", false),
                 DelWhenHasPass = Config.GetBool("delWhenHasPass", false),
                 MojibakeFix = Config.GetBool("mojibakeFix", true),
-                RulesOn = true
+                CopyCancelCleanup = Config.GetBool("copyCancelCleanup", true),
+                RulesOn = true,
+                NonBlocking = true,
+                Cancel = () => !StillCurrent(),
+                CanRecycle = StillCurrent,
+                Progress = p =>
+                {
+                    if (p.EventName == "run-start") progress(started ? "finishing" : "extracting");
+                    // 通用流水线只公开步骤，不猜测子帧文件名。
+                    if (p.EventName == "step-down-start" && p.StepId == "nested-mark")
+                    {
+                        frames.Add("第 " + (frames.Count + 1) + " 层");
+                        progress("extracting");
+                    }
+                    if (p.EventName == "step-up-done" && p.StepId == "nested-mark" && frames.Count > 1)
+                    {
+                        frames.RemoveAt(frames.Count - 1);
+                        progress("extracting");
+                    }
+                    if (p.EventName == "step-up-start" && p.StepId == "copy-outputs")
+                    {
+                        copying = true;
+                        progress("copying");
+                    }
+                }
             };
-            var extracted = ExtractionService.Extract(request);
+            ExtractionResult extracted;
+            try
+            {
+                if (Interrupted || !StillCurrent()) return;
+                Directory.CreateDirectory(targetDir);
+                extracted = extract(request);
+            }
+            catch (Exception ex)
+            {
+                extracted = new ExtractionResult { Cancelled = ex is OperationCanceledException };
+                extracted.Errors.Add(new ExtractionIssue { Path = first, Message = ex.Message });
+            }
+            finally { Store.ClearProgress(); }
+            if (extracted.Busy)
+            {
+                Schedule(first, DateTime.UtcNow.AddSeconds(3));
+                result.Pending.Add(first);
+                return;
+            }
             result.Results.Add(extracted);
-            var sig = ItemSig(first);
-            var outPath = extracted.Outputs.Count > 0 ? extracted.Outputs[0] : "";
-            if (extracted.Success)
+            var cancelled = extracted.Cancelled || extracted.Status == "cancelled";
+            if (!started && !cancelled) Emit("start", first, "开始解压：" + name, true, chain);
+            var time = now.ToString("yyyy-MM-dd HH:mm:ss");
+            RememberOutputs(state, extracted, time);
+            unsaved = state;
+            var output = extracted.Outputs.Concat(extracted.LocalOutputs).FirstOrDefault() ?? "";
+            var partial = output != "" || extracted.Copies.Count > 0;
+            var ok = !cancelled && extracted.Success && extracted.Skips.Count == 0 && extracted.Errors.Count == 0;
+            var reason = ok ? "" : cancelled ? "已取消" :
+                extracted.Errors.Concat(extracted.Skips).Select(e => e.Message).FirstOrDefault() ?? "解压失败";
+            var label = ok ? "已解压" : cancelled ? "已取消" : extracted.Status == "skipped" ? "跳过" : "失败";
+            // 没有落盘的取消允许重试；存在部分产物时等待手动重置，防止重复提交。
+            var status = ok ? "done" : partial ? "partial" : cancelled ? "" : "failed";
+            Record(state, first, sig, now, status, label, reason, output, chain);
+            if (ok) result.Processed.Add(first);
+            else if (cancelled) result.Cancelled.Add(first);
+            else result.Failed.Add(first);
+            Store.Log((ok ? "自动解压完成: " : "自动解压" + label + ": ") + first + (reason == "" ? "" : " / " + reason));
+            Emit("done", first, (ok ? "解压完成：" : label + "：") + name + (reason == "" ? "" : " / " + reason), ok, chain);
+            if (request.CopyTo && (copying || extracted.Copies.Count > 0 || extracted.Skips.Count > 0))
             {
-                state.Items[WatchStateStore.PathKey(first)] = new WatchStateItem
-                {
-                    Path = first, Sig = sig, Status = "done", Time = timeText, Output = outPath
-                };
-                foreach (var output in extracted.Outputs)
-                    state.Outputs[WatchStateStore.PathKey(output)] = new WatchStateOutput { Path = output, Time = timeText };
-                Store.Log("自动解压完成: " + first);
-                Store.AppendRecord(timeText, first, Path.GetFileName(first), Store.SourceDir(first), "已解压", "", outPath, SilentMode(), "");
-                CompletePending(first, now);
-                result.Processed.Add(first);
-            }
-            else
-            {
-                var reason = extracted.Errors.Count > 0 ? extracted.Errors[0].Message : "解压失败";
-                state.Items[WatchStateStore.PathKey(first)] = new WatchStateItem
-                {
-                    Path = first, Sig = sig, Status = "failed", Time = timeText, Output = ""
-                };
-                Store.Log("自动解压失败: " + first + " / " + reason);
-                Store.AppendRecord(timeText, first, Path.GetFileName(first), Store.SourceDir(first), "失败", reason, "", SilentMode(), "");
-                result.Failed.Add(first);
+                var copied = ok && extracted.Copies.Count != 0;
+                var copyStatus = cancelled ? "复制取消" : extracted.Skips.Count > 0 ? "复制跳过" : copied ? "复制完成" : "复制未完成";
+                Emit("copy", first, copyStatus + "：" + name, copied, chain);
             }
         }
 
-        private string SilentMode()
-        {
-            var value = Config.Get("watchSilent");
-            if (string.IsNullOrEmpty(value)) return "静默后台";
-            var silent = Config.GetBool("watchSilent", true);
-            return silent ? "静默后台" : "展示解压流程";
-        }
-
-        public WatchStateFile LoadState()
-        {
-            return Store.LoadWatchState();
-        }
+        public WatchStateFile LoadState() { return Store.LoadWatchState(); }
     }
 }

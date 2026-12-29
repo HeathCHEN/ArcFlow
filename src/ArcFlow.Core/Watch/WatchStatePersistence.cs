@@ -20,6 +20,7 @@ namespace ArcFlow.Core.Watch
 
     public sealed class WatchStateOutput
     {
+        public string Sig = "";
         public string Path = "";
         public string Time = "";
     }
@@ -82,7 +83,7 @@ namespace ArcFlow.Core.Watch
             {
                 foreach (var kv in entries) AddWatchDir(dirs, seen, config, kv.Value);
             }
-            else AddWatchDir(dirs, seen, config, config.Get("watchDir"));
+            else AddWatchDir(dirs, seen, config, config.Get("set", "watchDir"));
             return dirs;
         }
 
@@ -109,10 +110,10 @@ namespace ArcFlow.Core.Watch
         {
             var state = new WatchStateFile();
             var path = StatePath;
-            if (!File.Exists(path)) return state;
             string text;
             try { text = ConfigFileLock.WithLock(path, () => File.ReadAllText(path, new UTF8Encoding(false))); }
-            catch { return state; }
+            catch (FileNotFoundException) { return state; }
+            catch (DirectoryNotFoundException) { return state; }
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
             foreach (var line in SplitLines(text))
             {
@@ -131,7 +132,7 @@ namespace ArcFlow.Core.Watch
                 {
                     var outputPath = NormalizePath(CacheCodec.Decode(fields[1]));
                     if (outputPath == "") continue;
-                    state.Outputs[PathKey(outputPath)] = new WatchStateOutput { Path = outputPath, Time = fields[2] };
+                    state.Outputs[PathKey(outputPath)] = new WatchStateOutput { Path = outputPath, Time = fields[2], Sig = fields.Length > 3 ? fields[3] : "" };
                 }
             }
             return state;
@@ -139,30 +140,38 @@ namespace ArcFlow.Core.Watch
 
         public void SaveWatchState(WatchStateFile state)
         {
-            if (state == null || EnsureDir() == "") return;
-            var text = "version\t1\n";
-            var count = 0;
-            foreach (var kv in state.Items)
+            if (state == null) return;
+            if (EnsureDir() == "") throw new IOException("无法保存监视状态");
+            // 历史记录可裁剪，仍有效的去重及产物依据不可截断。
+            var text = new StringBuilder("version\t1\n");
+            foreach (var item in state.Items.Values)
+                text.Append("item\t").Append(CacheCodec.Encode(NormalizePath(item.Path))).Append('\t')
+                    .Append(item.Sig).Append('\t').Append(item.Status).Append('\t').Append(item.Time)
+                    .Append('\t').Append(CacheCodec.Encode(item.Output ?? "")).Append('\n');
+            foreach (var output in state.Outputs.Values)
+                text.Append("output\t").Append(CacheCodec.Encode(NormalizePath(output.Path))).Append('\t')
+                    .Append(output.Time).Append('\t').Append(output.Sig).Append('\n');
+            // 状态文件写失败必须报告给扫描器，不能把内存中尚未落盘的签名当作已提交。
+            ConfigFileLock.WithLock(StatePath, () =>
             {
-                count++;
-                if (count > 5000) continue;
-                var item = kv.Value;
-                text += "item\t" + CacheCodec.Encode(NormalizePath(item.Path)) + "\t" + item.Sig + "\t"
-                    + item.Status + "\t" + item.Time + "\t" + CacheCodec.Encode(item.Output ?? "") + "\n";
-            }
-            count = 0;
-            foreach (var kv in state.Outputs)
-            {
-                count++;
-                if (count > 5000) continue;
-                var output = kv.Value;
-                text += "output\t" + CacheCodec.Encode(NormalizePath(output.Path)) + "\t" + output.Time + "\n";
-            }
-            try
-            {
-                ConfigFileLock.WithLock(StatePath, () => WatchWriteTextAtomic(StatePath, text));
-            }
-            catch { }
+                var temp = StatePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
+                    if (File.Exists(StatePath)) File.Replace(temp, StatePath, null);
+                    else File.Move(temp, StatePath);
+                }
+                finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }
+            });
+        }
+
+        private static bool DefinitelyMissing(string path)
+        {
+            try { File.GetAttributes(path); return false; }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            // 无权访问、网络中断及暂时 I/O 错误不能证明文件已删除。
+            catch { return false; }
         }
 
         public bool PathUnavailable(string path, List<KeyValuePair<string, bool>> dirs)
@@ -208,7 +217,8 @@ namespace ArcFlow.Core.Watch
                     continue;
                 }
                 var path = item.Path != "" ? NormalizePath(item.Path) : "";
-                if (path != "" && (File.Exists(path) || Directory.Exists(path))) continue;
+                if (path != "" && (!DefinitelyMissing(path) ||
+                    (item.Status == "marked" && !DefinitelyMissing(path + InProgressSuffix())))) continue;
                 if (path != "" && PathUnavailable(path, dirs)) continue;
                 state.Items.Remove(kv.Key);
                 removed++;
@@ -217,7 +227,7 @@ namespace ArcFlow.Core.Watch
             {
                 var output = kv.Value;
                 var path = output.Path != "" ? NormalizePath(output.Path) : "";
-                if (path != "" && (File.Exists(path) || Directory.Exists(path))) continue;
+                if (path != "" && !DefinitelyMissing(path)) continue;
                 if (path != "" && PathUnavailable(path, dirs)) continue;
                 state.Outputs.Remove(kv.Key);
                 removed++;
