@@ -90,8 +90,8 @@ namespace ArcFlow.Core.Tasks
         {
             switch (entry.Result)
             {
-                case "成功": case "部分成功": case "跳过": return "ok";
-                case "失败": return "fail";
+                case "成功": return "ok";
+                case "部分成功": case "跳过": case "失败": return "fail";
                 case "已取消": case "已中断": return "cancel";
                 default: return "run";
             }

@@ -1,0 +1,316 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using ArcFlow.Core;
+using ArcFlow.Core.Config;
+using ArcFlow.Core.Tasks;
+using ArcFlow.Core.Util;
+using ArcFlow.Core.Watch;
+
+namespace ArcFlow.Cli
+{
+    internal static partial class Program
+    {
+        private static int LaunchSettings(string arguments, bool wait = false)
+        {
+            var settings = Path.Combine(AppDir, "ArcFlow.Settings.exe");
+            if (!File.Exists(settings)) return Invalid("找不到窗口程序：ArcFlow.Settings.exe");
+            try
+            {
+                using (var process = Process.Start(new ProcessStartInfo(settings, arguments)
+                    { WorkingDirectory = AppDir, UseShellExecute = false }))
+                {
+                    if (process == null) return Invalid("启动窗口失败。");
+                    if (!wait) return 0;
+                    process.WaitForExit();
+                    return process.ExitCode;
+                }
+            }
+            catch (Exception ex) { return Invalid("启动窗口失败：" + ex.Message); }
+        }
+
+        private static string PreviewArguments(CliArguments cli)
+        {
+            return "--preview " + (cli.CodePage == 0 ? "" : "--code-page=" + cli.Get("code-page") + " ")
+                + string.Join(" ", cli.Sources.Select(PathUtil.QuoteArg));
+        }
+
+        private static int RunPreviewWindow(CliArguments cli)
+        {
+            return LaunchSettings(PreviewArguments(cli), true);
+        }
+
+        private static int OpenArchive(CliArguments cli, ConfigSnapshot config)
+        {
+            if (cli.ResultPath != "" || cli.Get("notify") != "" || cli.Get("open-folder") != "")
+                return Invalid("o 打开压缩包时不支持 --result、--notify 或 --open-folder。");
+            var fm = Path.Combine(config.ResolvePath("zipDir"), "7zFM.exe");
+            if (!File.Exists(fm))
+            {
+                WriteStderr("ArcFlow: 找不到 7-Zip 文件管理器��" + fm + "\n");
+                return 1;
+            }
+            using (var process = Process.Start(new ProcessStartInfo(fm, PathUtil.QuoteArg(cli.Sources[0])) { UseShellExecute = false }))
+                return process == null ? 1 : 0;
+        }
+
+        private static bool ChooseOutput(CliArguments cli)
+        {
+            using (var dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "选择解压到的文件夹";
+                dialog.ShowNewFolderButton = true;
+                dialog.SelectedPath = Path.GetDirectoryName(cli.Sources[0]) ?? "";
+                if (dialog.ShowDialog() != DialogResult.OK) return false;
+                cli.SetInteractive("output", dialog.SelectedPath);
+                return true;
+            }
+        }
+
+        private static bool ChooseCodePage(CliArguments cli)
+        {
+            using (var dialog = new Form { Text = "ArcFlow · 文件名编码", StartPosition = FormStartPosition.CenterScreen,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+                ClientSize = new System.Drawing.Size(350, 126), AutoScaleMode = AutoScaleMode.Font })
+            {
+                var label = new Label { Left = 12, Top = 12, AutoSize = true, Text = "选择或输入代码页编号（936 简中，932 日文）" };
+                var page = new ComboBox { Left = 12, Top = 40, Width = 320, AccessibleName = "代码页编号" };
+                page.Items.AddRange(new object[] { "936", "950", "932", "949", "65001" });
+                page.SelectedIndex = 0;
+                var ok = new Button { Left = 170, Top = 82, Text = "解压", DialogResult = DialogResult.OK };
+                var cancel = new Button { Left = 256, Top = 82, Text = "取消", DialogResult = DialogResult.Cancel };
+                dialog.Controls.AddRange(new Control[] { label, page, ok, cancel });
+                dialog.AcceptButton = ok;
+                dialog.CancelButton = cancel;
+                while (dialog.ShowDialog() == DialogResult.OK)
+                {
+                    if (CliArguments.ValidCodePage(page.Text.Trim()))
+                    {
+                        cli.SetInteractive("code-page", page.Text.Trim());
+                        return true;
+                    }
+                    MessageBox.Show("请输入有效的代码页编号。", "ArcFlow");
+                }
+                return false;
+            }
+        }
+
+        private static void ShowOutcome(CliArguments cli, ConfigSnapshot config, string status, IList<TaskLogEntry> logs)
+        {
+            if (!Environment.UserInteractive) return;
+            var extract = logs[0].Action == "x";
+            if (status == "ok" && (extract || cli.Command == "o")
+                && cli.Flag("open-folder", extract && config.GetBool("openFolderAfter")))
+            {
+                var directories = logs.SelectMany(log => log.Outputs)
+                    .Select(path => Directory.Exists(path) ? path : Path.GetDirectoryName(path))
+                    .Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
+                foreach (var dir in directories)
+                    using (Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true })) { }
+            }
+            var defaultNotify = (extract || cli.Command == "t") && config.GetBool("resultNotify", true)
+                && (GetStdHandle(StdOutputHandle) == IntPtr.Zero || !Console.IsOutputRedirected);
+            if (!cli.Flag("notify", defaultNotify)) return;
+            var lines = new List<string>();
+            foreach (var log in logs.Take(10))
+            {
+                lines.Add(log.Result + "  " + log.File);
+                lines.AddRange(log.Result == "成功" ? log.Outputs.Take(3) : log.Steps.Skip(Math.Max(0, log.Steps.Count - 3)));
+            }
+            if (logs.Count > 10) lines.Add("其余任务请查看任务列表。");
+            MessageBox.Show(string.Join(Environment.NewLine, lines), "ArcFlow · " + TaskLogWriter.ResultText(status),
+                MessageBoxButtons.OK, status == "ok" ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+
+        private static int RunWatch()
+        {
+            var iniPath = PathUtil.ConfigPath(AppDir);
+            var config = ConfigService.Open(iniPath, new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision)).Snapshot();
+            if (!config.GetBool("watchEnabled"))
+            {
+                WriteStderr("ArcFlow: 下载监视未启用。\n");
+                return 1;
+            }
+            if (!WatchStateStore.WatchDirsFromConfig(config).Any(Directory.Exists))
+            {
+                WriteStderr("ArcFlow: 没有可用的监视文件夹。\n");
+                return 1;
+            }
+            var engine = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
+            using (var host = new WatchServiceHost(config, null, engine))
+                return RunWatchTray(host, AppDir, iniPath, config);
+        }
+
+        private static string WatchText(WatchNotification notice)
+        {
+            var message = notice.Message;
+            if (!String.IsNullOrEmpty(notice.Source)) message += "\n" + notice.Source;
+            if (!String.IsNullOrEmpty(notice.Chain)) message += "\n" + notice.Chain;
+            return message;
+        }
+
+        private static int RunWatchTray(WatchServiceHost host, string appDir, string iniPath, ConfigSnapshot config)
+        {
+            var language = config.Get("language") ?? "";
+            var english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+            Func<string, string, string> T = (zh, en) => english ? en : zh;
+            var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            var menu = new System.Windows.Forms.ContextMenuStrip();
+            var icon = new System.Windows.Forms.NotifyIcon();
+            var poll = new Timer { Interval = 350 };
+            var ui = new Control();
+            ui.CreateControl();
+            Form progress = null;
+            Label detail = null;
+            Action<WatchNotification> show = notice =>
+            {
+                try
+                {
+                    var message = WatchText(notice);
+                    if (notice.Notify)
+                        icon.ShowBalloonTip(4000, T("ArcFlow 下载监视", "ArcFlow download watch"), message,
+                            notice.Success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                    if (notice.Kind == "startup" || notice.Kind == "prompt") return;
+                    if (notice.Silent)
+                    {
+                        if (progress != null && !progress.IsDisposed) progress.Close();
+                        return;
+                    }
+                    if (progress == null || progress.IsDisposed)
+                    {
+                        progress = new Form { Text = T("ArcFlow 下载监视", "ArcFlow download watch"),
+                            Width = 520, Height = 185, StartPosition = FormStartPosition.CenterScreen };
+                        detail = new Label { Dock = DockStyle.Fill, Padding = new Padding(12), AutoEllipsis = true, UseMnemonic = false };
+                        progress.Controls.Add(detail);
+                    }
+                    detail.Text = message;
+                    if (!progress.Visible) progress.Show();
+                }
+                catch (Exception ex) { WriteStderr("ArcFlow: 无法显示监视通知：" + ex.Message + "\n"); }
+            };
+            Action<WatchNotification> dispatch = notice =>
+            {
+                // Never synchronously wait for the UI from Start or Stop.
+                try { ui.BeginInvoke(show, notice); }
+                catch (InvalidOperationException) { }
+            };
+            try
+            {
+                var openItem = new ToolStripMenuItem(T("打开 ArcFlow 设置", "Open ArcFlow Settings"));
+                openItem.Font = new System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold);
+                openItem.Click += (sender, args) => LaunchSettings("--standalone");
+                var pauseItem = new ToolStripMenuItem(T("暂停监视", "Pause monitoring"));
+                Action updateTooltip = () =>
+                {
+                    try
+                    {
+                        icon.Text = host.Paused ? T("ArcFlow 下载监视（已暂停）", "ArcFlow download watch (paused)")
+                            : T("ArcFlow 下载监视", "ArcFlow download watch");
+                    }
+                    catch { }
+                };
+                pauseItem.Click += (sender, args) =>
+                {
+                    host.SetPaused(!host.Paused);
+                    pauseItem.Checked = host.Paused;
+                    updateTooltip();
+                };
+                var scanItem = new ToolStripMenuItem(T("立即扫描", "Scan now"));
+                scanItem.Click += (sender, args) =>
+                {
+                    if (host.Paused)
+                    {
+                        host.SetPaused(false);
+                        pauseItem.Checked = false;
+                        updateTooltip();
+                    }
+                    host.RequestScan();
+                };
+                var copyItem = new ToolStripMenuItem(T("自动复制解压结果", "Auto-copy extracted results"));
+                copyItem.Checked = host.AutoCopyEnabled;
+                copyItem.Click += (sender, args) =>
+                {
+                    var target = !copyItem.Checked;
+                    try
+                    {
+                        host.SetAutoCopy(iniPath, appDir, target);
+                        copyItem.Checked = target;
+                        try
+                        {
+                            icon.ShowBalloonTip(1500, T("ArcFlow 下载监视", "ArcFlow download watch"),
+                                target ? T("已开启自动复制解压结果", "Auto-copying extracted results: on")
+                                    : T("已关闭自动复制解压结果", "Auto-copying extracted results: off"),
+                                ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                    catch (Exception ex)
+                    {
+                        try
+                        {
+                            icon.ShowBalloonTip(2000, T("ArcFlow 下载监视", "ArcFlow download watch"),
+                                T("切换自动复制失败：", "Failed to toggle auto-copy: ") + ex.Message,
+                                ToolTipIcon.Warning);
+                        }
+                        catch { }
+                    }
+                };
+                menu.Opening += (sender, args) =>
+                {
+                    pauseItem.Checked = host.Paused;
+                    copyItem.Checked = host.AutoCopyEnabled;
+                };
+                var exitItem = new ToolStripMenuItem(T("退出下载监视", "Exit download watch"));
+                exitItem.Click += (sender, args) =>
+                {
+                    try { icon.Visible = false; } catch { }
+                    Application.Exit();
+                };
+                menu.Items.Add(openItem);
+                menu.Items.Add(pauseItem);
+                menu.Items.Add(scanItem);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(copyItem);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(exitItem);
+                try
+                {
+                    var iconHandle = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
+                    if (iconHandle != null) icon.Icon = iconHandle;
+                }
+                catch { }
+                icon.ContextMenuStrip = menu;
+                icon.DoubleClick += (sender, args) => LaunchSettings("--standalone");
+                updateTooltip();
+                icon.Visible = true;
+                icon.BalloonTipClicked += (sender, args) => LaunchSettings("--task-list");
+                host.Notification += dispatch;
+                if (!host.Start())
+                {
+                    WriteStderr("ArcFlow: 未能启动下载监视（已有监视实例在运行或互斥量不可用）。\n");
+                    return 1;
+                }
+                poll.Tick += (sender, args) =>
+                {
+                    if (host.State == WatchHostState.Stopped) Application.ExitThread();
+                };
+                poll.Start();
+                Application.Run();
+                return 0;
+            }
+            finally
+            {
+                host.Notification -= dispatch;
+                poll.Dispose();
+                if (progress != null) progress.Dispose();
+                ui.Dispose();
+                icon.Visible = false;
+                icon.Dispose();
+                menu.Dispose();
+            }
+        }
+    }
+}

@@ -21,30 +21,54 @@ namespace ArcFlow.Core.Tasks
             return text.Split(new[] { Divider }, StringSplitOptions.RemoveEmptyEntries);
         }
 
-        public static TaskLogEntry BuildExtractionEntry(ExtractionResult result, string displaySource, string action = "x")
+        public static string ResultText(string status)
         {
+            switch (status)
+            {
+                case "ok": return "成功";
+                case "partial": return "部分成功";
+                case "cancelled": return "已取消";
+                case "skipped": return "跳过";
+                default: return "失败";
+            }
+        }
+
+        public static TaskLogEntry BuildEntry(string action, string status, IEnumerable<string> sources,
+            IEnumerable<string> options, IEnumerable<string> steps, DateTime time, long start, long end, string id = null)
+        {
+            if (String.IsNullOrEmpty(id)) id = Guid.NewGuid().ToString().ToUpperInvariant();
             var entry = new TaskLogEntry
             {
-                Time = result.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                File = !string.IsNullOrEmpty(displaySource) ? displaySource : (result.Sources.Count > 0 ? result.Sources[0] : ""),
-                Result = result.Success ? "成功" : "失败",
+                Time = time.ToString("yyyy-MM-dd HH:mm:ss"),
+                Result = ResultText(status),
                 Action = action ?? "x",
-                Id = result.TaskId,
-                Key = result.TaskId,
+                Id = id,
+                Key = id,
                 Timing = true,
-                Submitted = result.StartQpc,
-                Started = result.StartQpc,
-                Finished = result.EndQpc,
-                TotalMs = result.DurationMs,
-                PauseNote = false,
-                EndUnknown = false
+                Submitted = start, Started = start, Finished = end,
+                TotalMs = (long)((end - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency)
             };
-            foreach (var s in result.Sources) entry.Sources.Add(s);
-            foreach (var o in result.Outputs) entry.Outputs.Add(o);
-            foreach (var opt in result.LogOptions)
-                if (!Regex.IsMatch(opt ?? "", "(?i)^--password="))
-                    entry.Options.Add(opt);
-            foreach (var step in result.Steps) entry.Steps.Add(step);
+            entry.Sources.AddRange(sources);
+            entry.File = entry.Sources.Count > 0 ? entry.Sources[0] : "";
+            foreach (var opt in options)
+            {
+                if (String.IsNullOrEmpty(opt) || Regex.IsMatch(opt, @"(?i)^--(password|result)=|[\r\n]")) continue;
+                if (opt.StartsWith("--code-page=", StringComparison.Ordinal)) entry.CodePage = opt.Substring(12);
+                entry.Options.Add(opt);
+            }
+            entry.Steps.AddRange(steps);
+            return entry;
+        }
+
+        public static TaskLogEntry BuildExtractionEntry(ExtractionResult result, string displaySource, string action = "x")
+        {
+            var entry = BuildEntry(action, result.Status, result.Sources, result.LogOptions, result.Steps,
+                result.StartTime, result.StartQpc, result.EndQpc, result.TaskId);
+            if (!String.IsNullOrEmpty(displaySource)) entry.File = displaySource;
+            entry.TotalMs = result.DurationMs;
+            entry.Outputs.AddRange(result.Outputs);
+            foreach (var issue in result.Errors) entry.Steps.Add("失败: " + issue.Path + " " + issue.Message);
+            foreach (var issue in result.Skips) entry.Steps.Add("跳过: " + issue.Path + " " + issue.Message);
             if (!string.IsNullOrEmpty(result.ExtractedPassword)) entry.PasswordUsed = true;
             return entry;
         }
@@ -59,20 +83,16 @@ namespace ArcFlow.Core.Tasks
             NativeMutex.WithNamedMutex(mutex, 3000, "任务记录暂时无法访问，请稍后重试。", () =>
             {
                 var history = new List<string>();
-                try
+                if (File.Exists(logPath))
                 {
-                    if (File.Exists(logPath))
+                    var text = File.ReadAllText(logPath, new UTF8Encoding(false, true));
+                    var parts = SplitBlocks(text);
+                    foreach (var part in parts)
                     {
-                        var text = File.ReadAllText(logPath, new UTF8Encoding(false));
-                        var parts = SplitBlocks(text);
-                        foreach (var part in parts)
-                        {
-                            var trimmed = part.Trim('\r', '\n', ' ', '\t');
-                            if (trimmed != "") history.Add(trimmed);
-                        }
+                        var trimmed = part.Trim('\r', '\n', ' ', '\t');
+                        if (trimmed != "") history.Add(trimmed);
                     }
                 }
-                catch { }
                 history.Add(block);
                 if (history.Count > logMax)
                     history.RemoveRange(0, history.Count - logMax);
