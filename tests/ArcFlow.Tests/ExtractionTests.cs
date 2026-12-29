@@ -76,6 +76,20 @@ namespace ArcFlow.Tests
                 && File.Exists(good.Request.SourcePath) && result.Outputs.Single().EndsWith("a_1.txt"));
 
             var batch = new ExtractionFixture();
+            var split = new ExtractionFixture();
+            var members = Enumerable.Range(1, 8).Select(i => Path.Combine(FixtureDir, "fixtures", "split", "part.part" + i + ".rar")).ToList();
+            split.Request.SourcePath = members[1];
+            var duplicate = split.Request.Snapshot();
+            duplicate.SourcePath = members[0];
+            var held = ExtractionService.ExtractBatch(new[] { split.Request, duplicate }, true, split.Recycled.Add, split.Engine, split.Lock);
+            Check("X partial selection never widens recycle scope", held.Count == 1 && split.Attempts == 1
+                && held.Single().Skips.Any(s => s.Message.Contains("全部分卷")) && split.Recycled.Count == 0 && members.All(File.Exists));
+            split.Request.SelectedSources.AddRange(members);
+            var selected = split.Request.Snapshot();
+            split.Request.SelectedSources.Clear();
+            var allParts = ExtractionService.ExtractBatch(new[] { selected }, true, split.Recycled.Add, split.Engine, split.Lock);
+            Check("X all selected members authorize one recorded recycle per part", allParts.Single().Success
+                && split.Recycled.Count == members.Count && members.All(split.Recycled.Contains) && members.All(File.Exists));
             var missing = batch.Request.Snapshot();
             missing.SourcePath = Path.Combine(batch.Root, "missing.zip");
             var groups = ExtractionService.ExtractBatch(new[] { batch.Request, batch.Request, missing }, true,

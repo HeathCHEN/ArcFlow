@@ -64,7 +64,7 @@ namespace ArcFlow.Core.Watch
             return false;
         }
 
-        private IEnumerable<string> Walk(IEnumerable<string> roots, bool recursive, bool outputs)
+        private IEnumerable<string[]> WalkDirectories(IEnumerable<string> roots, bool recursive, bool outputs)
         {
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var dirs = new Stack<string>(roots.Reverse());
@@ -90,13 +90,15 @@ namespace ArcFlow.Core.Watch
                     catch (Exception ex) { ScanError(dir, ex); }
                 }
                 Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                var regular = new List<string>(files.Length);
                 foreach (var file in files)
                 {
                     if (!outputs && Interrupted) yield break;
                     try { if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue; }
                     catch (Exception ex) { ScanError(file, ex); continue; }
-                    yield return file;
+                    regular.Add(file);
                 }
+                if (regular.Count != 0) yield return regular.ToArray();
             }
         }
 
@@ -148,7 +150,7 @@ namespace ArcFlow.Core.Watch
                 {
                     // Descendants get individual identities. Files added later are new downloads.
                     output.Sig = "indexed";
-                    foreach (var file in Walk(new[] { path }, true, true))
+                    foreach (var file in WalkDirectories(new[] { path }, true, true).SelectMany(files => files))
                         if (Candidate(file)) RememberOutput(state, file, time);
                 }
                 else if (File.Exists(path)) output.Sig = Stamp(path);
@@ -206,22 +208,38 @@ namespace ArcFlow.Core.Watch
             var roots = full ? WatchDirs : changed.Where(InScope).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (full) due.Clear();
             else foreach (var dir in changed) if (dir != null) due.Remove(dir);
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var file in Walk(roots, full && Config.GetBool("watchRecursive", true), false))
+            foreach (var files in WalkDirectories(roots, full && Config.GetBool("watchRecursive", true), false))
             {
                 if (Interrupted) break;
+                var candidates = new List<string>();
+                foreach (var file in files)
+                {
+                    if (Interrupted) return;
+                    try
+                    {
+                        if (WatchStateStore.IsInProgressPath(file)) RecoverMarked(state, file, result);
+                        else if (Candidate(file) && !IsOutput(state, file)) candidates.Add(file);
+                    }
+                    catch (Exception ex) { ScanError(file, ex); }
+                }
+                if (candidates.Count == 0) continue;
+                List<ArchiveDetect.VolumeGroup> groups;
                 try
                 {
-                    if (WatchStateStore.IsInProgressPath(file)) { RecoverMarked(state, file, result); continue; }
-                    if (visited.Contains(file) || !Candidate(file) || IsOutput(state, file)) continue;
-                    var group = ArchiveDetect.GroupInfo(file);
-                    var first = string.IsNullOrEmpty(group.First) ? file : group.First;
-                    if (!active.Add(WatchStateStore.PathKey(first))) continue;
-                    visited.UnionWith(group.Volumes);
-                    Inspect(state, result, now, group, first, file);
+                    groups = ArchiveDetect.BuildVolumeGroups(candidates, files);
                 }
-                catch (Exception ex) { ScanError(file, ex); }
+                catch (Exception ex) { ScanError(Path.GetDirectoryName(files[0]), ex); continue; }
+                foreach (var group in groups)
+                {
+                    if (Interrupted) return;
+                    try
+                    {
+                        if (!active.Add(WatchStateStore.PathKey(group.First))) continue;
+                        Inspect(state, result, now, group.ToVolumeSet(), group.First, group.Selected[0]);
+                    }
+                    catch (Exception ex) { ScanError(group.First, ex); }
+                }
             }
             if (full && !Interrupted)
                 foreach (var key in seen.Keys.Where(k => !active.Contains(k)).ToArray()) seen.Remove(key);
@@ -230,28 +248,24 @@ namespace ArcFlow.Core.Watch
         private void Inspect(WatchStateFile state, WatchScanResult result, DateTime now, VolumeSet group, string first, string selected)
         {
             var key = WatchStateStore.PathKey(first);
-            var split = ArchiveDetect.InspectSplit(group.FirstExists ? first : selected);
             var members = new HashSet<string>(group.Volumes, StringComparer.OrdinalIgnoreCase);
-            if (split.IsVolume) members.UnionWith(split.Members.Select(m => m.Path));
             if (group.FirstExists) members.Add(first);
             foreach (var member in members)
             {
                 if (!File.Exists(member)) continue;
                 if ((File.GetAttributes(member) & FileAttributes.ReparsePoint) != 0 || IsOutput(state, member)) return;
             }
-            if (!group.FirstExists || group.Missing.Count != 0 || group.Zero.Count != 0 ||
-                (split.IsVolume && !split.Complete))
+            if (!group.Complete)
             {
                 seen.Remove(key);
-                var reason = split.Reason;
+                var reason = group.Reason;
                 if (string.IsNullOrEmpty(reason))
                     reason = "分卷还没到齐：" + ArchiveDetect.JoinNames(group.Missing.Concat(group.Zero).ToList());
                 RecordPending(group, selected, now, reason);
                 result.Pending.Add(first);
                 return;
             }
-            if (!split.IsVolume && !ArchiveDetect.IsArchiveFile(first)) return;
-            if (split.IsVolume && !ArchiveDetect.IsArchiveFile(first) && split.Kind != "zip-split") return;
+            if (group.Kind != "zip-split" && !ArchiveDetect.IsArchiveFile(first)) return;
             CompletePending(first);
             var signature = GroupSignature(members);
             WatchStateItem previous;

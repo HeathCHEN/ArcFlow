@@ -280,6 +280,16 @@ namespace ArcFlow.Core.Extraction
                 if (DeleteRoot(ctx))
                 {
                     if (!ctx.Root.SafeToRecycle) { ctx.Skip(ctx.Root.First, "无法确认分卷完整性，保留原件"); return; }
+                    if (ctx.Root.IsVolume)
+                    {
+                        var selected = new HashSet<string>(ctx.Request.SelectedSources.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+                        selected.Add(Path.GetFullPath(ctx.Request.SourcePath));
+                        if (ctx.Root.Members.Any(m => !selected.Contains(m.Path)))
+                        {
+                            ctx.Skip(ctx.Root.First, "未明确选择全部分卷，保留整组原件");
+                            return;
+                        }
+                    }
                     foreach (var item in ctx.Root.Members) plans.Add(new KeyValuePair<ExtractionTaskContext, FileStamp>(ctx, item));
                 }
             if (plans.Count == 0) return;

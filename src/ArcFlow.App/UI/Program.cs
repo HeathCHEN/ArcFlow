@@ -25,9 +25,9 @@ namespace ArcFlow.Settings
                 RunStandalonePreview(args.Skip(1).ToArray());
                 return;
             }
-            if (args.Length == 0 || (args.Length == 1 && args[0] == "--standalone"))
+            if (args.Length == 0 || (args.Length == 1 && (args[0] == "--standalone" || args[0] == "--task-list")))
             {
-                RunStandalone();
+                RunStandalone(args.Length == 1 && args[0] == "--task-list" ? "tasks" : "");
                 return;
             }
             uint hostId;
@@ -70,7 +70,7 @@ namespace ArcFlow.Settings
             }
         }
 
-        private static void RunStandalone()
+        private static void RunStandalone(string initialPage)
         {
             var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
             var iniPath = ArcFlow.Core.Util.PathUtil.ConfigPath(appDir);
@@ -79,7 +79,7 @@ namespace ArcFlow.Settings
             try
             {
                 var config = ArcFlow.Core.Config.ConfigService.Open(iniPath,
-                    new ArcFlow.Core.Config.ConfigOptions(appDir, true, 174)).Snapshot();
+                    new ArcFlow.Core.Config.ConfigOptions(appDir, true, ArcFlow.Core.ProductInfo.ConfigRevision)).Snapshot();
                 appearance = config.Get("appearance");
                 language = config.Get("language");
             }
@@ -96,7 +96,7 @@ namespace ArcFlow.Settings
             var window = new SettingsWindow(values =>
             {
                 if (host != null) host.HandleUiMessage(values);
-            }, "");
+            }, initialPage);
             host = new SettingsStandaloneHost(appDir, values =>
             {
                 if (window.Dispatcher.CheckAccess()) window.Receive(values);

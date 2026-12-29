@@ -779,7 +779,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(out13);
             var res13 = Path.Combine(tmpDir, "r13.json");
             r = RunProcess(exe, appDir, "x", "--output=" + out13, "--notify=off", "--open-folder=off", "--result=" + res13, Path.Combine(splitFx, "part.part2.rar"));
-            Check("x split rar5 from second part", r.Exit == 0 && File.Exists(Path.Combine(out13, "data.bin")) && new FileInfo(Path.Combine(out13, "data.bin")).Length == 5000 && r.Out.Contains("part.part1.rar") && !r.Out.Contains("\"sources\":[\"" + Path.Combine(splitFx, "part.part2.rar").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
+            Check("x split rar5 from second part", r.Exit == 0 && File.Exists(Path.Combine(out13, "data.bin")) && new FileInfo(Path.Combine(out13, "data.bin")).Length == 5000 && r.Out.Contains("part.part1.rar") && r.Out.Contains("\"first\":\"" + Path.Combine(splitFx, "part.part1.rar").Replace("\\", "\\\\") + "\"") && r.Out.Contains("\"sources\":[\"" + Path.Combine(splitFx, "part.part2.rar").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
             var missDir = Path.Combine(tmpDir, "miss-split");
             Directory.CreateDirectory(missDir);
             File.Copy(Path.Combine(splitFx, "part.part1.rar"), Path.Combine(missDir, "part.part1.rar"));
@@ -822,7 +822,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(out19);
             Directory.CreateDirectory(copy19);
             r = RunProcess(exe, appDir, "x", "--output=" + out19, "--notify=off", "--open-folder=off", "--nested=off", "--copy-to=" + copy19, "--result=" + Path.Combine(tmpDir, "r19.json"), Path.Combine(fx, "nested.zip"));
-            Check("x copy skips archive-like", r.Exit == 0 && File.Exists(Path.Combine(out19, "inner.zip")) && !File.Exists(Path.Combine(copy19, "inner.zip")) && r.Out.Contains("\"copies\":[]") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out19, "inner.zip").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
+            Check("x copy skips archive-like", r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && r.Out.Contains("\"skips\":[{") && File.Exists(Path.Combine(out19, "inner.zip")) && !File.Exists(Path.Combine(copy19, "inner.zip")) && r.Out.Contains("\"copies\":[]") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out19, "inner.zip").Replace("\\", "\\\\") + "\"]"), "exit=" + r.Exit + " out=" + r.Out);
 
             // Recycle behavior is tested by ExtractionTests with an injected recorder.
 
@@ -2189,11 +2189,11 @@ namespace ArcFlow.Tests
             var pendingAfter = WatchVolumes.Load(service.Store);
             Check("watch pending cleared after completion", !pendingAfter.Entries.Any(e => e.First == splitFirst));
 
-            // Leftover .解压中 recovery.
+            // An unregistered suffix alone is not permission to rename a user's file.
             var residue = Path.Combine(wd, "recover.zip.解压中");
             File.Copy(Path.Combine(fx, "sample.zip"), residue);
             r = service.ScanOnce(t0.AddSeconds(40));
-            Check("watch recovers in-progress residue", r.Recovered.Contains(Path.Combine(wd, "recover.zip")) && File.Exists(Path.Combine(wd, "recover.zip")) && !File.Exists(residue));
+            Check("watch preserves unregistered residue", !r.Recovered.Contains(Path.Combine(wd, "recover.zip")) && !File.Exists(Path.Combine(wd, "recover.zip")) && File.Exists(residue));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

@@ -18,6 +18,8 @@ namespace ArcFlow.Core.Extraction
     {
         public ConfigSnapshot Config;
         public string SourcePath = "";
+        // The actual user selection, before reducing a set to the first volume.
+        public List<string> SelectedSources = new List<string>();
         public string OutputDir = "";
         public string Layout = "smart";
         public string FolderName = "";
@@ -54,6 +56,7 @@ namespace ArcFlow.Core.Extraction
         internal ExtractionRequest Snapshot()
         {
             var copy = (ExtractionRequest)MemberwiseClone();
+            copy.SelectedSources = new List<string>(SelectedSources ?? new List<string>());
             copy.Excludes = new List<string>(Excludes ?? new List<string>());
             copy.RenameExt = new Dictionary<string, string>(RenameExt ?? new Dictionary<string, string>(), StringComparer.Ordinal);
             copy.LogOptions = new List<string>(LogOptions ?? new List<string>());
@@ -725,16 +728,19 @@ namespace ArcFlow.Core.Extraction
         private static void MojibakeAutoDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.Check();
+            var renamed = 0;
             foreach (var item in MojibakeService.BuildMojibakePlan(ctx.Result.LocalOutputs))
-                if (!ctx.OmitIntermediate(item.Old)) ctx.Rename(item.Old, item.New);
+                if (!ctx.OmitIntermediate(item.Old) && ctx.Rename(item.Old, item.New) != item.Old) renamed++;
+            if (renamed > 0) ctx.AddStep("自动还原乱码文件名: " + renamed + " 项");
         }
 
         private static void FrameSetupDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.Check();
             if (!frame.Group.Members.All(m => m.Matches())) { ctx.FailFrame(frame, "解压前分卷成员发生变化"); return; }
-            frame.TmpRoot = OutputCommit.Temporary(ctx.Result.TempRoot);
-            frame.TmpDir = OutputCommit.Temporary(frame.TmpRoot);
+            // The task root is already reserved. Keep per-frame paths short for MAX_PATH.
+            frame.TmpRoot = OutputCommit.Reserve(Path.Combine(ctx.Result.TempRoot, Path.GetRandomFileName()), false);
+            frame.TmpDir = OutputCommit.Reserve(Path.Combine(frame.TmpRoot, "x"), false);
         }
 
         private static void ArchiveScanDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
@@ -799,6 +805,11 @@ namespace ArcFlow.Core.Extraction
         {
             ctx.Check();
             var run = ctx.Run(exe, args, ctx.IsCancelled);
+            // 7-Zip also returns 255 on EOF at the password prompt when reading
+            // encrypted headers. Only the read-only probe may report this as input required.
+            ctx.Check();
+            if (run.Started && !run.Cancelled && run.ExitCode == 255 && args.StartsWith("l ", StringComparison.Ordinal)
+                && Regex.IsMatch(run.Output + "\n" + run.Diagnostics, @"(?im)^\s*Enter password\b")) return run;
             if (SevenZipRunner.Classify(run) == AttemptKind.Cancelled)
             {
                 ctx.Cancelled = true;
