@@ -1,4 +1,4 @@
-﻿# Settings reads shell state. This opt-in suite must run on a disposable interactive Windows VM.
+# Settings reads shell state. This opt-in suite must run on a disposable interactive Windows VM.
 param([string]$Artifacts = '', [switch]$IsolatedDesktop, [switch]$Strict)
 $ErrorActionPreference = 'Stop'
 if (!$IsolatedDesktop) { throw 'Use -IsolatedDesktop only in a disposable Windows VM with a separate user profile.' }
@@ -102,10 +102,27 @@ try {
         if ($line -and $line.Line -match '=1$') { $saved = $true; break }
     }
     if (!$saved) { throw '设置未写入 ArcFlow.ini' }
-    $taskNavCond = New-Object System.Windows.Automation.PropertyCondition(
+    $taskQuickCond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::NameProperty, '打开任务列表')
+    $taskQuicks = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $taskQuickCond)
+    if ($taskQuicks.Count -ne 1) { throw "主页快速访问「任务列表」块应只有 1 个，实际 $($taskQuicks.Count) 个" }
+    $pipeQuickCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, '打开流水线')
+    $pipeQuick = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $pipeQuickCond)
+    if (!$pipeQuick) { throw '找不到主页快速访问「打开流水线」按钮' }
+    $pipeQuick.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 700
+    $flowTabCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, '解压流水线')
+    if (!$win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $flowTabCond)) { throw '主页「打开流水线」未进入流水线页' }
+    $taskNavCond = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, '任务列表')))
     $taskNav = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $taskNavCond)
-    if (!$taskNav) { throw '找不到「打开任务列表」按钮' }
+    if (!$taskNav) { throw '找不到侧栏「任务列表」按钮' }
     $taskNav.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 700
     $rowCond = New-Object System.Windows.Automation.PropertyCondition(

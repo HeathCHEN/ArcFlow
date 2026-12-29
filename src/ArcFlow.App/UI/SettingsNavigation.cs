@@ -236,7 +236,7 @@ namespace ArcFlow.Settings
 
             var quickLinks = new UniformGrid { Columns = 3, Margin = new Thickness(6, 2, 6, 8) };
             var shortcuts = pages.Where(page => !page.IsSidebarFooter).GroupBy(page => page.Group)
-                .Select(group => group.First()).Concat(pages.Where(page => page.Title == "密码库" || page.Title == TaskPageTitle));
+                .Select(group => group.First()).Concat(pages.Where(page => page.Title == "密码库" || page.Title == "流水线"));
             foreach (var page in shortcuts)
             {
                 var tile = new StackPanel();
