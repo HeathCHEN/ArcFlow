@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
@@ -22,6 +23,7 @@ namespace ArcFlow.Core.Extraction
         public string FolderName = "";
         public string Password = "";
         public string SevenZipExe = "";
+        // Compatibility only. Headless extraction never launches the GUI executable.
         public string SevenZipGExe = "";
         public VaultCredential Credential;
         public bool Nesting;
@@ -40,6 +42,23 @@ namespace ArcFlow.Core.Extraction
         public Dictionary<string, string> RenameExt = new Dictionary<string, string>(StringComparer.Ordinal);
         public List<string> LogOptions = new List<string>();
         public Func<bool> Cancel;
+        public CancellationToken Cancellation;
+        public string CodePage = "";
+        public string AsExt = "";
+        public bool? Precheck;
+        public bool? EmbeddedAuto;
+        public bool NonBlocking;
+        public Func<bool> CanRecycle;
+        public Action<PipelineProgress> Progress;
+
+        internal ExtractionRequest Snapshot()
+        {
+            var copy = (ExtractionRequest)MemberwiseClone();
+            copy.Excludes = new List<string>(Excludes ?? new List<string>());
+            copy.RenameExt = new Dictionary<string, string>(RenameExt ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+            copy.LogOptions = new List<string>(LogOptions ?? new List<string>());
+            return copy;
+        }
     }
 
     public sealed class CopyRecord
@@ -57,6 +76,10 @@ namespace ArcFlow.Core.Extraction
     public sealed class ExtractionResult
     {
         public bool Success;
+        public bool Busy;
+        public bool Cancelled;
+        public int EngineExitCode = -1;
+        public List<ExtractionIssue> Skips = new List<ExtractionIssue>();
         public string Status = "failed";
         public List<string> Outputs = new List<string>();
         public List<string> LocalOutputs = new List<string>();
@@ -82,6 +105,11 @@ namespace ArcFlow.Core.Extraction
         public string TmpRoot = "";
         public string DisplayPath = "";
         public bool ExtractSucceeded;
+        internal bool Placed;
+        internal SourceGroup Group;
+        internal string Input;
+        internal string EngineOptions = "";
+        internal bool IsVolume { get { return Group != null && Group.IsVolume; } }
         public int ExitCode = -1;
         public string ExtractedPassword = "";
         public string FailReason = "";
@@ -94,6 +122,7 @@ namespace ArcFlow.Core.Extraction
         public int NestingDepth;
         public string OutputsPlanMode = "";
         public List<string> OutputsPlanItems = new List<string>();
+        // Compatibility mirrors for callers inspecting legacy frame state.
         public string PrimaryOutput = "";
         public bool PrimaryOutputIsDir;
         public bool PrimarySingle;
@@ -112,11 +141,23 @@ namespace ArcFlow.Core.Extraction
         public readonly ExtractionRequest Request;
         public readonly ConfigSnapshot Config;
         public readonly ExtractionResult Result;
+        // Legacy context fields retained for existing DLL consumers. New runs use
+        // the injected execution delegate and the batch-owned recycle plan.
         public readonly SevenZipRunner Runner = new SevenZipRunner();
         public PasswordSession Passwords;
         public readonly HashSet<string> KeepOutputNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public readonly List<string> PendingDeleteSources = new List<string>();
+        internal EngineRun Run = SevenZipRunner.RunEngine;
         internal Action<string> Recycle = ExtractionService.Recycle;
+        internal readonly List<FileStamp> Intermediate = new List<FileStamp>();
+        internal readonly List<FileStamp> Copied = new List<FileStamp>();
+        internal readonly List<FileStamp> Products = new List<FileStamp>();
+        internal readonly List<string> Rules = new List<string>();
+        internal readonly NestingMode Nesting;
+        internal readonly SourcePolicy Policy;
+        internal SourceGroup Root;
+        internal bool Committed;
+        internal bool AutoDetect { get { return Request.EmbeddedAuto ?? Config.GetBool("embeddedAuto", true); } }
         public bool CopyFailed;
         public bool CopySkipped;
         public bool Cancelled;
@@ -127,6 +168,49 @@ namespace ArcFlow.Core.Extraction
             Config = request.Config;
             Result = new ExtractionResult();
             Result.Sources.Add(request.SourcePath);
+            Nesting = (request.Nesting ? NestingMode.Single : NestingMode.Off)
+                | (request.NestingMuilt ? NestingMode.Top : NestingMode.Off);
+            Policy = request.DelSource ? SourcePolicy.Recycle :
+                request.DelWhenHasPass ? SourcePolicy.IfPassword : SourcePolicy.Keep;
+        }
+
+        internal bool IsCancelled()
+        {
+            if (!Cancelled)
+                Cancelled = Request.Cancellation.IsCancellationRequested || (Request.Cancel != null && Request.Cancel());
+            return Cancelled;
+        }
+
+        internal void Check() { OutputCommit.Check(IsCancelled); }
+
+        internal void FailFrame(ExtractionFrameContext frame, string reason)
+        {
+            frame.Stop = true;
+            frame.FailReason = reason;
+            Result.ExitCode = 1;
+            AddFailure(frame.Archive, reason);
+        }
+
+        internal void Skip(string path, string message)
+        {
+            Result.Skips.Add(new ExtractionIssue { Path = path, Message = message });
+            AddStep(message + "：" + path);
+        }
+
+        internal void Finish()
+        {
+            Result.LocalOutputs.RemoveAll(p => !OutputCommit.Exists(p));
+            Result.Outputs.RemoveAll(p => !OutputCommit.Exists(p));
+            Result.Copies.RemoveAll(r => !OutputCommit.Exists(r.Path));
+            foreach (var local in Result.LocalOutputs)
+                if (!Result.Copies.Any(c => OutputCommit.Same(c.Source, local)) && !Result.Outputs.Contains(local)) Result.Outputs.Add(local);
+            Result.Cancelled = Cancelled;
+            Result.Success = Committed && !Cancelled && Result.Errors.Count == 0 && Result.Skips.Count == 0;
+            Result.Status = Cancelled ? "cancelled" : Result.Success ? "ok" :
+                Result.Outputs.Count > 0 ? "partial" : Result.Errors.Count > 0 ? "failed" : "skipped";
+            Result.ExitCode = Result.Success ? 0 : 1;
+            Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+            Result.DurationMs = (long)((Result.EndQpc - Result.StartQpc) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
         }
 
         public void AddStep(string step)
@@ -178,225 +262,109 @@ namespace ArcFlow.Core.Extraction
             };
         }
 
-        private void ApplyDeleteExp(string dir, List<string> patterns)
+        internal void PrepareRules()
         {
-            if (patterns == null || patterns.Count == 0) return;
-            try
+            var rules = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (Request.RulesOn)
             {
-                foreach (var item in Directory.GetFileSystemEntries(dir))
+                foreach (var ext in Config.GetList("excludeExt"))
+                    if (!String.IsNullOrWhiteSpace(ext)) rules.Add("*." + ext.Trim().TrimStart('.'));
+                foreach (var name in Config.GetList("excludeName"))
+                    if (!String.IsNullOrEmpty(name)) rules.Add("*" + name + "*");
+            }
+            foreach (var option in Request.Excludes)
+            {
+                if (String.IsNullOrEmpty(option)) continue;
+                var prefix = option.StartsWith("-xr!", StringComparison.OrdinalIgnoreCase) ? 4 :
+                    option.StartsWith("-x!", StringComparison.OrdinalIgnoreCase) ? 3 : 0;
+                if (prefix == 0 || option.Length == prefix) throw new ArgumentException("不支持的排除规则：" + option);
+                rules.Add(option.Substring(prefix));
+            }
+            foreach (var pattern in rules)
+            {
+                if (pattern.IndexOfAny(new[] { '\\', '/', ':', '\0', '\r', '\n', '"' }) >= 0)
+                    throw new ArgumentException("无效的排除规则：" + pattern);
+                Rules.Add(pattern);
+            }
+        }
+
+        private void Filter(string dir, List<Regex> filters, ExtractionFrameContext frame)
+        {
+            foreach (var item in Directory.GetFileSystemEntries(dir))
+            {
+                Check();
+                var name = Path.GetFileName(item);
+                if (filters.Any(rule => rule.IsMatch(name)))
                 {
-                    var name = Path.GetFileName(item);
-                    var matched = false;
-                    foreach (var pattern in patterns)
-                    {
-                        if (string.IsNullOrEmpty(pattern)) continue;
-                        try { if (Regex.IsMatch(name, pattern)) { matched = true; break; } }
-                        catch { }
-                    }
-                    if (matched)
-                    {
-                        try
-                        {
-                            if (Directory.Exists(item)) Directory.Delete(item, true);
-                            else File.Delete(item);
-                            AddStep("删除: " + item + "（匹配 deleteExp）");
-                        }
-                        catch { }
-                    }
-                    else if (Directory.Exists(item)) ApplyDeleteExp(item, patterns);
+                    if (Directory.Exists(item)) Directory.Delete(item, true);
+                    else File.Delete(item);
+                    AddStep("按规则排除: " + item);
+                }
+                else if (Directory.Exists(item))
+                {
+                    Filter(item, filters, frame);
+                    if (Directory.GetFileSystemEntries(item).Length == 0) Directory.Delete(item);
+                }
+                else
+                {
+                    frame.FileCount++;
+                    frame.LastFile = item;
+                    frame.TotalBytes = checked(frame.TotalBytes + new FileInfo(item).Length);
                 }
             }
-            catch { }
         }
 
         public void PrepareOutputPlan(ExtractionFrameContext frame)
         {
+            OutputCommit.CheckTree(frame.TmpDir, IsCancelled);
+            var filters = Rules.Select(p => new Regex("^" + Regex.Escape(p).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))).ToList();
             if (Request.RulesOn)
-                ApplyDeleteExp(frame.TmpDir, Config.GetList("deleteExp"));
-            CleanEmptyFolders(frame.TmpDir);
+                foreach (var pattern in Config.GetList("deleteExp"))
+                    if (pattern != "") filters.Add(new Regex(pattern, RegexOptions.None, TimeSpan.FromSeconds(1)));
+            frame.FileCount = 0;
+            frame.LastFile = "";
+            frame.TotalBytes = 0;
+            Filter(frame.TmpDir, filters, frame);
             var top = Directory.GetFileSystemEntries(frame.TmpDir);
             Array.Sort(top, StringComparer.OrdinalIgnoreCase);
             frame.TopLevelCount = top.Length;
             frame.LastTopLevel = top.Length > 0 ? top[top.Length - 1] : "";
-            frame.FileCount = 0;
-            frame.LastFile = "";
-            long totalBytes = 0;
-            foreach (var path in top)
-            {
-                if (Directory.Exists(path))
-                {
-                    foreach (var file in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
-                    {
-                        if (frame.FileCount < 2)
-                        {
-                            frame.FileCount++;
-                            frame.LastFile = file;
-                        }
-                        try { totalBytes += new FileInfo(file).Length; } catch { }
-                    }
-                }
-                else
-                {
-                    if (frame.FileCount < 2)
-                    {
-                        frame.FileCount++;
-                        frame.LastFile = path;
-                    }
-                    try { totalBytes += new FileInfo(path).Length; } catch { }
-                }
-            }
-            frame.TotalBytes = totalBytes;
         }
 
         public void CleanEmptyFolders(string dir)
         {
-            try
-            {
-                foreach (var sub in Directory.GetDirectories(dir))
-                {
-                    CleanEmptyFolders(sub);
-                    try
-                    {
-                        if (Directory.GetFileSystemEntries(sub).Length == 0) Directory.Delete(sub);
-                    }
-                    catch { }
-                }
-            }
-            catch { }
+            OutputCommit.CheckTree(dir, IsCancelled);
+            Filter(dir, new List<Regex>(), new ExtractionFrameContext());
         }
 
+        // Compatibility adapters. Layout and preview use the typed commit result directly.
         public string PathDupl(string path, bool isDir)
         {
-            if (!File.Exists(path) && !Directory.Exists(path)) return path;
-            var dir = Path.GetDirectoryName(path) ?? "";
-            var ext = Path.GetExtension(path);
-            var nameNoExt = Path.GetFileNameWithoutExtension(path);
-            if (isDir && ext != "") nameNoExt = Path.GetFileName(path);
-            var useExt = (isDir || string.IsNullOrEmpty(ext)) ? "" : ext;
-            var i = 1;
-            var candidate = path;
-            while (File.Exists(candidate) || Directory.Exists(candidate))
+            for (var i = 0; i < OutputCommit.Limit; i++)
             {
-                candidate = Path.Combine(dir, nameNoExt + "_" + i + useExt);
-                i++;
+                var candidate = OutputCommit.Name(path, isDir, i);
+                if (!OutputCommit.Exists(candidate)) return candidate;
             }
-            return candidate;
+            throw OutputCommit.Exhausted(path);
         }
 
         public string CreateNumberedFolder(string basePath)
         {
-            var i = 1;
-            var path = basePath;
-            while (true)
-            {
-                if (Directory.Exists(path) || File.Exists(path))
-                {
-                    path = basePath + "_" + i;
-                    i++;
-                    continue;
-                }
-                try
-                {
-                    Directory.CreateDirectory(path);
-                    return path;
-                }
-                catch (IOException)
-                {
-                    path = basePath + "_" + i;
-                    i++;
-                }
-                catch { return ""; }
-            }
+            return OutputCommit.Reserve(basePath, true);
         }
 
         public string MoveDirectItem(string source, string destination)
         {
-            var isDir = Directory.Exists(source);
-            if (isDir)
-            {
-                var reserved = CreateNumberedFolder(destination);
-                if (reserved == "") return source;
-                var moved = MoveItem(source, reserved, true, true);
-                if (moved == source)
-                {
-                    try { Directory.Delete(reserved, false); } catch { }
-                }
-                return moved;
-            }
-            var attempt = 0;
-            while (attempt < 100)
-            {
-                var target = PathDupl(destination, false);
-                try
-                {
-                    File.Move(source, target);
-                    return target;
-                }
-                catch
-                {
-                    if (!File.Exists(target)) return source;
-                    attempt++;
-                }
-            }
-            return source;
+            return MoveItem(source, destination, Directory.Exists(source), false);
         }
 
         public string MoveItem(string source, string dest, bool isDir, bool reservedDirectory)
         {
-            try
-            {
-                var oPath = reservedDirectory ? dest : PathDupl(dest, isDir);
-                if (isDir)
-                {
-                    if (string.Equals(Path.GetFullPath(source).TrimEnd('\\'), Path.GetFullPath(oPath).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-                        return source;
-                    if (Directory.Exists(oPath))
-                    {
-                        CopyDirectoryContents(source, oPath);
-                        try { Directory.Delete(source, true); } catch { return source; }
-                    }
-                    else
-                    {
-                        var parent = Path.GetDirectoryName(oPath);
-                        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                        try { Directory.Move(source, oPath); }
-                        catch
-                        {
-                            CopyDirectoryContents(source, oPath);
-                            try { Directory.Delete(source, true); } catch { return source; }
-                        }
-                    }
-                }
-                else
-                {
-                    if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(oPath), StringComparison.OrdinalIgnoreCase)) return source;
-                    var parent = Path.GetDirectoryName(oPath);
-                    if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                    if (File.Exists(oPath)) File.Delete(oPath);
-                    File.Move(source, oPath);
-                }
-                AddStep("移动: " + oPath);
-                return oPath;
-            }
-            catch { return source; }
-        }
-
-        private static void CopyDirectoryContents(string source, string target)
-        {
-            if (!Directory.Exists(target)) Directory.CreateDirectory(target);
-            foreach (var dir in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
-            {
-                var rel = dir.Substring(source.Length).TrimStart('\\');
-                Directory.CreateDirectory(Path.Combine(target, rel));
-            }
-            foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
-            {
-                var rel = file.Substring(source.Length).TrimStart('\\');
-                var dest = Path.Combine(target, rel);
-                var parent = Path.GetDirectoryName(dest);
-                if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                File.Copy(file, dest, true);
-            }
+            var outcome = OutputCommit.Move(source, dest, IsCancelled);
+            if (outcome.Kind != MoveKind.Failed) return outcome.Destination;
+            AddFailure(source, dest + " / " + outcome.Reason);
+            return source;
         }
 
         public string ArchiveOutputFolderName(string archivePath, string layout, string customName)
@@ -408,123 +376,85 @@ namespace ArcFlow.Core.Extraction
             return name != "" ? name : archiveName;
         }
 
-        public List<string> MoveDirectOutputs(string frameArchive, string tempFolder, string targetDir)
+        internal string Publish(ExtractionFrameContext frame, string source, string destination)
         {
-            var moved = new List<string>();
-            var items = Directory.GetFileSystemEntries(tempFolder);
-            Array.Sort(items, StringComparer.OrdinalIgnoreCase);
-            foreach (var source in items)
+            MoveOutcome result;
+            try { result = OutputCommit.Move(source, destination, IsCancelled); }
+            catch (PublishedCopyException ex)
             {
-                var name = Path.GetFileName(source);
-                var destination = Path.Combine(targetDir, name);
-                var result = MoveDirectItem(source, destination);
-                if (string.Equals(result, source, StringComparison.OrdinalIgnoreCase))
-                {
-                    AddFailure(frameArchive, "无法移动解压结果：" + name);
-                    continue;
-                }
-                AddStep("移动: " + result);
-                AddOutput(result);
-                moved.Add(result);
+                AddOutput(ex.Published);
+                FailFrame(frame, ex.Message);
+                return null;
             }
-            try { if (Directory.Exists(tempFolder)) Directory.Delete(tempFolder, true); } catch { }
-            return moved;
+            if (result.Kind == MoveKind.Failed || result.Kind == MoveKind.SamePath)
+            {
+                FailFrame(frame, "无法提交解压结果：" + destination + " / " + result.Reason);
+                return null;
+            }
+            AddOutput(result.Destination);
+            AddStep("移动: " + result.Destination);
+            return result.Destination;
         }
 
-        public void PlaceSmart(ExtractionFrameContext frame)
+        public List<string> MoveDirectOutputs(string frameArchive, string tempFolder, string targetDir)
         {
-            var single = frame.TopLevelCount == 1 || frame.FileCount == 1;
-            if (!single)
-            {
-                var moved = MoveDirectOutputs(frame.Archive, frame.TmpDir, frame.OutputDir);
-                frame.OutputsPlanMode = "direct";
-                frame.OutputsPlanItems = moved;
-                return;
-            }
-            var source = frame.FileCount == frame.TopLevelCount ? frame.LastFile : frame.LastTopLevel;
-            if (string.IsNullOrEmpty(source)) return;
-            var isDir = Directory.Exists(source);
-            var name = Path.GetFileName(source);
-            var dest = Path.Combine(frame.OutputDir, name);
-            var outFile = MoveItem(source, dest, isDir, false);
-            if (string.Equals(outFile, source, StringComparison.OrdinalIgnoreCase))
-            {
-                frame.Stop = true;
-                frame.FailReason = "无法把解压结果移动到目标文件夹（可能权限不足、路径过长或目标被占用）";
-                Result.ExitCode = -1;
-                AddFailure(frame.Archive, frame.FailReason);
-                return;
-            }
-            AddOutput(outFile);
-            frame.PrimaryOutput = outFile;
-            frame.PrimaryOutputIsDir = isDir;
-            frame.PrimarySingle = true;
-            frame.OutputsPlanMode = "primary";
-            frame.OutputsPlanItems = new List<string> { outFile };
+            var frame = new ExtractionFrameContext { Archive = frameArchive, TmpDir = tempFolder, OutputDir = targetDir };
+            PlaceDirect(frame);
+            return frame.OutputsPlanItems;
         }
 
         public void PlaceDirect(ExtractionFrameContext frame)
         {
-            var moved = MoveDirectOutputs(frame.Archive, frame.TmpDir, frame.OutputDir);
+            var items = Directory.GetFileSystemEntries(frame.TmpDir);
+            Array.Sort(items, StringComparer.OrdinalIgnoreCase);
             frame.OutputsPlanMode = "direct";
-            frame.OutputsPlanItems = moved;
+            foreach (var item in items)
+            {
+                var placed = Publish(frame, item, Path.Combine(frame.OutputDir, Path.GetFileName(item)));
+                if (placed == null) return;
+                frame.OutputsPlanItems.Add(placed);
+            }
+            frame.Placed = items.Length > 0;
+        }
+
+        private void PlacePrimary(ExtractionFrameContext frame, string source, string destination)
+        {
+            var placed = Publish(frame, source, destination);
+            if (placed == null) return;
+            frame.Placed = true;
+            frame.PrimaryOutput = placed;
+            frame.PrimaryOutputIsDir = Directory.Exists(placed);
+            frame.PrimarySingle = frame.TopLevelCount == 1;
+            frame.OutputsPlanMode = "primary";
+            frame.OutputsPlanItems = new List<string> { placed };
+        }
+
+        public void PlaceSmart(ExtractionFrameContext frame)
+        {
+            if (frame.TopLevelCount != 1) { PlaceDirect(frame); return; }
+            var source = frame.FileCount == 1 ? frame.LastFile : frame.LastTopLevel;
+            PlacePrimary(frame, source, Path.Combine(frame.OutputDir, Path.GetFileName(source)));
         }
 
         public void PlaceFolder(ExtractionFrameContext frame)
         {
-            var folderName = ArchiveOutputFolderName(frame.DisplayPath, Request.Layout, Request.FolderName);
-            var archiveFolder = CreateNumberedFolder(Path.Combine(frame.OutputDir, folderName));
-            if (archiveFolder == "")
+            var name = ArchiveOutputFolderName(frame.DisplayPath, Request.Layout, Request.FolderName);
+            if (String.IsNullOrEmpty(name) || !ValidOutputName(name)) { FailFrame(frame, "无效的目标目录名：" + name); return; }
+            var folder = Path.Combine(frame.OutputDir, name);
+            if (frame.TopLevelCount == 1)
             {
-                frame.Stop = true;
-                frame.FailReason = "无法创建同名文件夹：" + frame.OutputDir;
-                Result.ExitCode = -1;
-                AddFailure(frame.Archive, frame.FailReason);
-                return;
-            }
-            var single = frame.TopLevelCount == 1 || frame.FileCount == 1;
-            string source;
-            bool isDir;
-            string outFile;
-            if (single)
-            {
-                source = frame.FileCount == frame.TopLevelCount ? frame.LastFile : frame.LastTopLevel;
-                isDir = Directory.Exists(source);
-                var dest = Path.Combine(archiveFolder, Path.GetFileName(source));
-                outFile = MoveItem(source, dest, isDir, false);
-                if (string.Equals(outFile, source, StringComparison.OrdinalIgnoreCase))
-                {
-                    try { Directory.Delete(archiveFolder, false); } catch { }
-                    frame.Stop = true;
-                    frame.FailReason = "无法把解压结果移动到目标文件夹（可能权限不足、路径过长或目标被占用）";
-                    Result.ExitCode = -1;
-                    AddFailure(frame.Archive, frame.FailReason);
-                    return;
-                }
+                folder = CreateNumberedFolder(folder);
+                AddOutput(folder);
+                var source = frame.FileCount == 1 ? frame.LastFile : frame.LastTopLevel;
+                PlacePrimary(frame, source, Path.Combine(folder, Path.GetFileName(source)));
             }
             else
             {
-                source = frame.TmpDir;
-                isDir = true;
-                outFile = MoveItem(source, archiveFolder, true, true);
-                if (string.Equals(outFile, source, StringComparison.OrdinalIgnoreCase))
-                {
-                    try { Directory.Delete(archiveFolder, false); } catch { }
-                    frame.Stop = true;
-                    frame.FailReason = "无法把解压结果移动到目标文件夹（可能权限不足、路径过长或目标被占用）";
-                    Result.ExitCode = -1;
-                    AddFailure(frame.Archive, frame.FailReason);
-                    return;
-                }
+                PlacePrimary(frame, frame.TmpDir, folder);
+                if (!frame.Placed) return;
+                folder = frame.PrimaryOutput;
             }
-            AddStep("移动: " + archiveFolder);
-            AddOutput(archiveFolder);
-            KeepOutputNames.Add(Path.GetFullPath(archiveFolder).TrimEnd('\\'));
-            frame.PrimaryOutput = outFile;
-            frame.PrimaryOutputIsDir = isDir;
-            frame.PrimarySingle = single;
-            frame.OutputsPlanMode = "primary";
-            frame.OutputsPlanItems = new List<string> { outFile };
+            KeepOutputNames.Add(Path.GetFullPath(folder).TrimEnd('\\'));
         }
 
         private static bool ValidOutputName(string name)
@@ -579,37 +509,28 @@ namespace ArcFlow.Core.Extraction
                 if (kv.Key != "" && name.IndexOf(kv.Key, StringComparison.Ordinal) >= 0)
                     name = name.Replace(kv.Key, kv.Value);
             foreach (var kv in renameExp)
-            {
-                try
-                {
-                    if (Regex.IsMatch(name, kv.Key))
-                        name = Regex.Replace(name, kv.Key, kv.Value);
-                }
-                catch { }
-            }
+                name = Regex.Replace(name, kv.Key, kv.Value, RegexOptions.None, TimeSpan.FromSeconds(1));
             return name;
         }
 
         private string RenameFinalOutputItem(string path, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp)
         {
-            if (!File.Exists(path) && !Directory.Exists(path)) return path;
+            Check();
+            if (!OutputCommit.Exists(path)) throw new FileNotFoundException("产物已不存在", path);
+            if (OmitIntermediate(path)) return path;
             var name = Path.GetFileName(path);
             var dir = Path.GetDirectoryName(path) ?? "";
             var isDir = Directory.Exists(path);
             var newName = RenameOutputName(name, isDir, ArchiveDetect.IsArchiveFile(path), renameExt, renameName, renameExp);
-            if (newName == "" || newName == name || !ValidOutputName(newName)) return path;
+            if (newName == name) return path;
+            if (newName == "" || !ValidOutputName(newName))
+            {
+                Skip(path, "改名目标无效，保留原名");
+                return path;
+            }
             var dest = Path.Combine(dir, newName);
             if (string.Equals(Path.GetFullPath(dest), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) return path;
-            if (File.Exists(dest) || Directory.Exists(dest)) dest = PathDupl(dest, isDir);
-            if (string.Equals(Path.GetFullPath(dest), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) return path;
-            try
-            {
-                if (isDir) Directory.Move(path, dest);
-                else File.Move(path, dest);
-            }
-            catch { return path; }
-            AddStep("按规则改名: " + path + " -> " + dest);
-            return dest;
+            return Rename(path, dest);
         }
 
         private string RenameFinalOutputTree(string path, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp, bool skipSelf)
@@ -617,12 +538,7 @@ namespace ArcFlow.Core.Extraction
             if (!File.Exists(path) && !Directory.Exists(path)) return path;
             if (Directory.Exists(path))
             {
-                try
-                {
-                    var attrs = File.GetAttributes(path);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0) return path;
-                }
-                catch { }
+                if (IsReparsePoint(path)) throw new IOException("不支持重解析点：" + path);
                 var items = Directory.GetFileSystemEntries(path);
                 Array.Sort(items, StringComparer.OrdinalIgnoreCase);
                 foreach (var item in items)
@@ -634,8 +550,7 @@ namespace ArcFlow.Core.Extraction
 
         private static bool IsReparsePoint(string path)
         {
-            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-            catch { return false; }
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
         }
 
         private bool IsArchiveLikeOutput(string path)
@@ -646,640 +561,405 @@ namespace ArcFlow.Core.Extraction
             return ArchiveDetect.IsArchiveFile(path);
         }
 
-        public void CopyOutputsToTarget()
+        internal bool OmitIntermediate(string path)
         {
-            if (!Request.CopyTo) return;
-            if (string.IsNullOrEmpty(Request.CopyToDir))
-            {
-                if (Result.Outputs.Count > 0) AddFailure("", "已启用复制到文件夹，但目标文件夹为空");
-                return;
-            }
-            var destRoot = Request.CopyToDir;
-            if (!Regex.IsMatch(destRoot, "(?i)^[a-z]:\\\\$")) destRoot = destRoot.TrimEnd('\\');
-            var localOutputs = new List<string>(Result.Outputs);
-            var pending = new List<string>();
-            foreach (var src in Result.Outputs)
-            {
-                if (!File.Exists(src) && !Directory.Exists(src)) continue;
-                if (Directory.Exists(src) && (destRoot.TrimEnd('\\') + "\\").StartsWith(src.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
-                {
-                    AddFailure(src, "复制目标文件夹位于源文件夹内部，已跳过复制");
-                    continue;
-                }
-                pending.Add(src);
-            }
-            if (pending.Count == 0) return;
-            var filtered = new List<string>();
-            foreach (var src in pending)
-            {
-                if (IsReparsePoint(src)) AddFailure(src, "复制源包含重解析点，已跳过");
-                else filtered.Add(src);
-            }
-            pending = filtered;
-            if (pending.Count == 0) return;
-            var allArchiveLike = true;
-            foreach (var src in pending) if (!IsArchiveLikeOutput(src)) { allArchiveLike = false; break; }
-            if (allArchiveLike && pending.Count > 0)
-            {
-                CopySkipped = true;
-                AddStep("复制确认: 静默模式，结果仍以压缩包为主，已跳过复制");
-                return;
-            }
-            if (!Directory.Exists(destRoot))
-            {
-                try { Directory.CreateDirectory(destRoot); }
-                catch (Exception ex)
-                {
-                    AddStep("复制失败: 无法创建 " + destRoot);
-                    AddFailure(destRoot, "无法创建复制目标文件夹：" + ex.Message);
-                    return;
-                }
-            }
-            var copyFailed = false;
-            var copiedMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var src in pending)
-            {
-                var name = Path.GetFileName(src);
-                if (name == "") continue;
-                var isDir = Directory.Exists(src);
-                var dest = Path.Combine(destRoot, name);
-                if (File.Exists(dest) || Directory.Exists(dest)) dest = PathDupl(dest, isDir);
-                try
-                {
-                    if (isDir)
-                    {
-                        Directory.CreateDirectory(dest);
-                        foreach (var dir in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
-                        {
-                            if (IsReparsePoint(dir)) continue;
-                            var rel = dir.Substring(src.Length).TrimStart('\\');
-                            Directory.CreateDirectory(Path.Combine(dest, rel));
-                        }
-                        foreach (var file in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
-                        {
-                            if (IsReparsePoint(file)) continue;
-                            var rel = file.Substring(src.Length).TrimStart('\\');
-                            var target = Path.Combine(dest, rel);
-                            var parent = Path.GetDirectoryName(target);
-                            if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                            File.Copy(file, target, true);
-                        }
-                    }
-                    else
-                    {
-                        var parent = Path.GetDirectoryName(dest);
-                        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                        File.Copy(src, dest, false);
-                    }
-                    AddStep("复制: " + dest);
-                    Result.Copies.Add(new CopyRecord { Source = src, Path = dest });
-                    copiedMap[src] = dest;
-                }
-                catch (Exception ex)
-                {
-                    copyFailed = true;
-                    CopyFailed = true;
-                    AddStep("复制失败: " + dest + "（" + ex.Message + "）");
-                    AddFailure(src, "复制到指定文件夹失败：" + ex.Message);
-                }
-            }
-            var newOutputs = new List<string>();
-            foreach (var local in localOutputs)
-            {
-                string target;
-                if (copiedMap.TryGetValue(local, out target) && (File.Exists(target) || Directory.Exists(target)))
-                {
-                    if (!newOutputs.Contains(target)) newOutputs.Add(target);
-                }
-                else if (File.Exists(local) || Directory.Exists(local))
-                    newOutputs.Add(local);
-            }
-            Result.Outputs = newOutputs;
-            Result.LocalOutputs = localOutputs;
-            if (Request.DelAfterCopy && !copyFailed)
-            {
-                foreach (var rec in Result.Copies)
-                {
-                    try
-                    {
-                        if (File.Exists(rec.Source))
-                        {
-                            AddStep("复制后删除: " + rec.Source);
-                            Recycle(rec.Source);
-                        }
-                        else if (Directory.Exists(rec.Source))
-                        {
-                            AddStep("复制后删除: " + rec.Source);
-                            Recycle(rec.Source);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        AddFailure(rec.Source, "复制后删除解压产物失败：" + ex.Message);
-                    }
-                }
-            }
+            return Intermediate.Any(stamp => OutputCommit.Same(stamp.Path, path));
+        }
+
+        internal string Rename(string path, string destination)
+        {
+            Check();
+            if (!OutputCommit.Same(Path.GetDirectoryName(path), Path.GetDirectoryName(destination))
+                || !ValidOutputName(Path.GetFileName(destination))) throw new IOException("无效的改名目标：" + destination);
+            var move = OutputCommit.Move(path, destination, IsCancelled);
+            if (move.Kind == MoveKind.SamePath) return path;
+            if (move.Kind != MoveKind.Moved) throw new IOException("改名失败：" + destination + " / " + move.Reason);
+            foreach (var paths in new[] { Result.Outputs, Result.LocalOutputs })
+                for (var i = 0; i < paths.Count; i++)
+                    if (OutputCommit.Same(paths[i], path)) paths[i] = move.Destination;
+            foreach (var stamp in Intermediate)
+                if (OutputCommit.Within(stamp.Path, path)) stamp.Path = move.Destination + stamp.Path.Substring(path.Length);
+            AddStep("改名: " + path + " -> " + move.Destination);
+            return move.Destination;
         }
 
         public void FinalizeOutputRenames()
         {
-            var renameExt = GetRenameMap("renameExt");
-            var renameName = GetRenameMap("renameName");
-            var renameExp = GetRenameMap("renameExp");
-            if (renameExt.Count == 0 && renameName.Count == 0 && renameExp.Count == 0) return;
-            var targets = new List<string>(Result.Outputs);
-            foreach (var src in targets)
+            var ext = GetRenameMap("renameExt");
+            var name = GetRenameMap("renameName");
+            var exp = GetRenameMap("renameExp");
+            if (ext.Count == 0 && name.Count == 0 && exp.Count == 0) return;
+            foreach (var source in Result.LocalOutputs.ToArray())
+                RenameFinalOutputTree(source, ext, name, exp, KeepOutputNames.Contains(Path.GetFullPath(source).TrimEnd('\\')));
+        }
+
+        public void CopyOutputsToTarget()
+        {
+            if (!Request.CopyTo || Result.Errors.Count > 0 || Result.Skips.Count > 0) return;
+            var pending = Result.LocalOutputs.Where(p => !OmitIntermediate(p)).ToList();
+            if (pending.Count > 0 && pending.All(IsArchiveLikeOutput))
             {
-                if (!File.Exists(src) && !Directory.Exists(src)) continue;
-                var oldPath = src;
-                var skipSelf = KeepOutputNames.Contains(Path.GetFullPath(src).TrimEnd('\\'));
-                var newPath = RenameFinalOutputTree(src, renameExt, renameName, renameExp, skipSelf);
-                if (string.Equals(Path.GetFullPath(oldPath), Path.GetFullPath(newPath), StringComparison.OrdinalIgnoreCase)) continue;
-                for (var i = 0; i < Result.Outputs.Count; i++)
-                    if (string.Equals(Path.GetFullPath(Result.Outputs[i]), Path.GetFullPath(oldPath), StringComparison.OrdinalIgnoreCase))
-                        Result.Outputs[i] = newPath;
-                for (var i = 0; i < Result.LocalOutputs.Count; i++)
-                    if (string.Equals(Path.GetFullPath(Result.LocalOutputs[i]), Path.GetFullPath(oldPath), StringComparison.OrdinalIgnoreCase))
-                        Result.LocalOutputs[i] = newPath;
+                CopySkipped = true;
+                foreach (var src in pending) Skip(src, "解压结果仍为压缩包，已跳过复制");
+                return;
             }
-        }
-    }
-
-    public static class ExtractionService
-    {
-        internal static void Recycle(string path)
-        {
-            if (Directory.Exists(path))
-                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-            else
-                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-            if (File.Exists(path) || Directory.Exists(path)) throw new IOException("回收站操作未完成：" + path);
+            CopyItems(pending, Request.CopyToDir, false);
         }
 
-        public static ExtractionResult Extract(ExtractionRequest request)
+        internal void CopyItems(List<string> pending, string target, bool standalone)
         {
-            return Extract(request, Recycle);
-        }
-
-        internal static ExtractionResult Extract(ExtractionRequest request, Action<string> recycle)
-        {
-            if (request == null) throw new ArgumentNullException("request");
-            var ctx = new ExtractionTaskContext(request) { Recycle = recycle };
-            ctx.Passwords = PasswordSession.Create(request.Config, request.Password, request.Credential);
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            ctx.Result.TaskId = Guid.NewGuid().ToString().ToUpperInvariant();
-            ctx.Result.StartTime = DateTime.Now;
-            ctx.Result.StartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
-            ctx.Result.LogOptions = new List<string>(request.LogOptions ?? new List<string>());
+            Check();
+            if (String.IsNullOrWhiteSpace(target) || pending.Count == 0)
+            {
+                AddFailure(target, "复制目标或来源为空");
+                CopyFailed = true;
+                return;
+            }
+            target = Path.GetFullPath(target);
+            OutputCommit.CheckPath(target);
+            // Validate the whole plan before creating even the destination root.
+            foreach (var src in pending)
+            {
+                Check();
+                if (!OutputCommit.Exists(src)) AddFailure(src, "复制源不存在");
+                else if (Directory.Exists(src) && OutputCommit.Within(target, src))
+                    Skip(src, "复制目标文件夹位于源文件夹内部，已跳过复制");
+                else if (IsReparsePoint(src)) Skip(src, "复制源包含重解析点，已跳过复制");
+            }
+            if (Result.Errors.Count > 0 || Result.Skips.Count > 0)
+            {
+                CopyFailed = Result.Errors.Count > 0;
+                CopySkipped = Result.Skips.Count > 0;
+                return;
+            }
+            Directory.CreateDirectory(target);
+            var staged = new List<CopyRecord>();
+            string root = null;
             try
             {
-                if (!File.Exists(request.SourcePath))
+                if (Request.CopyCancelCleanup) root = OutputCommit.Temporary(target);
+                foreach (var src in pending)
                 {
-                    ctx.AddFailure(request.SourcePath, "文件不存在");
-                    ctx.Result.ExitCode = 1;
-                    return ctx.Result;
-                }
-                if (!Directory.Exists(request.OutputDir))
-                {
-                    ctx.AddFailure(request.SourcePath, "输出文件夹不存在：" + request.OutputDir);
-                    ctx.Result.ExitCode = 1;
-                    return ctx.Result;
-                }
-                var effectiveArchive = request.SourcePath;
-                var split = ArchiveDetect.InspectSplit(request.SourcePath);
-                if (split.IsVolume)
-                {
-                    if (!split.Complete)
+                    Check();
+                    var stamp = new FileStamp(src);
+                    var destination = Path.Combine(root ?? target, Path.GetFileName(src));
+                    string copied;
+                    try { copied = OutputCommit.Copy(src, destination, IsCancelled, OmitIntermediate); }
+                    catch (PublishedCopyException ex)
                     {
-                        var failPath = split.FirstExists && !string.IsNullOrEmpty(split.First) ? split.First : request.SourcePath;
-                        ctx.AddFailure(failPath, split.Reason != "" ? split.Reason : "分卷不齐全，停止解压");
-                        ctx.Result.ExitCode = 1;
-                        return ctx.Result;
+                        if (root == null) RegisterCopy(new CopyRecord { Source = src, Path = ex.Published }, standalone);
+                        throw;
                     }
-                    effectiveArchive = split.FirstExists && !string.IsNullOrEmpty(split.First) ? split.First : request.SourcePath;
-                    ctx.Result.Sources.Clear();
-                    ctx.Result.Sources.Add(effectiveArchive);
+                    var rec = new CopyRecord { Source = src, Path = copied };
+                    if (root == null) RegisterCopy(rec, standalone);
+                    else staged.Add(rec);
+                    if (!stamp.Matches()) throw new IOException("复制过程中源已变化：" + src);
+                    Copied.Add(stamp);
                 }
-                var tmpRoot = Path.Combine(Path.GetTempPath(), "SmartZip-" + System.Diagnostics.Process.GetCurrentProcess().Id
-                    + "-" + Environment.TickCount + "-" + new Random().Next(100000, 999999));
-                ctx.Result.TempRoot = tmpRoot;
-                var frame = ctx.NewFrame(effectiveArchive, effectiveArchive, tmpRoot, request.Cancel);
-                frame.Layout = request.Layout ?? "smart";
-                frame.FolderName = request.FolderName ?? "";
-                frame.OutputDir = request.OutputDir;
-                var pipeline = BuildPipeline();
-                pipeline.Run(ctx, frame, null);
-                var finalizeFrame = new ExtractionFrameContext { IsFinalize = true, IsNested = false, Cancel = request.Cancel };
-                pipeline.Run(ctx, finalizeFrame, null);
-                ctx.Result.Outputs.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
-                ctx.Result.LocalOutputs.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
-                var ok = ctx.Result.Errors.Count == 0 && frame.ExtractSucceeded;
-                ctx.Result.Success = ok;
-                ctx.Result.Status = ok ? "ok" : "failed";
-                ctx.Result.ExitCode = frame.ExitCode;
-                ctx.Result.ExtractedPassword = frame.ExtractedPassword;
-                return ctx.Result;
+                Check();
+                foreach (var rec in staged)
+                {
+                    var move = OutputCommit.Move(rec.Path, Path.Combine(target, Path.GetFileName(rec.Source)), IsCancelled);
+                    if (move.Kind != MoveKind.Moved) throw new IOException("提交副本失败：" + move.Destination + " / " + move.Reason);
+                    rec.Path = move.Destination;
+                    RegisterCopy(rec, standalone);
+                }
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                ctx.AddFailure(request.SourcePath, ex.Message);
-                ctx.Result.Success = false;
-                ctx.Result.Status = "failed";
-                ctx.Result.ExitCode = 1;
-                return ctx.Result;
+                CopyFailed = true;
+                AddFailure(target, "复制失败：" + ex.Message);
             }
             finally
             {
-                ctx.Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp();
-                ctx.Result.DurationMs = sw.ElapsedMilliseconds;
-                try { if (Directory.Exists(ctx.Result.TempRoot)) Directory.Delete(ctx.Result.TempRoot, true); } catch { }
+                try { OutputCommit.Clean(root); }
+                catch (Exception ex)
+                {
+                    AddFailure(root, "复制暂存区清理失败：" + ex.Message);
+                    if (OutputCommit.Exists(root)) Result.Outputs.Add(root);
+                }
             }
+        }
+
+        private void RegisterCopy(CopyRecord record, bool standalone)
+        {
+            Result.Copies.Add(record);
+            if (!standalone) Result.Outputs.Remove(record.Source);
+            Result.Outputs.Add(record.Path);
+            AddStep("复制: " + record.Path);
+        }
+    }
+
+    public static partial class ExtractionService
+    {
+        private enum LayoutStep { None, Direct, Folder, Smart }
+
+        private static LayoutStep SelectLayout(ExtractionFrameContext frame)
+        {
+            if (frame.IsFinalize) return LayoutStep.None;
+            if (frame.Layout == "direct") return LayoutStep.Direct;
+            if (frame.IsNested || (frame.Layout == "smart" && String.IsNullOrEmpty(frame.FolderName))) return LayoutStep.Smart;
+            return LayoutStep.Folder;
         }
 
         private static Pipeline<ExtractionTaskContext, ExtractionFrameContext> BuildPipeline()
         {
             var p = new Pipeline<ExtractionTaskContext, ExtractionFrameContext>("extract");
-            p.Add("nested-mark", 1, NestedMarkDown, NestedMarkUp, (c, f) => f.IsNested && !f.IsFinalize);
-            p.Add("frame-setup", 10, FrameSetupDown, FrameSetupUp, (c, f) => !f.IsFinalize);
+            p.Add("nested-mark", 1, (c, f) => c.AddStep("嵌套: " + f.Archive), NestedMarkUp, (c, f) => f.IsNested);
+            p.Add("frame-setup", 10, FrameSetupDown, null, (c, f) => !f.IsFinalize);
             p.Add("archive-scan", 19, ArchiveScanDown, null, (c, f) => !f.IsFinalize);
             p.Add("embedded-extract", 22, ExtractDown, null, (c, f) => !f.IsFinalize);
             p.Add("output-rules", 28, OutputRulesDown, null, (c, f) => !f.IsFinalize);
-            p.Add("layout-direct", 30, LayoutDirectDown, null, (c, f) => !f.IsFinalize && f.Layout == "direct");
-            p.Add("layout-folder", 30, LayoutFolderDown, null, (c, f) => !f.IsFinalize && !f.IsNested && f.Layout != "direct" && (f.Layout != "smart" || f.FolderName != ""));
-            p.Add("layout-smart", 30, LayoutSmartDown, null, (c, f) => !f.IsFinalize && f.Layout != "direct" && (f.IsNested || !(f.Layout != "smart" || f.FolderName != "")));
-            p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => !f.IsFinalize && (c.Request.Nesting || c.Request.NestingMuilt));
-            p.Add("output-final-rename", 44, null, OutputFinalRenameUp, (c, f) => !f.IsFinalize && !f.IsNested);
-            p.Add("copy-outputs", 40, null, CopyOutputsUp, (c, f) => !f.IsFinalize && !f.IsNested && c.Request.CopyTo);
+            p.Add("layout-direct", 30, (c, f) => c.PlaceDirect(f), null, (c, f) => SelectLayout(f) == LayoutStep.Direct);
+            p.Add("layout-folder", 30, (c, f) => c.PlaceFolder(f), null, (c, f) => SelectLayout(f) == LayoutStep.Folder);
+            p.Add("layout-smart", 30, (c, f) => c.PlaceSmart(f), null, (c, f) => SelectLayout(f) == LayoutStep.Smart);
+            p.Add("nested-expand", 32, NestedExpandDown, null, (c, f) => !f.IsFinalize && c.Nesting != NestingMode.Off);
+            // Business actions run explicitly after all children, never in the unwind path.
+            p.Add("output-final-rename", 44, (c, f) => c.FinalizeOutputRenames(), null, (c, f) => f.IsFinalize);
             p.Add("mojibake-auto", 104, MojibakeAutoDown, null, (c, f) => f.IsFinalize && c.Request.MojibakeFix);
-            p.Add("finalize-delete-sources", 120, FinalizeDeleteSourcesDown, null, (c, f) => f.IsFinalize && (c.Request.DelSource || c.Request.DelWhenHasPass));
+            p.Add("copy-outputs", 110, (c, f) => c.CopyOutputsToTarget(), null, (c, f) => f.IsFinalize && c.Request.CopyTo);
             return p;
-        }
-
-        private static bool HasMojibakeOutputs(List<string> outputs)
-        {
-            foreach (var output in outputs)
-            {
-                if (!File.Exists(output) && !Directory.Exists(output)) continue;
-                if (MojibakeService.IsGarbledName(Path.GetFileName(output))) return true;
-                if (Directory.Exists(output))
-                {
-                    try
-                    {
-                        foreach (var child in Directory.GetFileSystemEntries(output))
-                            if (MojibakeService.IsGarbledName(Path.GetFileName(child))) return true;
-                    }
-                    catch { }
-                }
-            }
-            return false;
         }
 
         private static void MojibakeAutoDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
-            if (!HasMojibakeOutputs(ctx.Result.Outputs)) return;
-            var plan = MojibakeService.BuildMojibakePlan(ctx.Result.Outputs);
-            if (plan.Count == 0) return;
-            var applied = MojibakeService.ApplyPlan(plan);
-            foreach (var step in applied.Steps) ctx.AddStep(step);
-            if (applied.Applied > 0)
-            {
-                for (var i = 0; i < ctx.Result.Outputs.Count; i++)
-                {
-                    string renamed;
-                    if (applied.Renamed.TryGetValue(ctx.Result.Outputs[i], out renamed))
-                        ctx.Result.Outputs[i] = renamed;
-                }
-                if (!HasMojibakeOutputs(ctx.Result.Outputs))
-                    ctx.AddStep("自动还原乱码文件名: " + applied.Applied + " 项");
-            }
+            ctx.Check();
+            foreach (var item in MojibakeService.BuildMojibakePlan(ctx.Result.LocalOutputs))
+                if (!ctx.OmitIntermediate(item.Old)) ctx.Rename(item.Old, item.New);
         }
 
         private static void FrameSetupDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
-            try
-            {
-                frame.TmpDir = Path.Combine(frame.TmpRoot, "x");
-                if (Directory.Exists(frame.TmpRoot)) Directory.Delete(frame.TmpRoot, true);
-                Directory.CreateDirectory(frame.TmpDir);
-            }
-            catch (Exception ex)
-            {
-                ctx.AddFailure(frame.Archive, "无法创建临时目录：" + ex.Message);
-                frame.Stop = true;
-            }
-        }
-
-        private static void FrameSetupUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            try { if (!string.IsNullOrEmpty(frame.TmpRoot) && Directory.Exists(frame.TmpRoot)) Directory.Delete(frame.TmpRoot, true); } catch { }
+            ctx.Check();
+            if (!frame.Group.Members.All(m => m.Matches())) { ctx.FailFrame(frame, "解压前分卷成员发生变化"); return; }
+            frame.TmpRoot = OutputCommit.Temporary(ctx.Result.TempRoot);
+            frame.TmpDir = OutputCommit.Temporary(frame.TmpRoot);
         }
 
         private static void ArchiveScanDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
-            var detect = ArchiveDetect.Detect(frame.Archive, new DetectOptions { ConfiguredExts = ctx.Config.GetList("ext") });
-            frame.DetectedFormat = detect.Format;
-            ctx.AddStep("压缩包: ." + detect.Extension + " 偏移 0（从 0 起算）");
-        }
-
-        private static string ResolveSevenZip(ExtractionTaskContext ctx)
-        {
-            if (!string.IsNullOrEmpty(ctx.Request.SevenZipExe)) return ctx.Request.SevenZipExe;
-            var zipDir = ctx.Config.ResolvePath("zipDir");
-            return Path.Combine(zipDir, "7z.exe");
-        }
-
-        private static bool ArchiveNeedsPassword(ExtractionTaskContext ctx, ExtractionFrameContext frame, string exe)
-        {
-            try
+            ctx.Check();
+            var ext = Path.GetExtension(frame.Archive).TrimStart('.');
+            var alias = frame.IsNested ? "" : (ctx.Request.AsExt ?? "").TrimStart('.');
+            if (alias != "" && (!Regex.IsMatch(alias, @"^[a-zA-Z0-9_+-]{1,24}(\.[a-zA-Z0-9_+-]{1,24})?$") || frame.IsVolume))
             {
-                if (ZipProbe.ParseZipEncryption(frame.Archive) != null) return true;
-                var split = EmbeddedArchive.SplitVolumeInfo(frame.Archive);
-                if (split != null && split.HeaderEncrypted) return true;
-                string stdout, stderr;
-                var list = ctx.Runner.RunCapture(exe, "l -slt -bsp1 " + PathUtil.QuoteArg(frame.Archive), true, out stdout, out stderr, null, ctx.Request.Cancel);
-                var combined = (stdout ?? "") + "\n" + (stderr ?? "");
-                if (combined.IndexOf("Encrypted = +", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-                if (Regex.IsMatch(combined, "(?i)wrong password|enter password|cannot open encrypted|encrypted archive"))
-                    return true;
+                ctx.FailFrame(frame, "分卷或无效后缀不能使用 --as-ext");
+                return;
             }
-            catch { }
-            return false;
+            var cp = ctx.Request.CodePage ?? "";
+            if (cp != "")
+            {
+                int number;
+                if (!Regex.IsMatch(cp, @"^[1-9][0-9]{0,4}$") || !Int32.TryParse(cp, out number) || number > 65535)
+                    throw new ArgumentException("无效的代码页：" + cp);
+                frame.EngineOptions += " -mcp=" + cp;
+            }
+            long offset = 0;
+            if (!ctx.AutoDetect)
+            {
+                if (!frame.IsVolume && alias == "" && !ArchiveExtensions.IsArchiveExt(ext, ctx.Config.GetList("ext")))
+                {
+                    ctx.FailFrame(frame, "已关闭自动识别，无法识别扩展名：" + ext);
+                    return;
+                }
+            }
+            else if (!frame.IsVolume)
+            {
+                frame.DetectedFormat = ArchiveDetect.MagicFormat(frame.Archive);
+                if (EmbeddedArchive.NativeMagic(frame.Archive) == "" &&
+                    (frame.DetectedFormat == "" || frame.DetectedFormat == "ZIP"))
+                {
+                    var probe = EmbeddedArchive.Probe(frame.Archive, ctx.IsCancelled);
+                    if (probe.Cancelled) throw new OperationCanceledException();
+                    if (probe.Found && probe.Offset > 0 && probe.EndKnown)
+                    {
+                        var sliced = Path.Combine(frame.TmpRoot, "embedded." + probe.Ext.TrimStart('.'));
+                        if (!EmbeddedArchive.Slice(frame.Archive, probe.Offset, probe.End, sliced, ctx.IsCancelled))
+                        {
+                            ctx.Check();
+                            ctx.FailFrame(frame, "内嵌包切片失败");
+                            return;
+                        }
+                        frame.Input = sliced;
+                        frame.DetectedFormat = probe.Format;
+                        offset = probe.Offset;
+                    }
+                }
+            }
+            if (offset == 0 && alias != "")
+                frame.Input = OutputCommit.Copy(frame.Archive, Path.Combine(frame.TmpRoot, "alias." + alias), ctx.IsCancelled, null);
+            var inputExt = Path.GetExtension(frame.Input).ToLowerInvariant();
+            if (inputExt != ".rar" && inputExt != ".exe" && frame.DetectedFormat.StartsWith("RAR", StringComparison.Ordinal))
+                frame.EngineOptions += frame.DetectedFormat == "RAR5" ? " -tRar5" : " -tRar";
+            ctx.AddStep("压缩包: ." + ext + " 偏移 " + offset + "（从 0 起算）");
+        }
+
+        private static SevenZipRunResult Invoke(ExtractionTaskContext ctx, string exe, string args)
+        {
+            ctx.Check();
+            var run = ctx.Run(exe, args, ctx.IsCancelled);
+            if (SevenZipRunner.Classify(run) == AttemptKind.Cancelled)
+            {
+                ctx.Cancelled = true;
+                throw new OperationCanceledException();
+            }
+            ctx.Check();
+            return run;
+        }
+
+        internal static long ListedBytes(string listing)
+        {
+            long bytes = 0;
+            foreach (Match match in Regex.Matches(listing ?? "", @"(?m)^Size = ([0-9]+)\r?$"))
+                bytes = checked(bytes + Int64.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+            return bytes;
+        }
+
+        private static bool SpaceAvailable(ExtractionTaskContext ctx, ExtractionFrameContext frame, SevenZipRunResult list)
+        {
+            var bytes = ListedBytes(list.Output);
+            if (list.ExitCode != 0 || bytes == 0)
+            {
+                ctx.AddStep("无法估算解压后大小，未执行空间检查");
+                return true;
+            }
+            foreach (var path in new[] { frame.TmpDir, frame.OutputDir })
+            {
+                var root = Path.GetPathRoot(path);
+                if (root.StartsWith(@"\\", StringComparison.Ordinal)) { ctx.AddStep("UNC 无法检查可用空间：" + path); continue; }
+                if (new DriveInfo(root).AvailableFreeSpace < bytes * 1.02)
+                {
+                    ctx.FailFrame(frame, "磁盘空间不足：" + path + "，预计解压 " + bytes + " 字节");
+                    return false;
+                }
+            }
+            ctx.AddStep("空间预检通过：" + bytes + " 字节");
+            return true;
         }
 
         private static void ExtractDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
-            if (frame.Stop) return;
-            var exe = ResolveSevenZip(ctx);
-            if (!File.Exists(exe))
-            {
-                frame.Stop = true;
-                frame.FailReason = "无法启动 7-Zip：找不到 " + exe;
-                ctx.AddFailure(frame.Archive, frame.FailReason);
-                return;
-            }
+            ctx.Check();
+            var exe = ctx.Request.SevenZipExe;
+            if (String.IsNullOrEmpty(exe)) exe = Path.Combine(ctx.Config.ResolvePath("zipDir"), "7z.exe");
+            if (!File.Exists(exe)) { ctx.FailFrame(frame, "无法启动 7-Zip：找不到 " + exe); return; }
+            var input = " " + PathUtil.QuoteArg(frame.Input);
+            var options = frame.EngineOptions;
             ctx.AddStep("7-Zip 探测: " + frame.DisplayPath);
-            var needsPassword = ArchiveNeedsPassword(ctx, frame, exe);
-            var passwordToUse = "";
-            if (needsPassword)
+            var listing = Invoke(ctx, exe, "l -slt" + options + input);
+            if (!listing.Started) { ctx.FailFrame(frame, "无法启动 7-Zip：" + listing.Error); return; }
+            var content = EmbeddedArchive.SplitVolumeInfo(frame.Input);
+            var encrypted = ZipProbe.ParseZipEncryption(frame.Input) != null || (content != null && content.HeaderEncrypted) ||
+                Regex.IsMatch(listing.Output + "\n" + listing.Diagnostics, "(?i)Encrypted = \\+|wrong password|enter password|cannot open encrypted|encrypted archive");
+            var password = "";
+            if (encrypted)
             {
                 ctx.AddStep("密码候选: " + ctx.Passwords.CandidateCount + " 个");
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var cand in ctx.Passwords.Candidates)
+                foreach (var candidate in ctx.Passwords.Candidates)
                 {
-                    if (string.IsNullOrEmpty(cand) || !seen.Add(cand)) continue;
-                    // 7z t 校验密码，不写出产物，避免错误密码污染临时目录。
-                    var test = ctx.Runner.Run(exe, "t -y " + PathUtil.QuoteArg("-p" + cand) + " " + PathUtil.QuoteArg(frame.Archive), true, null, ctx.Request.Cancel);
-                    if (test.Started && test.ExitCode == 0)
-                    {
-                        passwordToUse = cand;
-                        ctx.Passwords.Used.Add(cand);
-                        break;
-                    }
+                    var pass = " " + PathUtil.QuoteArg("-p" + candidate);
+                    var test = Invoke(ctx, exe, "t -y" + options + pass + input);
+                    if (SevenZipRunner.Classify(test) != AttemptKind.Succeeded) continue;
+                    password = candidate;
+                    options += pass;
+                    ctx.Passwords.RecordSuccess(candidate);
+                    break;
                 }
-                if (passwordToUse == "")
-                {
-                    frame.Stop = true;
-                    frame.FailReason = "密码错误或压缩包已加密";
-                    ctx.AddFailure(frame.Archive, frame.FailReason);
-                    ctx.AddStep("[2] 解压 <--> " + frame.DisplayPath);
-                    return;
-                }
+                if (password == "") { ctx.FailFrame(frame, "密码错误或压缩包已加密"); return; }
                 ctx.AddStep("密码匹配: 7-Zip");
             }
-            var args = "-aou -o" + PathUtil.QuoteArg(frame.TmpDir);
-            if (frame.DetectedFormat == "RAR5")
+            if (!frame.IsNested && (ctx.Request.Precheck ?? ctx.Config.GetBool("extractPrecheck", true))
+                && frame.Group.Members.Sum(m => m.Size) >= 20L * 1024 * 1024)
             {
-                var ext = Path.GetExtension(frame.DisplayPath).TrimStart('.').ToLowerInvariant();
-                if (ext != "rar" && ext != "exe") args += " -tRar5";
+                if (encrypted) listing = Invoke(ctx, exe, "l -slt" + options + input);
+                if (!SpaceAvailable(ctx, frame, listing)) return;
             }
-            else if (frame.DetectedFormat == "RAR4" || frame.DetectedFormat == "RAR")
+            var args = "x" + input + " -aou -o" + PathUtil.QuoteArg(frame.TmpDir) + options;
+            foreach (var pattern in ctx.Rules) args += " " + PathUtil.QuoteArg("-xr!" + pattern);
+            var result = Invoke(ctx, exe, args);
+            frame.ExitCode = result.ExitCode;
+            if (!frame.IsNested) ctx.Result.EngineExitCode = result.ExitCode;
+            var kind = SevenZipRunner.Classify(result);
+            if (kind == AttemptKind.RetryableFailure)
             {
-                var ext = Path.GetExtension(frame.DisplayPath).TrimStart('.').ToLowerInvariant();
-                if (ext != "rar" && ext != "exe") args += " -tRar";
-            }
-            if (passwordToUse != "")
-                args += " " + PathUtil.QuoteArg("-p" + passwordToUse);
-            if (ctx.Request.Excludes != null)
-                foreach (var exclude in ctx.Request.Excludes)
-                    if (!string.IsNullOrEmpty(exclude)) args += " " + exclude;
-            var run = ctx.Runner.Run(exe, "x " + PathUtil.QuoteArg(frame.Archive) + " " + args, true, null, ctx.Request.Cancel);
-            frame.ExitCode = run.ExitCode;
-            ctx.Result.ExitCode = run.ExitCode;
-            var fallbackUsed = false;
-            if (run.Started && run.ExitCode != 0)
-            {
-                try
+                if (!String.IsNullOrEmpty(ctx.Request.CodePage))
+                    ctx.AddStep("回退引擎不支持指定代码页，未尝试回退");
+                else
                 {
-                    if (Directory.Exists(frame.TmpDir))
+                    string output, error;
+                    kind = FallbackExtraction.TryEngines(ctx.Config, frame.Input, frame.TmpRoot, password, ctx.Request.FallbackMode,
+                        ctx.Run, ctx.IsCancelled, out output, out error);
+                    if (kind == AttemptKind.Cancelled) throw new OperationCanceledException();
+                    if (kind == AttemptKind.Succeeded)
                     {
-                        Directory.Delete(frame.TmpDir, true);
-                        Directory.CreateDirectory(frame.TmpDir);
+                        frame.TmpDir = output;
+                        ctx.AddStep("回退引擎解压: " + frame.DisplayPath);
                     }
-                }
-                catch { }
-                string fallbackError;
-                if (FallbackExtraction.TryExtract(ctx.Config, frame.Archive, frame.TmpDir, passwordToUse, ctx.Request.FallbackMode, out fallbackError))
-                {
-                    fallbackUsed = true;
-                    frame.ExitCode = 0;
-                    ctx.Result.ExitCode = 0;
-                    ctx.AddStep("回退引擎解压: " + frame.DisplayPath);
-                }
-                else if (fallbackError != "")
-                {
-                    ctx.AddStep("回退引擎失败: " + fallbackError);
+                    else if (error != "") ctx.AddStep("回退引擎失败: " + error);
                 }
             }
-            if (!run.Started || (!fallbackUsed && run.ExitCode != 0))
+            if (kind != AttemptKind.Succeeded)
             {
-                frame.Stop = true;
-                frame.FailReason = run.Error != "" ? "无法启动 7-Zip：" + run.Error
-                    : (needsPassword ? "密码错误或压缩包已加密" : "解压失败（7-Zip 返回值 " + run.ExitCode + "）");
-                ctx.AddFailure(frame.Archive, frame.FailReason);
-                ctx.AddStep("[" + run.ExitCode + "] 解压 <--> " + frame.DisplayPath);
+                ctx.FailFrame(frame, result.Error != "" ? "无法启动 7-Zip：" + result.Error :
+                    "解压失败（7-Zip 返回值 " + result.ExitCode + "）");
                 return;
             }
             frame.ExtractSucceeded = true;
-            frame.ExtractedPassword = passwordToUse;
+            frame.ExtractedPassword = password;
             ctx.AddStep("[0] 解压 <--> " + frame.DisplayPath);
-            if (!frame.IsNested && (ctx.Request.DelSource || (passwordToUse != "" && ctx.Request.DelWhenHasPass))
-                && !string.IsNullOrEmpty(ctx.Request.SourcePath))
-            {
-                var key = ctx.Request.SourcePath.ToLowerInvariant();
-                var exists = false;
-                foreach (var old in ctx.PendingDeleteSources) if (old.ToLowerInvariant() == key) { exists = true; break; }
-                if (!exists) ctx.PendingDeleteSources.Add(ctx.Request.SourcePath);
-            }
         }
 
         private static void OutputRulesDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
-            if (frame.Stop || !frame.ExtractSucceeded) return;
+            ctx.Check();
             ctx.PrepareOutputPlan(frame);
-            if (frame.TopLevelCount == 0)
-            {
-                frame.Stop = true;
-                frame.FailReason = "解压完成但没有得到任何文件";
-                ctx.AddFailure(frame.Archive, frame.FailReason);
-                return;
-            }
-            var files = 0L;
-            foreach (var f in Directory.GetFiles(frame.TmpDir, "*", SearchOption.AllDirectories)) files++;
-            ctx.AddStep("输出: " + files + " 个文件 / " + frame.TotalBytes + " 字节");
-        }
-
-        private static void LayoutDirectDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            if (frame.Stop || !frame.ExtractSucceeded) return;
-            ctx.PlaceDirect(frame);
-        }
-
-        private static void LayoutFolderDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            if (frame.Stop || !frame.ExtractSucceeded) return;
-            ctx.PlaceFolder(frame);
-        }
-
-        private static void LayoutSmartDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            if (frame.Stop || !frame.ExtractSucceeded) return;
-            ctx.PlaceSmart(frame);
-        }
-
-        private static void OutputFinalRenameUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            ctx.FinalizeOutputRenames();
-        }
-
-        private static void CopyOutputsUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            ctx.CopyOutputsToTarget();
-        }
-
-        private static void FinalizeDeleteSourcesDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            if (ctx.PendingDeleteSources.Count == 0) return;
-            var clean = ctx.Result.Errors.Count == 0 && !ctx.CopyFailed && !ctx.CopySkipped && !ctx.Cancelled;
-            if (clean)
-            {
-                foreach (var src in ctx.PendingDeleteSources)
-                {
-                    if (!File.Exists(src) && !Directory.Exists(src)) continue;
-                    try { ctx.Recycle(src); ctx.AddStep(src); }
-                    catch (Exception ex) { ctx.AddFailure(src, "解压完成但回收源文件失败：" + ex.Message); }
-                }
-            }
-            else
-            {
-                foreach (var src in ctx.PendingDeleteSources)
-                    ctx.AddStep("未删除源文件（本次任务存在失败/跳过/复制问题）: " + Path.GetFileName(src));
-            }
-            ctx.PendingDeleteSources.Clear();
-        }
-
-        private static void NestedMarkDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
-        {
-            ctx.AddStep("嵌套: " + frame.Archive);
-            try
-            {
-                var fi = new FileInfo(frame.Archive);
-                if (fi.Exists)
-                {
-                    frame.OriginalSize = fi.Length;
-                    frame.OriginalTime = fi.LastWriteTime;
-                }
-            }
-            catch { }
+            if (frame.TopLevelCount == 0) { ctx.FailFrame(frame, "解压完成但没有得到任何文件"); return; }
+            ctx.AddStep("输出: " + frame.FileCount + " 个文件 / " + frame.TotalBytes + " 字节");
         }
 
         private static void NestedMarkUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.AddStep("解压嵌套 <--> " + frame.Archive);
-            if (!ctx.Request.DeleteIntermediate || !frame.ExtractSucceeded || frame.Stop || ctx.Result.Errors.Count != 0) return;
-            try
-            {
-                if (!File.Exists(frame.Archive)) return;
-                var fi = new FileInfo(frame.Archive);
-                if (fi.Length == frame.OriginalSize && fi.LastWriteTime == frame.OriginalTime)
-                    ctx.Recycle(frame.Archive);
-            }
-            catch (Exception ex) { ctx.AddFailure(frame.Archive, "回收中间包失败：" + ex.Message); }
+            if (!ctx.Request.DeleteIntermediate || !frame.Placed || frame.Stop || ctx.Result.Errors.Count != 0) return;
+            if (!frame.Group.SafeToRecycle) { ctx.Skip(frame.Archive, "无法确认分卷完整性，保留中间包"); return; }
+            ctx.Intermediate.AddRange(frame.Group.Members);
         }
 
         private static void NestedExpandDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
-            if (frame.OutputsPlanMode == "" || frame.Stop) return;
-            var depth = frame.NestingDepth + 1;
+            ctx.Check();
             var candidates = new List<string>();
-            if (frame.OutputsPlanMode == "direct")
+            var top = (ctx.Nesting & NestingMode.Top) != 0;
+            var single = (ctx.Nesting & NestingMode.Single) != 0;
+            foreach (var path in frame.OutputsPlanItems)
             {
-                var count = frame.OutputsPlanItems.Count;
-                foreach (var path in frame.OutputsPlanItems)
+                if (Directory.Exists(path))
                 {
-                    if (Directory.Exists(path))
-                    {
-                        if (count == 1 && ctx.Request.NestingMuilt)
-                        {
-                            try
-                            {
-                                foreach (var file in Directory.GetFiles(path))
-                                    candidates.Add(file);
-                            }
-                            catch { }
-                        }
-                    }
-                    else if (File.Exists(path))
-                    {
-                        if (count == 1 ? ctx.Request.Nesting : ctx.Request.NestingMuilt)
-                            candidates.Add(path);
-                    }
+                    if (top && frame.OutputsPlanItems.Count == 1) candidates.AddRange(Directory.GetFiles(path));
                 }
+                else if (frame.OutputsPlanItems.Count == 1 ? single : top) candidates.Add(path);
             }
-            else if (frame.OutputsPlanItems.Count > 0)
+            var owned = new HashSet<string>(candidates.Select(p => Path.GetFullPath(p)), StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var extensions = ctx.Config.GetList("ext");
+            foreach (var candidate in candidates)
             {
-                var outFile = frame.OutputsPlanItems[0];
-                if (!frame.PrimaryOutputIsDir)
+                ctx.Check();
+                if (seen.Contains(Path.GetFullPath(candidate))) continue;
+                var known = ArchiveExtensions.IsArchiveExt(Path.GetExtension(candidate).TrimStart('.'), extensions);
+                var group = new SourceGroup(candidate);
+                if (!known && !group.IsVolume && !(ctx.AutoDetect && ArchiveDetect.IsArchiveFile(candidate))) continue;
+                if (!seen.Add(group.First)) continue;
+                foreach (var member in group.Members) seen.Add(member.Path);
+                if (group.Failure != null) { ctx.AddFailure(candidate, group.Failure); continue; }
+                if (group.Members.Any(m => !owned.Contains(m.Path)))
                 {
-                    if (ctx.Request.Nesting) candidates.Add(outFile);
-                }
-                else if (ctx.Request.NestingMuilt && Directory.Exists(outFile))
-                {
-                    try
-                    {
-                        foreach (var file in Directory.GetFiles(outFile))
-                            candidates.Add(file);
-                    }
-                    catch { }
-                }
-            }
-            foreach (var cand in candidates)
-            {
-                if (!File.Exists(cand)) continue;
-                if (depth > 8)
-                {
-                    ctx.AddStep("嵌套超过上限: " + cand);
-                    ctx.AddFailure(cand, "嵌套层数超过上限（8 层），未继续解压：" + Path.GetFileName(cand));
+                    ctx.AddFailure(candidate, "嵌套分卷含非本次产物，保留整组");
                     continue;
                 }
-                var ext = Path.GetExtension(cand).TrimStart('.').ToLowerInvariant();
-                var isArchiveExt = ArchiveExtensions.IsArchiveExt(ext, ctx.Config.GetList("ext"));
-                if (!isArchiveExt && !ArchiveDetect.IsArchiveFile(cand) && ArchiveDetect.Volumes(cand).Kind == "single")
-                    continue;
-                var childTmp = Path.Combine(Path.GetTempPath(), "SmartZip-" + System.Diagnostics.Process.GetCurrentProcess().Id
-                    + "-" + Environment.TickCount + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-                var child = new ExtractionFrameContext
-                {
-                    Archive = cand,
-                    DisplayPath = cand,
-                    TmpRoot = childTmp,
-                    IsNested = true,
-                    NestingDepth = depth,
-                    Layout = ctx.Request.Layout == "direct" ? "direct" : "smart",
-                    FolderName = "",
-                    OutputDir = Path.GetDirectoryName(cand) ?? "",
-                    Cancel = ctx.Request.Cancel
-                };
-                frame.Children.Add(child);
+                if (frame.NestingDepth >= 8) { ctx.AddFailure(candidate, "嵌套层数超过上限（8 层）"); continue; }
+                frame.Children.Add(CreateFrame(ctx, group, frame.NestingDepth + 1));
             }
         }
     }

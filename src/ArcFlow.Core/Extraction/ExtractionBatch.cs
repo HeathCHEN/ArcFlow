@@ -1,0 +1,371 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using ArcFlow.Core.Archives;
+using ArcFlow.Core.Execution;
+using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Pipeline;
+
+namespace ArcFlow.Core.Extraction
+{
+    [Flags]
+    internal enum NestingMode { Off = 0, Single = 1, Top = 2 }
+    internal enum SourcePolicy { Keep, Recycle, IfPassword }
+
+    // Capture BEFORE engine/copy execution. Revalidate the whole plan before the first
+    // recycle operation and each individual source again immediately before handing it off.
+    internal sealed class FileStamp
+    {
+        internal string Path;
+        internal readonly long Size;
+        private readonly DateTime modified, created;
+        private readonly List<FileStamp> children;
+
+        internal FileStamp(string path)
+        {
+            Path = System.IO.Path.GetFullPath(path);
+            if ((File.GetAttributes(Path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("不支持重解析点：" + path);
+            modified = File.GetLastWriteTimeUtc(Path);
+            created = File.GetCreationTimeUtc(Path);
+            if (Directory.Exists(Path))
+                children = Directory.GetFileSystemEntries(Path).Select(p => new FileStamp(p)).ToList();
+            else Size = new FileInfo(Path).Length;
+        }
+
+        internal bool Matches()
+        {
+            if (!OutputCommit.Exists(Path) || (File.GetAttributes(Path) & FileAttributes.ReparsePoint) != 0
+                || File.GetLastWriteTimeUtc(Path) != modified || File.GetCreationTimeUtc(Path) != created) return false;
+            if (children == null) return File.Exists(Path) && new FileInfo(Path).Length == Size;
+            return Directory.Exists(Path) && Directory.GetFileSystemEntries(Path).Length == children.Count && children.All(c => c.Matches());
+        }
+    }
+
+    internal sealed class SourceGroup
+    {
+        internal readonly string First;
+        internal readonly bool IsVolume;
+        internal readonly List<FileStamp> Members = new List<FileStamp>();
+        internal readonly string Failure;
+        internal bool SafeToRecycle = true;
+
+        internal bool Unchanged()
+        {
+            if (!Members.All(m => m.Matches())) return false;
+            var now = new SourceGroup(First);
+            return now.Failure == null && OutputCommit.Same(now.First, First) &&
+                IsVolume == now.IsVolume && SafeToRecycle == now.SafeToRecycle &&
+                new HashSet<string>(Members.Select(m => m.Path), StringComparer.OrdinalIgnoreCase)
+                    .SetEquals(now.Members.Select(m => m.Path));
+        }
+
+        internal SourceGroup(string path)
+        {
+            First = System.IO.Path.GetFullPath(path);
+            if (!File.Exists(First)) { Failure = "文件不存在：" + First; return; }
+            var split = ArchiveDetect.InspectSplit(First);
+            IsVolume = split.IsVolume;
+            if (IsVolume && !String.IsNullOrEmpty(split.First)) First = System.IO.Path.GetFullPath(split.First);
+            if (IsVolume && (!split.Complete || !split.FirstExists || !File.Exists(First)))
+            {
+                Failure = String.IsNullOrEmpty(split.Reason) ? "分卷不齐全，停止解压" : split.Reason;
+                return;
+            }
+            Members.Add(new FileStamp(First));
+            if (!IsVolume) return;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { First };
+            foreach (var member in split.Members)
+                if (seen.Add(System.IO.Path.GetFullPath(member.Path))) Members.Add(new FileStamp(member.Path));
+            if (split.Vol != null)
+                foreach (var member in split.Vol.Volumes)
+                    if (seen.Add(System.IO.Path.GetFullPath(member))) Members.Add(new FileStamp(member));
+            if (!seen.Contains(System.IO.Path.GetFullPath(path)) || Members.Any(m => m.Size == 0))
+                Failure = "分卷不齐全，成员无效：" + path;
+            // A numeric chain without a verifiable length or ZIP trailer cannot
+            // establish that the apparent last member is actually the last.
+            SafeToRecycle = Members.Count > 1 && (split.Kind != "numeric" ||
+                (split.ExpectedBytes > 0 && split.ExpectedBytes == Members.Sum(m => m.Size)) ||
+                (EmbeddedArchive.IsZipStart(First) && EmbeddedArchive.HasZipEndRecord(Members.Last().Path)));
+        }
+    }
+
+    public static partial class ExtractionService
+    {
+        internal const string LockName = @"Local\ArcFlow.Extraction";
+        internal static void Recycle(string path)
+        {
+            if (Directory.Exists(path))
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            else
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            if (File.Exists(path) || Directory.Exists(path)) throw new IOException("回收站操作未完成：" + path);
+        }
+
+        public static ExtractionResult Extract(ExtractionRequest request)
+        {
+            if (request == null) throw new ArgumentNullException("request");
+            return ExtractBatch(new[] { request })[0];
+        }
+
+        internal static ExtractionResult Extract(ExtractionRequest request, Action<string> recycle)
+        {
+            return ExtractBatch(new[] { request }, true, recycle)[0];
+        }
+
+        public static List<ExtractionResult> ExtractBatch(IEnumerable<ExtractionRequest> requests, bool allowRecycle = true)
+        {
+            return ExtractBatch(requests, allowRecycle, Recycle);
+        }
+
+        internal static List<ExtractionResult> ExtractBatch(IEnumerable<ExtractionRequest> requests, bool allowRecycle, Action<string> recycle)
+        {
+            return ExtractBatch(requests, allowRecycle, recycle, SevenZipRunner.RunEngine, LockName);
+        }
+
+        private static ExtractionTaskContext Start(ExtractionRequest request)
+        {
+            var ctx = new ExtractionTaskContext(request.Snapshot());
+            ctx.Result.TaskId = Guid.NewGuid().ToString().ToUpperInvariant();
+            ctx.Result.StartTime = DateTime.Now;
+            ctx.Result.StartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+            ctx.Result.LogOptions = ctx.Request.LogOptions;
+            return ctx;
+        }
+
+        internal static List<ExtractionResult> ExtractBatch(IEnumerable<ExtractionRequest> requests, bool allowRecycle,
+            Action<string> recycle, EngineRun run, string lockName)
+        {
+            if (requests == null || recycle == null || run == null) throw new ArgumentNullException();
+            var batch = requests.Select(Start).ToList();
+            if (batch.Count == 0) return new List<ExtractionResult>();
+            try
+            {
+                using (var gate = new ExtractionLock(lockName))
+                {
+                    Func<bool> cancel = () => batch.Any(c => c.IsCancelled());
+                    if (!gate.Enter(batch.Any(c => c.Request.NonBlocking), cancel))
+                    {
+                        foreach (var ctx in batch)
+                        {
+                            ctx.Result.Busy = true;
+                            ctx.Skip(ctx.Request.SourcePath, "其他解压任务正在运行");
+                        }
+                    }
+                    else
+                    {
+                        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var ctx in batch.ToArray())
+                        {
+                            OutputCommit.Check(cancel);
+                            ctx.Run = run;
+                            ctx.Recycle = recycle;
+                            try
+                            {
+                                var path = Path.GetFullPath(ctx.Request.SourcePath);
+                                if (seen.Contains(path)) { batch.Remove(ctx); continue; }
+                                var group = ctx.Root = new SourceGroup(path);
+                                if (!seen.Add(group.First)) { batch.Remove(ctx); continue; }
+                                foreach (var m in group.Members) seen.Add(m.Path);
+                                if (group.Failure != null) { ctx.AddFailure(path, group.Failure); continue; }
+                                ctx.Result.Sources = group.Members.Select(m => m.Path).ToList();
+                                ctx.Request.OutputDir = Path.GetFullPath(ctx.Request.OutputDir);
+                                if (!Directory.Exists(ctx.Request.OutputDir)) throw new DirectoryNotFoundException(ctx.Request.OutputDir);
+                                OutputCommit.CheckPath(ctx.Request.OutputDir);
+                                ctx.PrepareRules();
+                            }
+                            catch (Exception ex) { ctx.AddFailure(ctx.Request.SourcePath, ex.Message); }
+                        }
+                        foreach (var ctx in batch)
+                        {
+                            OutputCommit.Check(cancel);
+                            if (ctx.Result.Errors.Count == 0) ExecuteGroup(ctx);
+                        }
+                        OutputCommit.Check(cancel);
+                        FinalizeBatch(batch, allowRecycle, cancel);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                foreach (var ctx in batch)
+                {
+                    ctx.Cancelled = true;
+                    ctx.Skip(ctx.Request.SourcePath, "批次已取消，停止后续操作");
+                }
+            }
+            catch (Exception ex)
+            {
+                foreach (var ctx in batch) ctx.AddFailure(ctx.Request.SourcePath, ex.Message);
+            }
+            foreach (var ctx in batch) ctx.Finish();
+            return batch.Select(c => c.Result).ToList();
+        }
+
+        private static void ExecuteGroup(ExtractionTaskContext ctx)
+        {
+            var request = ctx.Request;
+            var root = ctx.Root;
+            try
+            {
+                ctx.Check();
+                if (!root.Unchanged()) throw new IOException("源文件在解压前已发生变化");
+                ctx.Passwords = PasswordSession.Create(request.Config, request.Password, request.Credential);
+                ctx.Result.TempRoot = OutputCommit.Temporary(Path.GetTempPath());
+                var frame = CreateFrame(ctx, root, 0);
+                var pipeline = BuildPipeline();
+                var observer = PipelineProgress.Observe(request.Progress);
+                pipeline.Run(ctx, frame, observer);
+                ctx.Check();
+                if (!frame.Placed || ctx.Result.Errors.Count != 0) return;
+                ctx.Result.ExtractedPassword = frame.ExtractedPassword;
+                pipeline.Run(ctx, new ExtractionFrameContext { IsFinalize = true }, observer);
+                ctx.Check();
+                ctx.Committed = ctx.Result.Errors.Count == 0 && ctx.Result.Skips.Count == 0;
+                if (ctx.Committed)
+                {
+                    foreach (var path in ctx.Result.Outputs)
+                    {
+                        ctx.Check();
+                        if (!ctx.OmitIntermediate(path)) ctx.Products.Add(new FileStamp(path));
+                    }
+                    if (ctx.Products.Count == 0) ctx.AddFailure(root.First, "没有可确认的最终产物");
+                }
+            }
+            catch (OperationCanceledException) { ctx.Cancelled = true; throw; }
+            catch (Exception ex) { ctx.AddFailure(root.First, ex.Message); }
+            finally
+            {
+                try { OutputCommit.Clean(ctx.Result.TempRoot); }
+                catch (Exception ex) { ctx.AddFailure(ctx.Result.TempRoot, "暂存区清理失败：" + ex.Message); }
+            }
+        }
+
+        private static ExtractionFrameContext CreateFrame(ExtractionTaskContext ctx, SourceGroup group, int depth)
+        {
+            var frame = ctx.NewFrame(group.First, group.First, ctx.Result.TempRoot, ctx.IsCancelled);
+            frame.Group = group;
+            frame.Input = group.First;
+            frame.IsNested = depth > 0;
+            frame.NestingDepth = depth;
+            frame.Layout = ctx.Request.Layout ?? "smart";
+            frame.FolderName = frame.IsNested ? "" : ctx.Request.FolderName ?? "";
+            frame.OutputDir = frame.IsNested ? Path.GetDirectoryName(group.First) : ctx.Request.OutputDir;
+            return frame;
+        }
+
+        private static bool DeleteRoot(ExtractionTaskContext ctx)
+        {
+            return ctx.Policy == SourcePolicy.Recycle || (ctx.Policy == SourcePolicy.IfPassword && ctx.Result.ExtractedPassword != "");
+        }
+
+        private static void FinalizeBatch(List<ExtractionTaskContext> batch, bool allowRecycle, Func<bool> cancel)
+        {
+            if (!allowRecycle || batch.Any(c => !c.Committed || c.Result.Errors.Count != 0 || c.Result.Skips.Count != 0))
+            {
+                foreach (var ctx in batch) ctx.AddStep("批次未全部提交，保留源包、中间包和本地产物");
+                return;
+            }
+            var plans = new List<KeyValuePair<ExtractionTaskContext, FileStamp>>();
+            foreach (var ctx in batch)
+            {
+                var local = ctx.Request.CopyTo && ctx.Request.DelAfterCopy ? ctx.Copied : new List<FileStamp>();
+                foreach (var item in ctx.Intermediate)
+                    if (!local.Any(l => OutputCommit.Within(item.Path, l.Path))) plans.Add(new KeyValuePair<ExtractionTaskContext, FileStamp>(ctx, item));
+                foreach (var item in local) plans.Add(new KeyValuePair<ExtractionTaskContext, FileStamp>(ctx, item));
+            }
+            foreach (var ctx in batch)
+                if (DeleteRoot(ctx))
+                {
+                    if (!ctx.Root.SafeToRecycle) { ctx.Skip(ctx.Root.First, "无法确认分卷完整性，保留原件"); return; }
+                    foreach (var item in ctx.Root.Members) plans.Add(new KeyValuePair<ExtractionTaskContext, FileStamp>(ctx, item));
+                }
+            if (plans.Count == 0) return;
+            foreach (var ctx in batch)
+            {
+                OutputCommit.Check(cancel);
+                if (ctx.Products.Count == 0 || !ctx.Products.All(p => p.Matches()) ||
+                    !ctx.Root.Unchanged() ||
+                    (ctx.Request.CopyTo && ctx.Result.Copies.Count != ctx.Copied.Count))
+                {
+                    ctx.AddFailure(ctx.Root.First, "产物或源文件已变化，保留原件");
+                    return;
+                }
+                if (ctx.Request.CanRecycle != null && !ctx.Request.CanRecycle())
+                {
+                    ctx.Skip(ctx.Root.First, "回收授权已撤销，保留原件");
+                    return;
+                }
+            }
+            foreach (var plan in plans)
+                if (!plan.Value.Matches()) { plan.Key.AddFailure(plan.Value.Path, "待回收文件已变化，保留原件"); return; }
+            foreach (var plan in plans)
+            {
+                OutputCommit.Check(cancel);
+                var ctx = plan.Key;
+                var item = plan.Value;
+                try
+                {
+                    if (ctx.Request.CanRecycle != null && !ctx.Request.CanRecycle())
+                    {
+                        ctx.Skip(item.Path, "回收授权已撤销，保留原件");
+                        return;
+                    }
+                    if (!item.Matches()) throw new IOException("文件已变化");
+                    OutputCommit.Check(cancel);
+                    ctx.Recycle(item.Path);
+                    ctx.AddStep("回收: " + item.Path);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { ctx.AddFailure(item.Path, "回收失败：" + ex.Message); return; }
+            }
+        }
+
+        public static ExtractionResult Copy(IEnumerable<string> sources, string outputDir, Func<bool> cancel = null)
+        {
+            return Transfer(sources, null, outputDir, cancel, LockName);
+        }
+
+        public static ExtractionResult CommitPreview(string stagingDir, string outputDir, Func<bool> cancel = null)
+        {
+            if (String.IsNullOrWhiteSpace(stagingDir)) throw new ArgumentNullException("stagingDir");
+            return Transfer(null, stagingDir, outputDir, cancel, LockName);
+        }
+
+        internal static ExtractionResult Transfer(IEnumerable<string> sources, string stagingDir, string outputDir, Func<bool> cancel, string lockName)
+        {
+            var ctx = Start(new ExtractionRequest { OutputDir = outputDir, Cancel = cancel });
+            ctx.Result.Sources.Clear();
+            try
+            {
+                using (var gate = new ExtractionLock(lockName))
+                {
+                    gate.Enter(false, ctx.IsCancelled);
+                    if (stagingDir == null)
+                    {
+                        ctx.Result.Sources = sources.Select(p => Path.GetFullPath(p)).ToList();
+                        ctx.CopyItems(ctx.Result.Sources, outputDir, true);
+                    }
+                    else
+                    {
+                        if (OutputCommit.Within(outputDir, stagingDir)) throw new IOException("预览目标位于暂存目录内");
+                        OutputCommit.CheckPath(stagingDir);
+                        OutputCommit.CheckTree(stagingDir, ctx.IsCancelled);
+                        OutputCommit.CheckPath(outputDir);
+                        Directory.CreateDirectory(outputDir);
+                        ctx.Result.Sources.AddRange(Directory.GetFileSystemEntries(stagingDir));
+                        ctx.MoveDirectOutputs(stagingDir, stagingDir, outputDir);
+                    }
+                    ctx.Check();
+                    if (ctx.Result.Sources.Count == 0) ctx.AddFailure(outputDir, "没有可提交的项目");
+                    ctx.Committed = ctx.Result.Outputs.Count == ctx.Result.Sources.Count;
+                }
+            }
+            catch (OperationCanceledException) { ctx.Cancelled = true; ctx.Skip(outputDir, "操作已取消"); }
+            catch (Exception ex) { ctx.AddFailure(outputDir, ex.Message); }
+            ctx.Finish();
+            return ctx.Result;
+        }
+    }
+}
