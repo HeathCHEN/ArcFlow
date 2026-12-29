@@ -63,118 +63,102 @@ namespace ArcFlow.Core.Execution
         public bool Started;
         public bool Cancelled;
         public string Error = "";
+        internal string Output = "";
+        internal string Diagnostics = "";
     }
+
+    internal delegate SevenZipRunResult EngineRun(string exe, string args, Func<bool> cancel);
+
+    internal enum AttemptKind { Succeeded, Cancelled, Unsupported, RetryableFailure, Failed }
 
     public sealed class SevenZipRunner
     {
         public SevenZipRunResult Run(string exePath, string args, bool hidden, JobObject job = null, Func<bool> cancel = null)
         {
-            var result = new SevenZipRunResult();
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = exePath,
-                    Arguments = args ?? "",
-                    UseShellExecute = false,
-                    CreateNoWindow = hidden,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                if (hidden)
-                {
-                    psi.WindowStyle = ProcessWindowStyle.Hidden;
-                }
-                using (var p = new Process { StartInfo = psi })
-                {
-                    if (!p.Start())
-                    {
-                        result.Error = "无法启动 7-Zip";
-                        return result;
-                    }
-                    try { p.StandardInput.Close(); } catch { }
-                    result.Started = true;
-                    if (job != null) job.Assign(p);
-                    var outTask = p.StandardOutput.ReadToEndAsync();
-                    var errTask = p.StandardError.ReadToEndAsync();
-                    while (!p.WaitForExit(150))
-                    {
-                        if (cancel != null && cancel())
-                        {
-                            result.Cancelled = true;
-                            try { if (!p.HasExited) p.Kill(); } catch { }
-                            try { p.WaitForExit(2000); } catch { }
-                            result.ExitCode = -1;
-                            return result;
-                        }
-                    }
-                    result.ExitCode = p.ExitCode;
-                    try { var ignored = outTask.Result; } catch { }
-                    try { var ignored = errTask.Result; } catch { }
-                }
-            }
-            catch (Exception ex)
-            {
-                result.Error = ex.Message;
-                result.ExitCode = -1;
-            }
-            return result;
+            return Execute(exePath, args, hidden, job, cancel, false);
         }
 
         public SevenZipRunResult RunCapture(string exePath, string args, bool hidden, out string stdout, out string stderr, JobObject job = null, Func<bool> cancel = null)
         {
-            stdout = "";
-            stderr = "";
+            var run = Execute(exePath, args, hidden, job, cancel, true);
+            stdout = run.Output;
+            stderr = run.Diagnostics;
+            return run;
+        }
+
+        internal static SevenZipRunResult RunEngine(string exe, string args, Func<bool> cancel)
+        {
+            return Execute(exe, args, true, null, cancel, args.StartsWith("l ", StringComparison.Ordinal));
+        }
+
+        internal static AttemptKind Classify(SevenZipRunResult run)
+        {
+            if (run.Cancelled || run.ExitCode == 255) return AttemptKind.Cancelled;
+            if (!run.Started || run.Error != "" || run.ExitCode < 0) return AttemptKind.Failed;
+            if (run.ExitCode == 0) return AttemptKind.Succeeded;
+            // Only 7-Zip's fatal archive error warrants another engine. A warning,
+            // resource failure or invalid invocation must not silently change policy.
+            return run.ExitCode == 2 ? AttemptKind.RetryableFailure : AttemptKind.Failed;
+        }
+
+        private static SevenZipRunResult Execute(string exe, string args, bool hidden, JobObject job, Func<bool> cancel, bool capture)
+        {
             var result = new SevenZipRunResult();
             try
             {
+                if (cancel != null && cancel()) { result.Cancelled = true; return result; }
                 var psi = new ProcessStartInfo
                 {
-                    FileName = exePath,
-                    Arguments = args ?? "",
-                    UseShellExecute = false,
-                    CreateNoWindow = hidden,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
+                    FileName = exe, Arguments = args ?? "", UseShellExecute = false,
+                    CreateNoWindow = hidden, RedirectStandardInput = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = System.Text.Encoding.Default,
                     StandardErrorEncoding = System.Text.Encoding.Default
                 };
                 if (hidden) psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (var owned = job == null ? new JobObject() : null)
                 using (var p = new Process { StartInfo = psi })
                 {
-                    if (!p.Start())
-                    {
-                        result.Error = "无法启动 7-Zip";
-                        return result;
-                    }
-                    try { p.StandardInput.Close(); } catch { }
+                    if (!p.Start()) { result.Error = "无法启动引擎"; return result; }
                     result.Started = true;
-                    if (job != null) job.Assign(p);
-                    var outTask = p.StandardOutput.ReadToEndAsync();
-                    var errTask = p.StandardError.ReadToEndAsync();
-                    while (!p.WaitForExit(150))
+                    try
                     {
-                        if (cancel != null && cancel())
+                        (job ?? owned).Assign(p);
+                        p.StandardInput.Close();
+                        var output = capture ? p.StandardOutput.ReadToEndAsync() : null;
+                        var errors = capture ? p.StandardError.ReadToEndAsync() : null;
+                        var drainOut = capture ? null : p.StandardOutput.BaseStream.CopyToAsync(System.IO.Stream.Null);
+                        var drainErr = capture ? null : p.StandardError.BaseStream.CopyToAsync(System.IO.Stream.Null);
+                        while (!p.WaitForExit(100))
                         {
+                            if (cancel == null || !cancel()) continue;
                             result.Cancelled = true;
-                            try { if (!p.HasExited) p.Kill(); } catch { }
-                            try { p.WaitForExit(2000); } catch { }
-                            result.ExitCode = -1;
                             break;
                         }
+                        if (owned != null) owned.Dispose();
+                        if (result.Cancelled && !p.HasExited) p.Kill();
+                        p.WaitForExit();
+                        if (capture)
+                        {
+                            result.Output = output.Result;
+                            result.Diagnostics = errors.Result;
+                        }
+                        else System.Threading.Tasks.Task.WaitAll(drainOut, drainErr);
+                        if (cancel != null && cancel()) result.Cancelled = true;
+                        if (!result.Cancelled) result.ExitCode = p.ExitCode;
                     }
-                    if (!result.Cancelled) result.ExitCode = p.ExitCode;
-                    try { stdout = outTask.Result ?? ""; } catch { }
-                    try { stderr = errTask.Result ?? ""; } catch { }
+                    finally
+                    {
+                        if (owned != null) owned.Dispose();
+                        if (!p.HasExited)
+                        {
+                            try { p.Kill(); }
+                            finally { p.WaitForExit(); }
+                        }
+                    }
                 }
             }
-            catch (Exception ex)
-            {
-                result.Error = ex.Message;
-                result.ExitCode = -1;
-            }
+            catch (Exception ex) { result.Error = ex.Message; result.ExitCode = -1; }
             return result;
         }
     }

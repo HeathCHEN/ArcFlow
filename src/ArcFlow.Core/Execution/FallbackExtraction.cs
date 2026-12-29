@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Execution
@@ -15,66 +16,69 @@ namespace ArcFlow.Core.Execution
         public static bool TryExtract(ConfigSnapshot config, string archive, string tmpDir, string password, string mode, out string error)
         {
             error = "";
-            if (config == null) return false;
-            bool winrar = config.GetBool("winrarFallback", true);
-            bool bsdtar = config.GetBool("bsdtarFallback", true);
-            if (!string.IsNullOrEmpty(mode))
-            {
-                switch (mode.ToLowerInvariant())
-                {
-                    case "none": winrar = false; bsdtar = false; break;
-                    case "winrar": winrar = true; bsdtar = false; break;
-                    case "bsdtar": winrar = false; bsdtar = true; break;
-                    case "both": winrar = true; bsdtar = true; break;
-                }
-            }
-            try { Directory.CreateDirectory(tmpDir); } catch { }
-            var errors = new List<string>();
-            if (winrar)
-            {
-                bool isUnrar;
-                var tool = FindWinRar(config, out isUnrar);
-                if (tool != null)
-                {
-                    var passwordArg = string.IsNullOrEmpty(password) ? "-p-" : "-p" + password;
-                    var args = "x -y -o+ " + PathUtil.QuoteArg(passwordArg) + " "
-                        + PathUtil.QuoteArg(archive) + " " + PathUtil.QuoteArg(tmpDir.TrimEnd('\\') + "\\");
-                    if (!isUnrar) args = "x -y -o+ -ibck " + PathUtil.QuoteArg(passwordArg) + " "
-                        + PathUtil.QuoteArg(archive) + " " + PathUtil.QuoteArg(tmpDir.TrimEnd('\\') + "\\");
-                    var run = new SevenZipRunner().Run(tool, args, true, null, null);
-                    if (run.Started && run.ExitCode == 0 && HasEntries(tmpDir))
-                        return true;
-                    errors.Add("WinRAR 退出码 " + run.ExitCode);
-                }
-                else errors.Add("未找到 WinRAR/UnRAR");
-            }
-            if (bsdtar)
-            {
-                var tool = FindBsdtar(config);
-                if (tool != null)
-                {
-                    var args = "";
-                    if (!string.IsNullOrEmpty(password))
-                        args += "--passphrase " + PathUtil.QuoteArg(password) + " ";
-                    args += "-xf " + PathUtil.QuoteArg(archive) + " -C " + PathUtil.QuoteArg(tmpDir);
-                    var run = new SevenZipRunner().Run(tool, args, true, null, null);
-                    if (run.Started && run.ExitCode == 0 && HasEntries(tmpDir))
-                        return true;
-                    errors.Add("bsdtar 退出码 " + run.ExitCode);
-                }
-                else errors.Add("未找到 tar.exe");
-            }
-            error = string.Join("；", errors.ToArray());
-            return false;
-        }
-
-        private static bool HasEntries(string dir)
-        {
+            if (config == null || String.Equals(mode, "none", StringComparison.OrdinalIgnoreCase)) return false;
+            string root = null;
             try
             {
-                return Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length > 0;
+                root = OutputCommit.Temporary(Path.GetTempPath());
+                string output;
+                var attempt = TryEngines(config, archive, root, password, mode, SevenZipRunner.RunEngine, null, out output, out error);
+                if (attempt != AttemptKind.Succeeded) return false;
+                // Preserve the legacy destination contract without overwriting prior files.
+                OutputCommit.CheckPath(tmpDir);
+                Directory.CreateDirectory(tmpDir);
+                foreach (var path in Directory.GetFileSystemEntries(output))
+                {
+                    var move = OutputCommit.Move(path, Path.Combine(tmpDir, Path.GetFileName(path)), null);
+                    if (move.Kind == MoveKind.Failed) { error = move.Reason; return false; }
+                }
+                return true;
             }
-            catch { return false; }
+            catch (Exception ex) { error = ex.Message; return false; }
+            finally
+            {
+                try { OutputCommit.Clean(root); }
+                catch (Exception ex) { error = "清理回退暂存区失败：" + ex.Message; }
+            }
+        }
+
+        internal static AttemptKind TryEngines(ConfigSnapshot config, string archive, string root, string password,
+            string mode, EngineRun run, Func<bool> cancel, out string output, out string error)
+        {
+            output = error = "";
+            var policy = (mode ?? "").ToLowerInvariant();
+            var winrar = policy == "" ? config.GetBool("winrarFallback", true) : policy == "both" || policy == "winrar";
+            var tar = policy == "" ? config.GetBool("bsdtarFallback", true) : policy == "both" || policy == "bsdtar";
+            var errors = new List<string>();
+            var attempted = false;
+            // --fallback=both specifies bsdtar before WinRAR/UnRAR.
+            foreach (var rar in new[] { false, true })
+            {
+                if (!(rar ? winrar : tar)) continue;
+                if (cancel != null && cancel()) return AttemptKind.Cancelled;
+                var unrar = false;
+                var tool = rar ? FindWinRar(config, out unrar) : FindBsdtar(config);
+                var label = rar ? "WinRAR/UnRAR" : "bsdtar";
+                if (tool == null) { errors.Add("未找到 " + label); continue; }
+                var staging = OutputCommit.Temporary(root);
+                var args = rar
+                    ? "x -y -or " + (unrar ? "" : "-ibck ") + PathUtil.QuoteArg(String.IsNullOrEmpty(password) ? "-p-" : "-p" + password)
+                        + " " + PathUtil.QuoteArg(archive) + " " + PathUtil.QuoteArg(staging + "\\")
+                    : (String.IsNullOrEmpty(password) ? "" : "--passphrase " + PathUtil.QuoteArg(password) + " ")
+                        + "-xf " + PathUtil.QuoteArg(archive) + " -C " + PathUtil.QuoteArg(staging);
+                if (cancel != null && cancel()) return AttemptKind.Cancelled;
+                var result = run(tool, args, cancel);
+                attempted = true;
+                if (result.Cancelled || (rar && result.ExitCode == 255) || (cancel != null && cancel())) return AttemptKind.Cancelled;
+                if (result.Started && result.Error == "" && result.ExitCode == 0 && Directory.GetFileSystemEntries(staging).Length > 0)
+                {
+                    output = staging;
+                    return AttemptKind.Succeeded;
+                }
+                errors.Add(label + " 退出码 " + result.ExitCode + " " + result.Error);
+            }
+            error = String.Join("；", errors);
+            return attempted ? AttemptKind.Failed : AttemptKind.Unsupported;
         }
 
         private static string FindWinRar(ConfigSnapshot config, out bool isUnrar)

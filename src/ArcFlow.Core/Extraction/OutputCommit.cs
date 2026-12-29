@@ -1,0 +1,252 @@
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace ArcFlow.Core.Extraction
+{
+    // One lock for manual, preview and watcher commits, independent of Watch ownership.
+    internal sealed class ExtractionLock : IDisposable
+    {
+        private readonly Mutex mutex;
+        private bool held;
+
+        internal ExtractionLock(string name)
+        {
+            mutex = new Mutex(false, name);
+        }
+
+        internal bool Enter(bool nonBlocking, Func<bool> cancel)
+        {
+            do
+            {
+                if (cancel != null && cancel()) throw new OperationCanceledException();
+                try { held = mutex.WaitOne(nonBlocking ? 0 : 100); }
+                catch (AbandonedMutexException) { held = true; }
+            } while (!held && !nonBlocking);
+            return held;
+        }
+
+        public void Dispose()
+        {
+            if (held) mutex.ReleaseMutex();
+            mutex.Dispose();
+        }
+    }
+
+    internal enum MoveKind { Moved, SamePath, CopiedSourceRetained, Failed }
+
+    internal sealed class PublishedCopyException : IOException
+    {
+        internal readonly string Published;
+        internal PublishedCopyException(string path, Exception error)
+            : base("副本已提交，暂存区清理失败：" + path + " / " + error.Message, error)
+        {
+            Published = path;
+        }
+    }
+
+    internal sealed class MoveOutcome
+    {
+        internal readonly MoveKind Kind;
+        internal readonly string Source;
+        internal readonly string Destination;
+        internal readonly string Reason;
+        internal MoveOutcome(MoveKind kind, string source, string destination, string reason)
+        {
+            Kind = kind;
+            Source = source;
+            Destination = destination;
+            Reason = reason;
+        }
+    }
+
+    internal static class OutputCommit
+    {
+        internal const int Limit = 1000;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern bool CreateDirectoryW(string path, IntPtr security);
+
+        internal static bool Exists(string path) { return File.Exists(path) || Directory.Exists(path); }
+
+        internal static bool Same(string a, string b)
+        {
+            return String.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool Within(string path, string root)
+        {
+            return (Path.GetFullPath(path).TrimEnd('\\') + "\\").StartsWith(
+                Path.GetFullPath(root).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static void Check(Func<bool> cancel)
+        {
+            if (cancel != null && cancel()) throw new OperationCanceledException();
+        }
+
+        internal static void CheckPath(string path)
+        {
+            for (var p = Path.GetFullPath(path); !String.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+            {
+                if (Exists(p) && (File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("不支持重解析点：" + p);
+            }
+        }
+
+        internal static void CheckTree(string path, Func<bool> cancel)
+        {
+            Check(cancel);
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("不支持重解析点：" + path);
+            if ((attributes & FileAttributes.Directory) != 0)
+                foreach (var item in Directory.GetFileSystemEntries(path)) CheckTree(item, cancel);
+        }
+
+        internal static string Name(string path, bool directory, int index)
+        {
+            if (index == 0) return path;
+            var extension = directory ? "" : Path.GetExtension(path);
+            return path.Substring(0, path.Length - extension.Length) + "_" + index + extension;
+        }
+
+        internal static IOException Exhausted(string path)
+        {
+            return new IOException("同名目标过多，已达到 " + Limit + " 次上限：" + path);
+        }
+
+        internal static string Reserve(string path, bool number)
+        {
+            return Reserve(path, number, target => CreateDirectoryW(target, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error());
+        }
+
+        internal static string Reserve(string path, bool number, Func<string, int> create)
+        {
+            path = Path.GetFullPath(path);
+            CheckPath(Path.GetDirectoryName(path));
+            for (var i = 0; i < Limit; i++)
+            {
+                var target = Name(path, true, i);
+                var error = create(target);
+                if (error == 0) return target;
+                if (number && (error == 80 || error == 183)) continue;
+                throw new IOException("创建目录失败：" + target + " / " + new Win32Exception(error).Message);
+            }
+            throw Exhausted(path);
+        }
+
+        internal static string Temporary(string parent)
+        {
+            return Reserve(Path.Combine(parent, "ArcFlow-" + Guid.NewGuid().ToString("N").Substring(0, 16)), false);
+        }
+
+        // Only the caller that successfully reserved a private staging directory may clean it.
+        internal static void Clean(string staging)
+        {
+            if (String.IsNullOrEmpty(staging) || !Directory.Exists(staging)) return;
+            CheckTree(staging, null);
+            Directory.Delete(staging, true);
+        }
+
+        internal static MoveOutcome Move(string source, string destination, Func<bool> cancel)
+        {
+            try
+            {
+                Check(cancel);
+                if (Same(source, destination)) return new MoveOutcome(MoveKind.SamePath, source, destination, "");
+                var directory = Directory.Exists(source);
+                CheckPath(source);
+                CheckPath(Path.GetDirectoryName(destination));
+                if (directory && Within(destination, source)) throw new IOException("目标位于源目录内");
+                if (!String.Equals(Path.GetPathRoot(Path.GetFullPath(source)), Path.GetPathRoot(Path.GetFullPath(destination)), StringComparison.OrdinalIgnoreCase))
+                {
+                    // Cross-volume moves are staged at the destination. Never recursively
+                    // remove the source here: its owner disposes of its own staging area.
+                    var published = Copy(source, destination, cancel, null);
+                    return new MoveOutcome(MoveKind.CopiedSourceRetained, source, published, "跨卷复制，源由暂存区所有者清理");
+                }
+                for (var i = 0; i < Limit; i++)
+                {
+                    Check(cancel);
+                    var target = Name(destination, directory, i);
+                    if (Exists(target)) continue;
+                    try
+                    {
+                        if (directory) Directory.Move(source, target);
+                        else File.Move(source, target);
+                        return new MoveOutcome(MoveKind.Moved, source, target, "");
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (!Exists(target)) throw;
+                    }
+                    catch (IOException ex)
+                    {
+                        var code = ex.HResult & 0xffff;
+                        if (code != 80 && code != 183 && !(code == 5 && Exists(target))) throw;
+                    }
+                }
+                throw Exhausted(destination);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (PublishedCopyException) { throw; }
+            catch (Exception ex) { return new MoveOutcome(MoveKind.Failed, source, destination, ex.Message); }
+        }
+
+        internal static string Copy(string source, string destination, Func<bool> cancel, Predicate<string> omit)
+        {
+            var parent = Path.GetDirectoryName(Path.GetFullPath(destination));
+            CheckPath(source);
+            CheckPath(parent);
+            if (Directory.Exists(source) && Within(parent, source)) throw new IOException("复制目标位于源目录内：" + parent);
+            var staging = Temporary(parent);
+            string published = null;
+            try
+            {
+                var item = Path.Combine(staging, "item");
+                CopyTree(source, item, cancel, omit);
+                var outcome = Move(item, destination, cancel);
+                if (outcome.Kind != MoveKind.Moved) throw new IOException(destination + " / " + outcome.Reason);
+                published = outcome.Destination;
+                return published;
+            }
+            finally
+            {
+                try { Clean(staging); }
+                catch (Exception ex)
+                {
+                    if (published != null) throw new PublishedCopyException(published, ex);
+                    throw;
+                }
+            }
+        }
+
+        private static void CopyTree(string source, string destination, Func<bool> cancel, Predicate<string> omit)
+        {
+            Check(cancel);
+            var attributes = File.GetAttributes(source);
+            if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("不支持重解析点：" + source);
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                Reserve(destination, false);
+                foreach (var child in Directory.GetFileSystemEntries(source))
+                    if (omit == null || !omit(child)) CopyTree(child, Path.Combine(destination, Path.GetFileName(child)), cancel, omit);
+                return;
+            }
+            using (var input = File.OpenRead(source))
+            using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var buffer = new byte[81920];
+                int count;
+                while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    Check(cancel);
+                    output.Write(buffer, 0, count);
+                }
+            }
+            File.SetLastWriteTimeUtc(destination, File.GetLastWriteTimeUtc(source));
+        }
+    }
+}
