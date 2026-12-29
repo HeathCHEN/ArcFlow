@@ -1,0 +1,254 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using ArcFlow.Core.Archives;
+using ArcFlow.Core.Cache;
+using ArcFlow.Core.Config;
+using ArcFlow.Core.Execution;
+using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Util;
+
+namespace ArcFlow.Core.Preview
+{
+    public sealed class PreviewEngine : IDisposable
+    {
+        private readonly ConfigSnapshot config;
+        private readonly string exe;
+        private readonly int codePage;
+        private readonly Func<bool> cancel;
+        private PasswordSession passwords;
+        private readonly PreviewListingCache cache;
+        private readonly Dictionary<string, ArchiveListing> listings = new Dictionary<string, ArchiveListing>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> verified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private SourceGroup root;
+        public readonly PreviewBudget Budget;
+        public readonly PreviewWorkspace Workspace;
+        public string Archive { get { return root.First; } }
+
+        public PreviewEngine(ConfigSnapshot config, string password, int codePage, Func<bool> cancel,
+            string tempDir, string cacheDir = null)
+        {
+            this.config = config;
+            this.codePage = codePage;
+            this.cancel = cancel;
+            passwords = PasswordSession.Create(config, password, null);
+            exe = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
+            Workspace = new PreviewWorkspace(tempDir);
+            Budget = new PreviewBudget(config);
+            cache = new PreviewListingCache(config, codePage, cacheDir);
+        }
+
+        public void Dispose()
+        {
+            passwords = null;
+            verified.Clear();
+            listings.Clear();
+            Workspace.Dispose();
+        }
+
+        public void CheckSource()
+        {
+            OutputCommit.Check(cancel);
+            if (root == null || !root.Unchanged()) throw new IOException("源包已发生变化，请重新预览。");
+        }
+
+        internal IEnumerable<string> Candidates(string path)
+        {
+            string first;
+            verified.TryGetValue(path, out first);
+            if (!String.IsNullOrEmpty(first)) yield return first;
+            foreach (var value in passwords.Candidates)
+                if (value != first) yield return value;
+        }
+
+        internal void Record(string path, string password)
+        {
+            verified[path] = password;
+            passwords.RecordSuccess(password);
+        }
+
+        private bool Authorize(string path, bool automatic, Func<string, Func<bool>, bool> attempt)
+        {
+            foreach (var candidate in Candidates(path))
+            {
+                OutputCommit.Check(cancel);
+                var watch = Stopwatch.StartNew();
+                Func<bool> stop = () => cancel() || (automatic && watch.Elapsed >= Budget.PasswordTime);
+                if (stop()) break;
+                try
+                {
+                    if (!attempt(candidate, stop)) continue;
+                    Record(path, candidate);
+                    return true;
+                }
+                catch (OperationCanceledException) { if (cancel()) throw; return false; }
+                finally { if (automatic) Budget.Charge(watch.Elapsed); }
+            }
+            return false;
+        }
+
+        public ArchiveListing Load(string path, bool nested, bool automatic)
+        {
+            OutputCommit.Check(cancel);
+            if (!nested)
+            {
+                root = new SourceGroup(path);
+                if (root.Failure != null) throw new IOException(root.Failure);
+                path = root.First;
+            }
+            var listing = cache.Read(path, nested, delegate
+            {
+                // Only an anonymous probe can reach V's command-line reader.
+                var result = ArchiveListService.List(path, null, exe, 0, codePage);
+                OutputCommit.Check(cancel);
+                if (result.Listing != null && result.Listing.Readable && !result.Listing.Locked) return result.Listing;
+                if (!result.Issues.Any(i => (i.Message ?? "").Contains("密码") || (i.Message ?? "").Contains("加密")))
+                    throw new IOException("无法读取压缩包目录，请检查引擎及分卷。");
+                ArchiveListing unlocked = null;
+                Authorize(path, automatic, (password, stop) =>
+                {
+                    unlocked = PreviewNativeArchive.Run(exe, path, password, codePage, stop);
+                    return unlocked != null;
+                });
+                return unlocked;
+            }, cancel);
+            if (!nested) CheckSource();
+            if (listing != null) listings[path] = listing;
+            return listing;
+        }
+
+        // A fresh reservation for every attempt prevents failed output or an old
+        // password attempt from being published by a later successful attempt.
+        public string Stage(string archive, ICollection<string> entries, bool automatic)
+        {
+            OutputCommit.Check(cancel);
+            ArchiveListing listing;
+            if (!listings.TryGetValue(archive, out listing) || entries.Count == 0 ||
+                entries.Any(e => !PreviewTree.SafeEntry(e))) throw new InvalidOperationException("无效的预览选择。");
+            var selected = new HashSet<string>(entries, StringComparer.Ordinal);
+            var matches = listing.Entries.Where(e => !e.Folder && selected.Contains(e.Path.Replace('/', '\\'))).ToList();
+            if (matches.Count != entries.Count || matches.Select(e => e.Path.Replace('/', '\\')).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
+                throw new InvalidOperationException("条目缺失或名称重复，无法安全提取。");
+            bool encrypted = listing.Encrypted || matches.Any(e => e.Encrypted);
+            string stage = null;
+            try
+            {
+                if (encrypted)
+                {
+                    if (!Authorize(archive, automatic, (password, stop) =>
+                    {
+                        Workspace.Release(stage);
+                        stage = Workspace.Create();
+                        return PreviewNativeArchive.Run(exe, archive, password, codePage, stop, stage, selected) != null;
+                    })) throw new InvalidOperationException("无法解密所选条目，请重新输入密码。");
+                }
+                else
+                {
+                    stage = Workspace.Create();
+                    var args = "x -y -aou -spd" + (codePage > 0 ? " -mcp=" + codePage : "") +
+                        " -o" + PathUtil.QuoteArg(stage) + " -- " + PathUtil.QuoteArg(archive);
+                    foreach (var entry in entries) args += " " + PathUtil.QuoteArg(entry);
+                    if (args.Length > 32000) throw new InvalidOperationException("选择的条目过多，请分批提取。");
+                    var run = new SevenZipRunner().Run(exe, args, true, null, cancel);
+                    OutputCommit.Check(cancel);
+                    if (SevenZipRunner.Classify(run) != AttemptKind.Succeeded)
+                        throw new IOException("7-Zip 无法提取所选条目。");
+                }
+                OutputCommit.CheckTree(stage, cancel);
+                var files = Directory.GetFiles(stage, "*", SearchOption.AllDirectories);
+                if (files.Length != entries.Count || entries.Any(e => !File.Exists(Path.Combine(stage, e))))
+                    throw new IOException("暂存内容与选择的条目不符。");
+                return stage;
+            }
+            catch { Workspace.Release(stage); throw; }
+        }
+
+        public ExtractionResult Commit(string archive, ICollection<string> entries, string output, bool flatten)
+        {
+            CheckSource();
+            string stage = Stage(archive, entries, false);
+            try
+            {
+                var publish = stage;
+                if (flatten)
+                {
+                    string source = Path.Combine(stage, entries.Single());
+                    publish = Path.GetDirectoryName(source);
+                }
+                CheckSource();
+                return ExtractionService.CommitPreview(publish, output, cancel);
+            }
+            finally { Workspace.Release(stage); }
+        }
+
+        internal ExtractionRequest Request(string output)
+        {
+            return new ExtractionRequest {
+                Config = config, SourcePath = Archive, OutputDir = output, SevenZipExe = exe,
+                Layout = config.GetBool("extractToSameNameFolder") ? "archive-name" : "smart",
+                Nesting = config.GetBool("nesting"), NestingMuilt = config.GetBool("nestingMuilt"),
+                DeleteIntermediate = false, DelSource = false, DelWhenHasPass = false, DelAfterCopy = false,
+                CopyTo = config.GetBool("copyTo"), CopyToDir = config.ResolvePath("copyToDir"),
+                MojibakeFix = config.GetBool("mojibakeFix", true), FallbackMode = "off",
+                Password = Candidates(Archive).FirstOrDefault() ?? "",
+                CodePage = codePage == 0 ? "" : codePage.ToString(CultureInfo.InvariantCulture), Cancel = cancel
+            };
+        }
+
+        public ExtractionResult Smart(string output)
+        {
+            CheckSource();
+            var result = ExtractionService.ExtractBatch(new[] { Request(output) }, false,
+                delegate { throw new InvalidOperationException(); }, RunSmart, ExtractionService.LockName)[0];
+            result.ExtractedPassword = "";
+            return result;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr CommandLineToArgvW(string args, out int count);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr value);
+
+        // X's EngineRun is an in-memory command contract. Intercept authenticated
+        // attempts before process creation, including nested frames and precheck.
+        // Reject unknown verbs, fallback engines and unsupported credential forms.
+        private SevenZipRunResult RunSmart(string tool, string args, Func<bool> stop)
+        {
+            OutputCommit.Check(stop);
+            var failure = new SevenZipRunResult { Started = true, ExitCode = 2 };
+            if (tool != exe || args.IndexOf('\0') >= 0) return failure;
+            int count;
+            var argv = CommandLineToArgvW(args, out count);
+            if (argv == IntPtr.Zero) return failure;
+            try
+            {
+                var parts = new List<string>();
+                for (int i = 0; i < count; i++)
+                    parts.Add(Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size)));
+                if (count < 2 || (parts[0] != "l" && parts[0] != "x" && parts[0] != "t")) return failure;
+                var path = parts[0] == "x" ? parts[1] : parts[count - 1];
+                var password = parts.FirstOrDefault(p => p.StartsWith("-p", StringComparison.OrdinalIgnoreCase));
+                if (password == null)
+                {
+                    if (parts[0] == "l" && listings.ContainsKey(path) && listings[path].Encrypted)
+                        return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Encrypted = +" };
+                    if (parts[0] == "t" || args.IndexOf("-p", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        args.IndexOf("\"-p", StringComparison.OrdinalIgnoreCase) >= 0) return failure;
+                    return SevenZipRunner.RunEngine(tool, args, stop);
+                }
+                var destination = parts.FirstOrDefault(p => p.StartsWith("-o", StringComparison.Ordinal));
+                if (parts[0] == "x" && String.IsNullOrEmpty(destination)) return failure;
+                var listing = PreviewNativeArchive.Run(exe, path, password.Substring(2), codePage, stop,
+                    destination == null ? null : destination.Substring(2), null, parts[0] == "t");
+                if (listing == null) return failure;
+                return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Size = " + listing.Bytes };
+            }
+            finally { LocalFree(argv); }
+        }
+    }
+}

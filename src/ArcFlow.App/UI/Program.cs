@@ -106,17 +106,29 @@ namespace ArcFlow.Settings
             app.Run(window);
         }
 
-        private static void RunStandalonePreview(string[] archives)
+        private static void RunStandalonePreview(string[] args)
         {
             var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
             var iniPath = ArcFlow.Core.Util.PathUtil.ConfigPath(appDir);
             string appearance = "";
             string language = "";
+            int codePage = 0;
+            var archives = new System.Collections.Generic.List<string>();
+            foreach (var arg in args)
+            {
+                if (arg.StartsWith("--code-page=", StringComparison.Ordinal))
+                {
+                    int.TryParse(arg.Substring("--code-page=".Length), out codePage);
+                    continue;
+                }
+                if (arg.StartsWith("--", StringComparison.Ordinal)) continue;
+                archives.Add(arg);
+            }
             ArcFlow.Core.Config.ConfigSnapshot snapshot = null;
             try
             {
                 snapshot = ArcFlow.Core.Config.ConfigService.Open(iniPath,
-                    new ArcFlow.Core.Config.ConfigOptions(appDir, true, 174)).Snapshot();
+                    new ArcFlow.Core.Config.ConfigOptions(appDir, true, ArcFlow.Core.ProductInfo.ConfigRevision)).Snapshot();
                 appearance = snapshot.Get("appearance");
                 language = snapshot.Get("language");
             }
@@ -134,13 +146,18 @@ namespace ArcFlow.Settings
             {
                 if (host != null) host.HandleUiMessage(values);
             });
-            host = new PreviewStandaloneHost(archives, appDir, snapshot, values =>
+            host = new PreviewStandaloneHost(archives, snapshot, codePage, action =>
             {
-                preview.Window.Dispatcher.BeginInvoke(new Action(() => preview.Receive(values)));
-            });
+                if (!preview.Window.Dispatcher.HasShutdownStarted && !preview.Window.Dispatcher.HasShutdownFinished)
+                    preview.Window.Dispatcher.BeginInvoke(action);
+            }, values => preview.Receive(values));
             Localization.Attach(preview.Window);
-            host.SelectArchive(1);
-            app.Run(preview.Window);
+            try
+            {
+                host.SelectArchive(1);
+                app.Run(preview.Window);
+            }
+            finally { host.Dispose(); }
         }
 
         internal static Application LoadApplication()
