@@ -49,7 +49,8 @@ namespace ArcFlow.Core.Cache
 
         private string Location(string key)
         {
-            return Path.Combine(store.CacheDir, "preview_" + key + ".cache");
+            var tag = key.Length > 32 ? key.Substring(0, 32) : key;
+            return Path.Combine(store.CacheDir, "preview_" + tag + ".cache");
         }
 
         private bool Fits(ArchiveListing listing)
@@ -140,7 +141,7 @@ namespace ArcFlow.Core.Cache
                 OutputCommit.CheckPath(store.CacheDir);
                 Directory.CreateDirectory(store.CacheDir);
                 var file = Location(key);
-                var temp = file + ".tmp." + Guid.NewGuid().ToString("N");
+                var temp = file + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
                 using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var writer = new BinaryWriter(stream, Encoding.UTF8))
                 {

@@ -171,7 +171,7 @@ namespace ArcFlow.Tests
             RunCase(TestTaskLog, "tasklog-smartzip416.log", "sample.zip");
             RunCase(TestConfigLegacyMigrationParity, "SmartZip416-legacy-input.ini", "SmartZip416-legacy-expected.ini");
             RunCase(TestConfigSmartZipAutoMigration);
-            foreach (var module in new[] { "Watch", "Extraction", "Config", "Volume", "Preview", "Settings", "Pipeline" })
+            foreach (var module in new[] { "Watch", "Extraction", "Config", "Volume", "Preview", "Settings", "Pipeline", "Coverage" })
                 RunRepair(module);
         }
 
@@ -213,6 +213,7 @@ namespace ArcFlow.Tests
             RunCase(TestCliCheck, "sample.zip", "secret-aes.zip", "split");
             RunCase(TestCliOpen);
             RunRepair("Cli");
+            RunRepair("CliCoverage");
         }
 
         [STAThread]
