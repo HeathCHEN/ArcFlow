@@ -255,6 +255,12 @@ namespace ArcFlow.Tests
             Eq("shell label legacy replacement", "ArcFlow", ShellMenuService.NormalizeLabel("SmartZip", 0));
             Eq("shell item keys align with legacy order", "openZipName,unZipName,addZipName,unZipCPName,panelName,previewName,checkZipName,unZipToName,unZipHereName",
                 string.Join(",", ShellMenuService.Keys));
+            Check("shell legacy menu value detects smartzip exe", ShellMenuService.IsLegacySmartZipMenuValue("\"F:\\系统软件\\SmartZip\\SmartZip.exe\""));
+            Check("shell legacy menu value detects context menu helper", ShellMenuService.IsLegacySmartZipMenuValue("\"C:\\Tools\\SmartZip_4.0\\Contextmenu.exe\" t"));
+            Check("shell legacy menu value detects legacy settings exe", ShellMenuService.IsLegacySmartZipMenuValue("\"D:\\LegacySmartZip\\SmartZip.Settings.exe\",0"));
+            Check("shell legacy menu value ignores arcflow command", !ShellMenuService.IsLegacySmartZipMenuValue("\"F:\\系统软件\\ArcFlow\\ArcFlow.exe\" x --notify=off --open-folder=off \"%1\""));
+            Check("shell legacy menu value ignores unrelated smartzip viewer", !ShellMenuService.IsLegacySmartZipMenuValue("\"C:\\Tools\\SmartZipViewer\\SmartZip.exe\""));
+            Check("shell legacy menu value ignores empty", !ShellMenuService.IsLegacySmartZipMenuValue(""));
 
             var source = Path.Combine(root, "retry-source.zip");
             File.WriteAllText(source, "x");

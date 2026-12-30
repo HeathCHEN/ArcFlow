@@ -50,7 +50,26 @@ namespace ArcFlow.Core.Shell
         public static readonly string[] Commands = Items.Select(i => i.Command).ToArray();
         public static readonly string[] DefaultLabels = Items.Select(i => i.Label).ToArray();
         public const string RootName = "ArcFlow";
+        public const string LegacyRootName = "SmartZip";
         public const string ClassicMenuClsid = "{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
+
+        // 旧版 SmartZip 的静态菜单（级联根与历史平铺项）。仅删除能确认属于 SmartZip 的键。
+        private static readonly string[] LegacySmartZipFlatPaths = {
+            "AllFilesystemObjects\\shell\\OpenZip",
+            "*\\shell\\UnZip",
+            "AllFilesystemObjects\\shell\\AddZip",
+            "*\\shell\\unZipCP",
+            "AllFilesystemObjects\\shell\\SmartZipPanel",
+            "*\\shell\\SmartZipPreview",
+            "*\\shell\\CheckZip",
+            "*\\shell\\SmartZipUnZipTo",
+            "*\\shell\\SmartZipUnZipHere",
+            "AllFilesystemObjects\\shell\\SmartZip",
+            "SystemFileAssociations\\.zip\\shell\\SmartZip"
+        };
+        private static readonly string[] LegacySmartZipExecutables = {
+            "SmartZip.exe", "Contextmenu.exe", "SmartZip.Settings.exe"
+        };
 
         public static string NormalizeLabel(string value, int index)
         {
@@ -63,6 +82,89 @@ namespace ArcFlow.Core.Shell
             var item = Items[index];
             return PathUtil.QuoteArg(item.Executable(appDir)) + " " + item.Arguments
                 + (item.Command == "" ? "" : " \"%1\"");
+        }
+
+        /// <summary>判断注册表值中的可执行程序是否来自旧版 SmartZip 产品目录。</summary>
+        public static bool IsLegacySmartZipMenuValue(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            var text = value.Trim();
+            string exe;
+            if (text.StartsWith("\"", StringComparison.Ordinal))
+            {
+                var end = text.IndexOf('"', 1);
+                if (end <= 1) return false;
+                exe = text.Substring(1, end - 1);
+            }
+            else
+            {
+                var space = text.IndexOf(' ');
+                exe = space > 0 ? text.Substring(0, space) : text;
+            }
+            var comma = exe.LastIndexOf(',');
+            if (comma > 0) exe = exe.Substring(0, comma);
+            string name, dir;
+            try
+            {
+                name = Path.GetFileName(exe);
+                dir = Path.GetDirectoryName(exe);
+            }
+            catch { return false; }
+            if (!LegacySmartZipExecutables.Any(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase))) return false;
+            if (string.IsNullOrEmpty(dir)) return false;
+            var segments = dir.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            return segments.Any(s => string.Equals(s, "SmartZip", StringComparison.OrdinalIgnoreCase)
+                || s.StartsWith("SmartZip_", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "LegacySmartZip", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsOwnedLegacySmartZipKey(string keyPath)
+        {
+            try
+            {
+                using (var root = Registry.CurrentUser.OpenSubKey(keyPath))
+                {
+                    if (root == null) return false;
+                    if (IsLegacySmartZipMenuValue(root.GetValue("") as string)) return true;
+                    if (IsLegacySmartZipMenuValue(root.GetValue("Icon") as string)) return true;
+                    using (var command = root.OpenSubKey("command"))
+                        if (command != null && IsLegacySmartZipMenuValue(command.GetValue("") as string)) return true;
+                    using (var shell = root.OpenSubKey("shell"))
+                    {
+                        if (shell == null) return false;
+                        foreach (var verb in shell.GetSubKeyNames())
+                        {
+                            using (var verbKey = shell.OpenSubKey(verb))
+                            {
+                                if (verbKey == null) continue;
+                                if (IsLegacySmartZipMenuValue(verbKey.GetValue("") as string)) return true;
+                                if (IsLegacySmartZipMenuValue(verbKey.GetValue("Icon") as string)) return true;
+                                using (var command = verbKey.OpenSubKey("command"))
+                                    if (command != null && IsLegacySmartZipMenuValue(command.GetValue("") as string)) return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void CleanLegacySmartZipMenus(string classesRoot)
+        {
+            var roots = new List<string> {
+                classesRoot + "\\*\\shell\\" + LegacyRootName,
+                classesRoot + "\\Directory\\shell\\" + LegacyRootName
+            };
+            foreach (var path in LegacySmartZipFlatPaths) roots.Add(classesRoot + "\\" + path);
+            foreach (var path in roots)
+            {
+                try
+                {
+                    if (IsOwnedLegacySmartZipKey(path)) Registry.CurrentUser.DeleteSubKeyTree(path, false);
+                }
+                catch { }
+            }
         }
 
         private static void SetValue(RegistryKey key, string name, string value)
@@ -121,6 +223,7 @@ namespace ArcFlow.Core.Shell
                 for (var i = 0; i < Items.Count && i < selected.Length; i++)
                     if (Items[i].ForFolders && selected[i]) WriteMenuItem(folderRoot, i, labels != null && i < labels.Length ? labels[i] : DefaultLabels[i], icon, appDir);
             }
+            CleanLegacySmartZipMenus(classesRoot);
             return "已更新 ArcFlow 右键子菜单。";
         }
 
