@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -75,6 +76,7 @@ namespace ArcFlow.Settings
         private string passwordListHint = PasswordListLoadingHint;
         private bool passwordWritePending;
         private bool passwordReloadAfterWrite;
+        private bool passwordEntriesEditable;
 
         private bool IsPasswordLibraryOpen
         {
@@ -313,8 +315,13 @@ namespace ArcFlow.Settings
             bool externalVault = !protectedLibrary && (externalPasswordSource || PasswordLibraryUsesExternalFile());
             bool locked = !passwordViewUnlocked;
             bool editable = available && !externalVault && !locked && passwordListLoaded;
+            passwordEntriesEditable = editable;
             foreach (var editor in passwordEditors) editor.IsEnabled = editable;
-            passwordList.IsEnabled = editable;
+            // Keep the list enabled whenever it is loaded so the scrollbar, thumb drag,
+            // mouse wheel and wheel handoff keep working in read-only/external mode.
+            // Editing is disabled per row (PasswordEntry.CanEdit) and guarded in actions.
+            passwordList.IsEnabled = available && passwordListLoaded;
+            foreach (var entry in passwordEntries) entry.SetCanEdit(editable);
             passwordProtectionToggle.IsChecked = protectedLibrary;
             passwordProtectionToggle.IsEnabled = available && !externalVault;
             if (refreshPasswordButton != null)
@@ -331,7 +338,19 @@ namespace ArcFlow.Settings
             passwordListCard.IsEnabled = available && passwordListLoaded;
             passwordLockedCard.Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
             unlockPasswordLibrary.IsEnabled = available;
+            UpdatePasswordCategoryActions();
             SchedulePasswordPageHeightUpdate();
+        }
+
+        private void UpdatePasswordCategoryActions()
+        {
+            var category = SelectedPasswordCategory;
+            bool custom = category != AllPasswordCategories && category != UncategorizedPasswords;
+            int visibleCount = category == AllPasswordCategories
+                ? passwordEntries.Count : passwordEntries.Count(row => row.Category == category);
+            renamePasswordCategory.IsEnabled = passwordEntriesEditable && custom;
+            deletePasswordCategory.IsEnabled = passwordEntriesEditable && custom && visibleCount == 0;
+            deletePasswordCategory.ToolTip = custom ? "只有空分类可以删除。" : "请选择自行创建的分类。";
         }
 
         private void SetPasswordProtection(string mode, bool unlocked)
@@ -548,10 +567,7 @@ namespace ArcFlow.Settings
                 emptyPasswordList.Text = passwordListHint;
                 emptyPasswordList.Visibility = Visibility.Visible;
             }
-            bool custom = category != AllPasswordCategories && category != UncategorizedPasswords;
-            renamePasswordCategory.IsEnabled = custom && !externalPasswordSource;
-            deletePasswordCategory.IsEnabled = custom && !externalPasswordSource && visible.Count == 0;
-            deletePasswordCategory.ToolTip = custom ? "只有空分类可以删除。" : "请选择自行创建的分类。";
+            UpdatePasswordCategoryActions();
             var scroll = PasswordScroll;
             if (scroll != null)
                 scroll.ScrollToTop();
@@ -608,7 +624,7 @@ namespace ArcFlow.Settings
         {
             var button = args.OriginalSource as Button;
             var entry = button == null ? null : button.DataContext as PasswordEntry;
-            if (entry == null || passwordWritePending)
+            if (entry == null || passwordWritePending || !passwordEntriesEditable)
                 return;
             if (Equals(button.Tag, "delete"))
                 StartPasswordWrite("password-change", "delete", entry.Value);
@@ -629,6 +645,8 @@ namespace ArcFlow.Settings
 
         private void EditPassword(PasswordEntry entry)
         {
+            if (!passwordEntriesEditable)
+                return;
             bool adding = entry == null;
             if (adding && passwordEntries.Count >= 2000)
             {
@@ -668,6 +686,8 @@ namespace ArcFlow.Settings
 
         private void EditPasswordCategory(PasswordCategory category)
         {
+            if (!passwordEntriesEditable)
+                return;
             var content = new StackPanel();
             var input = EntryField(content, "分类名称", category == null ? "" : category.Name);
             if (!ShowEntryEditor(category == null ? "新增分类" : "重命名分类", content, input, () =>
@@ -702,6 +722,8 @@ namespace ArcFlow.Settings
 
         private void ImportPasswords()
         {
+            if (!passwordEntriesEditable)
+                return;
             var file = new OpenFileDialog {
                 Title = Localization.T("选择要导入的密码文件"),
                 Filter = Localization.T("密码列表、字典或旧版配置|*.txt;*.dic;*.lst;*.ini|所有文件|*.*")
@@ -742,10 +764,25 @@ namespace ArcFlow.Settings
             SaveChanges();
         }
 
-        private sealed class PasswordEntry
+        private sealed class PasswordEntry : INotifyPropertyChanged
         {
+            public event PropertyChangedEventHandler PropertyChanged;
+            private bool canEdit;
             public string Value { get; private set; }
             public string Uses { get; private set; }
+            public bool CanEdit
+            {
+                get { return canEdit; }
+                private set
+                {
+                    if (canEdit == value)
+                        return;
+                    canEdit = value;
+                    var handler = PropertyChanged;
+                    if (handler != null)
+                        handler(this, new PropertyChangedEventArgs("CanEdit"));
+                }
+            }
             public string CategoryName { get { return Category.Name; } }
             internal PasswordCategory Category { get; private set; }
 
@@ -755,6 +792,8 @@ namespace ArcFlow.Settings
                 Uses = "使用 " + uses + " 次";
                 Category = category;
             }
+
+            internal void SetCanEdit(bool value) { CanEdit = value; }
         }
 
         private sealed class PasswordCategory

@@ -37,6 +37,7 @@ $splitFirst = Join-Path $fixtures 'num.7z.001'
 foreach ($required in @($secretHeader, $sampleZip, $bigSecret, $splitFirst)) {
     if (!(Test-Path -LiteralPath $required)) { throw ('缺少测试夹具：' + $required) }
 }
+if (-not ('ArcFlow.Core.Config.ConfigSnapshot' -as [type])) { Add-Type -Path $coreSource }
 $baseTemp = [IO.Path]::GetTempPath().TrimEnd('\')
 $tmp = Join-Path $baseTemp ('af-item514-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -610,8 +611,80 @@ try {
     $exit = Wait-Exit $proc 30000
     Check 'G large archive output exists' ($exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $appBig 'big.bin')))
 
+    # P. External passFiles password sources in the interactive right-click flow.
+    $pass28 = Join-Path $tmp 'external-28.txt'
+    $sb28 = New-Object System.Text.StringBuilder
+    for ($i = 1; $i -le 27; $i++) { [void]$sb28.Append(('WrongCandidate{0:D2}' -f $i)).Append("`r`n") }
+    [void]$sb28.Append("ArcFlowPass!`r`n")
+    [IO.File]::WriteAllText($pass28, $sb28.ToString(), (New-Object Text.UTF8Encoding($false)))
+    $appP28 = New-App 'app-p28' ("`r`n[passFiles]`r`n1=$pass28`r`n") 0 1
+    $iniP28 = Join-Path $appP28 'ArcFlow.ini'
+    $cfgP28 = New-Object -TypeName ArcFlow.Core.Config.ConfigSnapshot -ArgumentList $iniP28, $appP28, ([IO.File]::ReadAllText($iniP28, [Text.Encoding]::UTF8))
+    $sessionP28 = [ArcFlow.Core.Passwords.PasswordSession]::Create($cfgP28, '', $null)
+    Check 'P external 28-line passFiles yields 28 candidates' ($sessionP28.CandidateCount -eq 28 -and ($sessionP28.Candidates -contains 'ArcFlowPass!')) ('count=' + $sessionP28.CandidateCount)
+    $arcP28 = Join-Path $appP28 '外部 28 密码.7z'
+    Copy-Item -LiteralPath $secretHeader -Destination $arcP28
+    $proc = Start-Interactive $appP28 ('x "' + $arcP28 + '"')
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $saw28 = $false
+    $sawPrompt = $false
+    $summaryWin = $null
+    while ([DateTime]::UtcNow -lt $deadline) {
+        foreach ($win in Get-ProcessWindows $proc.Id) {
+            $winName = ''
+            try { $winName = [string]$win.Current.Name } catch { continue }
+            if ($winName -like '*输入压缩包密码*' -or $winName -like '*解锁密码库*') { $sawPrompt = $true }
+            if ($winName -like '*ArcFlow - 解压结果通知*') { $summaryWin = $win }
+            if ($winName -eq 'ArcFlow - 正在解压') {
+                if (((Get-Texts $win) -join '|') -match '第\s*\d+\s*/\s*28\s*条') { $saw28 = $true }
+            }
+        }
+        if ($summaryWin) { break }
+        $proc.Refresh()
+        if ($proc.HasExited) { break }
+        Start-Sleep -Milliseconds 30
+    }
+    if (!$summaryWin) { $summaryWin = Wait-Window $proc 'ArcFlow - 解压结果通知' 10000 }
+    $summary = Get-SummaryText $summaryWin
+    Check 'P external passFiles progress reports 28 candidates' ($saw28 -and !$sawPrompt)
+    Check 'P external passFiles correct password auto-extracts without prompt' ($summary -match '最终结果：成功' -and $summary -match 'a\.txt' -and !$sawPrompt)
+    Click-Button $summaryWin '确定'
+    $exit = Wait-Exit $proc
+    Check 'P external passFiles extraction succeeds' ($exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $appP28 'a.txt')))
+
+    $passWrong = Join-Path $tmp 'external-wrong.txt'
+    $passWrong2 = Join-Path $tmp 'external-wrong2.txt'
+    $passGood1 = Join-Path $tmp 'external-good1.txt'
+    [IO.File]::WriteAllText($passWrong, "WrongExternalOne`r`nWrongExternalTwo`r`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($passWrong2, "WrongExternalThree`r`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($passGood1, "ArcFlowPass!`r`n", (New-Object Text.UTF8Encoding($false)))
+    $appPExtra = New-App 'app-ptra' ("`r`n[passFiles]`r`n1=$passWrong`r`n2=$passWrong2`r`n3=$passGood1`r`n") 10 1
+    $arcPExtra = Join-Path $appPExtra '外部 多文件.7z'
+    Copy-Item -LiteralPath $secretHeader -Destination $arcPExtra
+    $proc = Start-Interactive $appPExtra ('x "' + $arcPExtra + '"')
+    $resultWindow = Wait-Window $proc 'ArcFlow - 解压结果通知' 20000
+    $summary = Get-SummaryText $resultWindow
+    Check 'P external primary+multiple extra passFiles auto-extracts' ($summary -match '最终结果：成功' -and $summary -match 'a\.txt')
+    Click-Button $resultWindow '确定'
+    $exit = Wait-Exit $proc
+    Check 'P external extra passFiles extraction succeeds' ($exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $appPExtra 'a.txt')))
+
+    $appPBad = New-App 'app-pbad' ("`r`n[passFiles]`r`n1=$passWrong`r`n2=$passWrong2`r`n") 10 1
+    $arcPBad = Join-Path $appPBad '外部 失败候选.7z'
+    Copy-Item -LiteralPath $secretHeader -Destination $arcPBad
+    $proc = Start-Interactive $appPBad ('x "' + $arcPBad + '"')
+    $dialog = Wait-Window $proc 'ArcFlow - 输入压缩包密码' 20000
+    $dialogTexts = (Get-Texts $dialog) -join '|'
+    Check 'P external candidates all wrong then manual prompt' ($dialogTexts -match '都不正确' -or $dialogTexts -match '密码库')
+    Submit-Password $dialog 'ArcFlowPass!'
+    $resultWindow = Wait-Window $proc 'ArcFlow - 解压结果通知' 20000
+    $summary = Get-SummaryText $resultWindow
+    Check 'P manual password after external candidates fails extracts' ($summary -match '最终结果：成功' -and $summary -match 'a\.txt')
+    Click-Button $resultWindow '确定'
+    $exit = Wait-Exit $proc
+    Check 'P manual password after external candidates exits ok' ($exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $appPBad 'a.txt')))
+
     # R. Right-click menu registration keeps labels/selection and the new command runs interactively.
-    Add-Type -Path $coreSource
     $appMenu = New-App 'app-menu' '' 10 1
     $labels = [string[]]@('用 7-Zip 打开', '智能解压', '创建压缩包', '手动指定代码页解压', '打开 ArcFlow 设置',
         '解压前预览', '检查压缩包', '解压到…', '解压到当前位置')

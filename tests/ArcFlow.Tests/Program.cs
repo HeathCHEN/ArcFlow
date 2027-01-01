@@ -153,6 +153,7 @@ namespace ArcFlow.Tests
             RunCase(TestZipProbe, "sample.zip", "sample.7z", "sample-rar5.rar", "polyglot.zip.mp4", "secret-aes.zip", "secret-zipcrypto.zip");
             RunCase(TestPasswordLibrary);
             RunCase(TestPasswordFilesAndMetadata);
+            RunCase(TestPasswordSources);
             RunCase(TestPasswordVault, "vault-smartzip416-ask.txt");
             RunCase(TestPipelineEngine);
             RunCase(TestFlowRepairs);
@@ -217,6 +218,7 @@ namespace ArcFlow.Tests
             RunRepair("Cli");
             RunRepair("CliCoverage");
             RunCase(TestPasswordPromptHook, "secret-header.7z");
+            RunCase(TestPasswordSourceCli, "secret-header.7z");
         }
 
         [STAThread]

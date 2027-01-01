@@ -119,6 +119,167 @@ namespace ArcFlow.Tests
             finally { try { Directory.Delete(root, true); } catch { } }
         }
 
+        private static void TestPasswordSources()
+        {
+            var root = Path.GetDirectoryName(TempPath("pw-sources"));
+            try
+            {
+                var good1 = Path.Combine(root, "good1.txt");
+                var wrong1 = Path.Combine(root, "wrong1.txt");
+                var lines28 = Path.Combine(root, "lines28.txt");
+                var goodIni = Path.Combine(root, "good-ini.txt");
+                var wrongIni = Path.Combine(root, "wrong-ini.txt");
+                File.WriteAllText(good1, "ArcFlowPass!\r\n", new UTF8Encoding(false));
+                File.WriteAllText(wrong1, "WrongOnly\r\n", new UTF8Encoding(false));
+                var sb28 = new StringBuilder();
+                for (var i = 1; i <= 27; i++) sb28.Append("SynthWrong").Append(i).Append("\r\n");
+                sb28.Append("ArcFlowPass!\r\n");
+                File.WriteAllText(lines28, sb28.ToString(), new UTF8Encoding(false));
+                File.WriteAllText(goodIni, "[password]\r\n1=ArcFlowPass!\r\n", new UTF8Encoding(false));
+                File.WriteAllText(wrongIni, "[password]\r\n1=WrongOnly\r\n", new UTF8Encoding(false));
+                var iniPath = Path.Combine(root, "ArcFlow.ini");
+                Func<string, ConfigSnapshot> config = extra => new ConfigSnapshot(iniPath, root,
+                    "[set]\r\npassProbeEnabled=1\r\n" + extra);
+
+                var session = PasswordSession.Create(config(
+                    "[passFiles]\r\n1=" + lines28 + "\r\n\r\n[temp]\r\nlastPass=SynthWrong1\r\n"), "");
+                Check("password sources 28-line external primary with lastPass dedupe",
+                    session.Issue == "" && session.CandidateCount == 28 && session.Candidates[0] == "SynthWrong1"
+                    && session.Candidates.Contains("ArcFlowPass!"),
+                    "issue=" + session.Issue + " count=" + session.CandidateCount);
+
+                session = PasswordSession.Create(config(
+                    "[passFiles]\r\n1=" + wrong1 + "\r\n2=" + good1 + "\r\n"), "");
+                Check("password sources external primary plus extra passFiles",
+                    session.Issue == "" && session.CandidateCount == 2 && session.Candidates[0] == "WrongOnly"
+                    && session.Candidates[1] == "ArcFlowPass!",
+                    "issue=" + session.Issue + " count=" + session.CandidateCount
+                    + " values=" + string.Join("|", session.Candidates.ToArray()));
+
+                session = PasswordSession.Create(config("passDictFile=" + good1 + "\r\n"), "");
+                Check("password sources legacy passDictFile-only",
+                    session.Issue == "" && session.CandidateCount == 1 && session.Candidates[0] == "ArcFlowPass!",
+                    "issue=" + session.Issue + " count=" + session.CandidateCount);
+
+                session = PasswordSession.Create(config(
+                    "[passFiles]\r\n1=" + goodIni + "\r\n"), "");
+                Check("password sources INI external primary",
+                    session.Issue == "" && session.CandidateCount == 1 && session.Candidates[0] == "ArcFlowPass!",
+                    "issue=" + session.Issue + " count=" + session.CandidateCount);
+
+                session = PasswordSession.Create(config(
+                    "[passFiles]\r\n1=" + wrongIni + "\r\n2=" + good1 + "\r\n"), "");
+                Check("password sources INI primary plus plain extra file",
+                    session.Issue == "" && session.CandidateCount == 2 && session.Candidates.Contains("ArcFlowPass!"),
+                    "issue=" + session.Issue + " count=" + session.CandidateCount);
+
+                session = PasswordSession.Create(config(
+                    "passDictFile=" + good1 + "\r\nvaultPath=" + good1 + "\r\n[passFiles]\r\n1=\r\n"), "");
+                Check("password sources explicit empty passFiles beats stale legacy paths",
+                    session.Issue == "" && session.CandidateCount == 0,
+                    "issue=" + session.Issue + " count=" + session.CandidateCount);
+
+                session = PasswordSession.Create(new ConfigSnapshot(iniPath, root,
+                    "[set]\r\npassProbeEnabled=0\r\n[passFiles]\r\n1=" + good1 + "\r\n"), "");
+                Check("password sources passProbeEnabled=0 skips files", session.CandidateCount == 0);
+
+                var salt = new byte[16];
+                salt[0] = 5;
+                var credential = PasswordVault.Derive("VaultPass123", salt);
+                var sealedVault = PasswordVault.Seal("[password]\r\n1=ArcFlowPass!\r\n\r\n[temp]\r\nlastPass=\r\n", credential, "ask");
+                session = PasswordSession.Create(config(
+                    "[passFiles]\r\n1=" + good1 + "\r\n\r\n" + sealedVault), "");
+                Check("password sources protected vault stays locked without credential",
+                    session.Issue == "密码库已锁定，无可用密码" && session.CandidateCount == 0,
+                    "issue=" + session.Issue + " count=" + session.CandidateCount);
+                session = PasswordSession.Create(new ConfigSnapshot(iniPath, root,
+                    "[set]\r\npassProbeEnabled=1\r\n\r\n" + sealedVault), "", credential);
+                Check("password sources unlocked vault still reads inline library",
+                    session.Issue == "" && session.CandidateCount == 1 && session.Candidates[0] == "ArcFlowPass!",
+                    "issue=" + session.Issue + " count=" + session.CandidateCount);
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        private static void TestPasswordSourceCli()
+        {
+            var z7 = selectedEngine;
+            var zipDir = Path.GetDirectoryName(z7);
+            var archiveSource = Path.Combine(FixtureDir, "fixtures", "secret-header.7z");
+            var root = Path.GetDirectoryName(TempPath("pw-cli"));
+            try
+            {
+                var good1 = Path.Combine(root, "good1.txt");
+                var wrong1 = Path.Combine(root, "wrong1.txt");
+                var lines28 = Path.Combine(root, "lines28.txt");
+                var goodIni = Path.Combine(root, "good-ini.txt");
+                var wrongIni = Path.Combine(root, "wrong-ini.txt");
+                File.WriteAllText(good1, "ArcFlowPass!\r\n", new UTF8Encoding(false));
+                File.WriteAllText(wrong1, "WrongOnly\r\n", new UTF8Encoding(false));
+                var sb28 = new StringBuilder();
+                for (var i = 1; i <= 27; i++) sb28.Append("SynthWrong").Append(i).Append("\r\n");
+                sb28.Append("ArcFlowPass!\r\n");
+                File.WriteAllText(lines28, sb28.ToString(), new UTF8Encoding(false));
+                File.WriteAllText(goodIni, "[password]\r\n1=ArcFlowPass!\r\n", new UTF8Encoding(false));
+                File.WriteAllText(wrongIni, "[password]\r\n1=WrongOnly\r\n", new UTF8Encoding(false));
+                var salt = new byte[16];
+                salt[0] = 5;
+                var credential = PasswordVault.Derive("VaultPass123", salt);
+                var sealedVault = PasswordVault.Seal("[password]\r\n1=ArcFlowPass!\r\n\r\n[temp]\r\nlastPass=\r\n", credential, "ask");
+
+                Action<string, string, bool, string> verify = (name, extra, expectOk, expectedError) =>
+                {
+                    var appDir = Path.Combine(root, "app-" + name);
+                    Directory.CreateDirectory(appDir);
+                    var exe = Path.Combine(appDir, "ArcFlow.exe");
+                    File.Copy(Path.Combine(cliSandbox, "ArcFlow.exe"), exe);
+                    File.Copy(Path.Combine(cliSandbox, "ArcFlow.Core.dll"), Path.Combine(appDir, "ArcFlow.Core.dll"));
+                    File.WriteAllText(Path.Combine(appDir, "ArcFlow.ini"),
+                        "[set]\r\nzipDir=" + zipDir + "\r\npassProbeEnabled=1\r\n"
+                        + "delSource=0\r\ndelWhenHasPass=0\r\ndelIntermediate=0\r\ndelAfterCopy=0\r\nextractPrecheck=0\r\n"
+                        + "watchEnabled=0\r\nresultNotify=0\r\nopenFolderAfter=0\r\n" + extra,
+                        new UTF8Encoding(false));
+                    var archive = Path.Combine(appDir, "enc.7z");
+                    File.Copy(archiveSource, archive);
+                    var outDir = Directory.CreateDirectory(Path.Combine(root, "out-" + name)).FullName;
+                    var x = RunProcess(exe, appDir, "x", "--notify=off", "--open-folder=off",
+                        "--output=" + outDir, "--result=" + Path.Combine(root, "x-" + name + ".json"), archive);
+                    var t = RunProcess(exe, appDir, "t", "--notify=off", "--result=" + Path.Combine(root, "t-" + name + ".json"), archive);
+                    var l = RunProcess(exe, appDir, "list", "--result=" + Path.Combine(root, "l-" + name + ".json"), archive);
+                    var d = RunProcess(exe, appDir, "detect", "--verify=on", "--result=" + Path.Combine(root, "d-" + name + ".json"), archive);
+                    if (expectOk)
+                    {
+                        Check("password source cli " + name + " x/list/t/detect succeed",
+                            x.Exit == 0 && File.Exists(Path.Combine(outDir, "a.txt"))
+                            && t.Exit == 0 && t.Out.Contains("\"status\":\"ok\"")
+                            && l.Exit == 0 && l.Out.Contains("a.txt")
+                            && d.Exit == 0 && d.Out.Contains("\"status\":\"ok\""),
+                            "x=" + x.Exit + " t=" + t.Exit + " l=" + l.Exit + " d=" + d.Exit
+                            + " xout=" + x.Out.Trim() + " dout=" + d.Out.Trim());
+                    }
+                    else
+                    {
+                        Check("password source cli " + name + " x/list/t/detect fail",
+                            x.Exit != 0 && !File.Exists(Path.Combine(outDir, "a.txt"))
+                            && t.Exit != 0 && l.Exit != 0 && d.Exit != 0,
+                            "x=" + x.Exit + " t=" + t.Exit + " l=" + l.Exit + " d=" + d.Exit + " xout=" + x.Out.Trim());
+                        if (expectedError != "")
+                            Check("password source cli " + name + " reports reason", x.Out.Contains(expectedError), "xout=" + x.Out.Trim());
+                    }
+                };
+
+                verify("passfiles-only", "[passFiles]\r\n1=" + good1 + "\r\n", true, "");
+                verify("passfiles-28", "[passFiles]\r\n1=" + lines28 + "\r\n\r\n[temp]\r\nlastPass=SynthWrong1\r\n", true, "");
+                verify("passfiles-extra", "[passFiles]\r\n1=" + wrong1 + "\r\n2=" + good1 + "\r\n", true, "");
+                verify("passdict-only", "passDictFile=" + good1 + "\r\n", true, "");
+                verify("passfiles-ini-primary", "[passFiles]\r\n1=" + goodIni + "\r\n", true, "");
+                verify("passfiles-ini-extra", "[passFiles]\r\n1=" + wrongIni + "\r\n2=" + good1 + "\r\n", true, "");
+                verify("passfiles-cleared-stale", "passDictFile=" + good1 + "\r\nvaultPath=" + good1 + "\r\n[passFiles]\r\n1=\r\n", false, "密码错误或压缩包已加密");
+                verify("vault-locked", "\r\n" + sealedVault, false, "密码库已锁定，无可用密码");
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
         private static void TestPasswordPromptHook()
         {
             var z7 = selectedEngine;

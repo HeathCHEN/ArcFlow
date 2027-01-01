@@ -875,8 +875,8 @@
                                        VerticalAlignment="Center" Margin="10,0,6,0"/>
                             <TextBlock Text="{Binding Uses}" Foreground="{DynamicResource Muted}" FontSize="13"
                                        VerticalAlignment="Center" Margin="10,0,6,0"/>
-                            <Button Content="修改" Tag="edit" Margin="6,0,0,0" AutomationProperties.Name="修改密码"/>
-                            <Button Content="删除" Tag="delete" Margin="6,0,0,0" AutomationProperties.Name="删除密码"/>
+                            <Button Content="修改" Tag="edit" Margin="6,0,0,0" AutomationProperties.Name="修改密码" IsEnabled="{Binding CanEdit}"/>
+                            <Button Content="删除" Tag="delete" Margin="6,0,0,0" AutomationProperties.Name="删除密码" IsEnabled="{Binding CanEdit}"/>
                         </StackPanel>
                         <TextBlock Text="{Binding Value}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                     </DockPanel>
