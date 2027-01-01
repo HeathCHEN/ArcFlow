@@ -261,7 +261,7 @@ namespace ArcFlow.Core.Extraction
                     if (credential != null) request.Credential = credential;
                 }
                 ctx.Passwords = PasswordSession.Create(request.Config, request.Password, credential);
-                ctx.Maintenance = PasswordMaintenance.For(request.Config, ctx.Passwords);
+                ctx.Maintenance = PasswordMaintenance.For(request.Config, ctx.Passwords, request.InternalConfigSaved);
                 ctx.Result.TempRoot = OutputCommit.Temporary(Path.GetTempPath());
                 var frame = CreateFrame(ctx, root, 0);
                 var observer = PipelineProgress.Chain(flow, PipelineProgress.Observe(request.Progress));
@@ -304,6 +304,7 @@ namespace ArcFlow.Core.Extraction
             catch (Exception ex) { ctx.AddFailure(root.First, ex.Message); }
             finally
             {
+                ExtractionService.RestoreWatchActiveMark(ctx);
                 try { OutputCommit.Clean(ctx.Result.TempRoot); }
                 catch (Exception ex) { ctx.AddFailure(ctx.Result.TempRoot, "暂存区清理失败：" + ex.Message); }
                 if (flow != null)

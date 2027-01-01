@@ -82,12 +82,20 @@ namespace ArcFlow.Core.Extraction
         public bool NonBlocking;
         public Func<bool> CanRecycle;
         public Action<PipelineProgress> Progress;
+        // Download-watch integration: only watch auto-extraction sets these, so right-click/CLI
+        // behavior (no .解压中 rename, no watch volume notes, no staged notification) stays intact.
+        public bool WatchMode;
+        public bool WatchInProgressMark;
+        public Action<ExtractionResult> BeforeCopy;
         // Interactive hooks. Null in headless/silent mode; callers only wire them when UI is allowed.
         public Func<PasswordPromptRequest, string> PasswordPrompt;
         public Func<VaultUnlockRequest, VaultCredential> VaultUnlock;
         // P1-4 密码库运行期维护（autoAddPass/次数/排序/裁剪）统一接入点：
         // 任何引擎确认可用密码后都会回调 (password, source)，这里不落盘/不写明文日志。
         public Action<string, string> PasswordSuccess;
+        // 密码运行期维护写回配置文件（lastPass/密码库区）后的回调；
+        // 下载监视用它刷新自身配置快照基线，避免把内部回写误判为外部配置变更而取消正在解压的任务。
+        public Action InternalConfigSaved;
         // 多选/worker 等场景可强制串行试密码（旧版 PasswordProbeLimit 的 worker/queued 规则）。
         public bool SerialPasswordProbe;
         internal ProbeCacheStore ProbeCacheStore;
@@ -113,6 +121,21 @@ namespace ArcFlow.Core.Extraction
     {
         public string Path = "";
         public string Message = "";
+    }
+
+    public sealed class CompletedVolumeNote
+    {
+        public SplitInspectResult Report;
+        public string Path = "";
+        public bool Nested;
+        public string Output = "";
+    }
+
+    internal sealed class WatchLayerMark
+    {
+        public string Original = "";
+        public string Marked = "";
+        public ExtractionFrameContext Frame;
     }
 
     public sealed class ExtractionResult
@@ -143,6 +166,8 @@ namespace ArcFlow.Core.Extraction
         public long EndQpc;
         public long DurationMs;
         public List<string> LogOptions = new List<string>();
+        public List<SplitInspectResult> PendingVolumes = new List<SplitInspectResult>();
+        public List<CompletedVolumeNote> CompletedVolumes = new List<CompletedVolumeNote>();
     }
 
     public sealed class ExtractionFrameContext : PipelineFrame
@@ -217,6 +242,7 @@ namespace ArcFlow.Core.Extraction
         internal bool MojibakeSkippedCopy;
         internal bool EmptyExtractionSeen;
         internal readonly Stopwatch Clock = Stopwatch.StartNew();
+        internal WatchLayerMark ActiveWatchMark;
 
         public ExtractionTaskContext(ExtractionRequest request)
         {
@@ -794,6 +820,11 @@ namespace ArcFlow.Core.Extraction
         public void CopyOutputsToTarget()
         {
             if (!Request.CopyTo || Result.Errors.Count > 0 || Result.Skips.Count > 0) return;
+            if (Request.BeforeCopy != null)
+            {
+                try { Request.BeforeCopy(Result); }
+                catch { }
+            }
             if (MojibakeSkippedCopy || MojibakeState == "tool" || MojibakeState == "handled")
             {
                 CopySkipped = true;
@@ -917,6 +948,7 @@ namespace ArcFlow.Core.Extraction
             var p = new Pipeline<ExtractionTaskContext, ExtractionFrameContext>("extract");
             p.Add("nested-mark", 1, (c, f) => c.AddStep("嵌套: " + f.Archive), NestedMarkUp, (c, f) => f.IsNested);
             p.Add("frame-setup", 10, FrameSetupDown, null, (c, f) => !f.IsFinalize);
+            p.Add("watch-layer", 11, WatchLayerDown, WatchLayerUp, (c, f) => !f.IsFinalize && c.Request.WatchInProgressMark);
             p.Add("archive-scan", 19, ArchiveScanDown, null, (c, f) => !f.IsFinalize);
             p.Add("embedded-extract", 22, ExtractDown, null, (c, f) => !f.IsFinalize);
             p.Add("output-rules", 28, OutputRulesDown, null, (c, f) => !f.IsFinalize);
@@ -1054,10 +1086,89 @@ namespace ArcFlow.Core.Extraction
             frame.TmpDir = OutputCommit.Reserve(Path.Combine(frame.TmpRoot, "x"), false);
         }
 
+        // 下载监视专用：当前解压层源文件临时改名“原名.解压中”（分卷成员不改名）。
+        // 同一时刻只保留一个活跃标记：进入内层前先恢复外层；结束/失败/取消/异常由 WatchLayerUp 与
+        // ExecuteGroup finally 恢复，right-click/CLI 请求不设置 WatchInProgressMark，不受影响。
+        private static void WatchLayerDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            if (!ctx.Request.WatchInProgressMark || frame.IsFinalize) return;
+            RestoreWatchActiveMark(ctx);
+            if (frame.IsVolume || (frame.Group != null && frame.Group.IsVolume)) return;
+            var original = frame.Archive ?? "";
+            if (original == "" || WatchStateStore.IsInProgressPath(original)) return;
+            if (!File.Exists(original) || Directory.Exists(original)) return;
+            var marked = original + WatchStateStore.InProgressSuffix();
+            if (File.Exists(marked) || Directory.Exists(marked))
+            {
+                ctx.AddStep("跳过 .解压中 改名（目标已存在）：" + marked);
+                return;
+            }
+            try { File.Move(original, marked); }
+            catch (Exception ex)
+            {
+                ctx.AddStep("源文件改名 .解压中 失败：" + original + " / " + ex.Message);
+                return;
+            }
+            if (!File.Exists(marked) || File.Exists(original)) return;
+            WatchStateStore.ShellNotifyRenamed(original, marked);
+            ctx.AddStep("改名 .解压中: " + original + " -> " + marked);
+            ctx.ActiveWatchMark = new WatchLayerMark { Original = original, Marked = marked, Frame = frame };
+            frame.Archive = marked;
+            frame.Input = marked;
+        }
+
+        private static void WatchLayerUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            if (ctx.ActiveWatchMark != null && ctx.ActiveWatchMark.Frame == frame)
+                RestoreWatchActiveMark(ctx);
+        }
+
+        internal static void RestoreWatchActiveMark(ExtractionTaskContext ctx)
+        {
+            var active = ctx.ActiveWatchMark;
+            if (active == null) return;
+            ctx.ActiveWatchMark = null;
+            var marked = active.Marked;
+            var original = active.Original;
+            if (string.IsNullOrEmpty(marked) || !File.Exists(marked) || Directory.Exists(marked)) return;
+            var target = original;
+            if (File.Exists(original) || Directory.Exists(original))
+            {
+                target = WatchStateStore.UniqueRecoverPath(original);
+                ctx.AddStep("恢复 .解压中 文件名时原名已存在，已另存为：" + marked + " -> " + target);
+            }
+            try { File.Move(marked, target); }
+            catch (Exception ex)
+            {
+                ctx.AddStep("恢复 .解压中 文件名失败：" + marked + " -> " + target + " / " + ex.Message);
+                return;
+            }
+            if (!File.Exists(target)) return;
+            WatchStateStore.ShellNotifyRenamed(marked, target);
+            ctx.AddStep("恢复 .解压中 文件名: " + marked + " -> " + target);
+            var frame = active.Frame;
+            if (frame != null)
+            {
+                if (frame.Archive == marked) frame.Archive = target;
+                if (frame.Input == marked) frame.Input = target;
+                if (frame.Group != null)
+                {
+                    foreach (var member in frame.Group.Members)
+                        if (string.Equals(member.Path, original, StringComparison.OrdinalIgnoreCase))
+                            member.Path = target;
+                }
+            }
+            foreach (var stamp in ctx.Intermediate)
+                if (string.Equals(stamp.Path, original, StringComparison.OrdinalIgnoreCase))
+                    stamp.Path = target;
+        }
+
         private static void ArchiveScanDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.Check();
-            var ext = Path.GetExtension(frame.Archive).TrimStart('.');
+            var logicalPath = string.IsNullOrEmpty(frame.DisplayPath) ? frame.Archive : frame.DisplayPath;
+            if (WatchStateStore.IsInProgressPath(logicalPath)) logicalPath = WatchStateStore.StripInProgressSuffix(logicalPath);
+            var ext = Path.GetExtension(logicalPath).TrimStart('.');
             var alias = frame.IsNested ? "" : (ctx.Request.AsExt ?? "").TrimStart('.');
             if (alias != "" && (!Regex.IsMatch(alias, @"^[a-zA-Z0-9_+-]{1,24}(\.[a-zA-Z0-9_+-]{1,24})?$") || frame.IsVolume))
             {
@@ -1635,6 +1746,22 @@ namespace ArcFlow.Core.Extraction
         private static void NestedMarkUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.AddStep("解压嵌套 <--> " + frame.Archive);
+            if (ctx.Request.WatchMode && frame.Group != null && frame.Group.IsVolume && frame.Placed &&
+                !frame.Stop && ctx.Result.Errors.Count == 0 && ctx.Result.Skips.Count == 0)
+            {
+                var report = ArchiveDetect.InspectSplit(frame.Group.First);
+                if (report != null && report.IsVolume && report.Complete)
+                {
+                    ctx.Result.CompletedVolumes.Add(new CompletedVolumeNote
+                    {
+                        Report = report,
+                        Path = frame.Group.First,
+                        Nested = frame.IsNested,
+                        Output = frame.PrimaryOutput != "" ? frame.PrimaryOutput
+                            : (frame.OutputsPlanItems.Count > 0 ? frame.OutputsPlanItems[0] : "")
+                    });
+                }
+            }
             if (!ctx.Request.DeleteIntermediate || !frame.Placed || frame.Stop || ctx.Result.Errors.Count != 0) return;
             if (!frame.Group.SafeToRecycle) { ctx.Skip(frame.Archive, "无法确认分卷完整性，保留中间包"); return; }
             ctx.Intermediate.AddRange(frame.Group.Members);
@@ -1666,6 +1793,18 @@ namespace ArcFlow.Core.Extraction
                 if (!known && !group.IsVolume && !(ctx.AutoDetect && ArchiveDetect.IsArchiveFile(candidate))) continue;
                 if (!seen.Add(group.First)) continue;
                 foreach (var member in group.Members) seen.Add(member.Path);
+                if (ctx.Request.WatchMode && group.IsVolume)
+                {
+                    // 嵌套解出的分卷组不齐全：旧版停止该层嵌套、记录等待分卷，外层照常完成并保留该组，
+                    // 后续卷补齐时由下载监视的 pending 状态机继续解压。
+                    var partial = ArchiveDetect.InspectSplit(candidate);
+                    if (partial != null && partial.IsVolume && !partial.Complete)
+                    {
+                        ctx.Result.PendingVolumes.Add(partial);
+                        ctx.Skip(candidate, "分卷不齐全，停止解压");
+                        continue;
+                    }
+                }
                 if (group.Failure != null) { ctx.AddFailure(candidate, group.Failure); continue; }
                 if (group.Members.Any(m => !owned.Contains(m.Path)))
                 {

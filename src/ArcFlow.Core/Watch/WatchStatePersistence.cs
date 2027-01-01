@@ -244,6 +244,25 @@ namespace ArcFlow.Core.Watch
             return text;
         }
 
+        /// <summary>监视记录/详情里的完整链路：a.rar → b.rar → 产物（只在 watchShowChain 开启时写入）。</summary>
+        public static string ChainRecordText(IEnumerable<string> chainLayers, string outputPath = "")
+        {
+            var layers = chainLayers != null ? new List<string>(chainLayers) : new List<string>();
+            var text = ChainArrowText(layers);
+            if (!string.IsNullOrEmpty(outputPath))
+            {
+                var outName = Path.GetFileName(outputPath);
+                if (!string.IsNullOrEmpty(outName))
+                {
+                    var lastLayer = layers.Count > 0 ? layers[layers.Count - 1] : "";
+                    if (string.IsNullOrEmpty(lastLayer)
+                        || !string.Equals(lastLayer, outName, StringComparison.OrdinalIgnoreCase))
+                        text += (text != "" ? " → " : "") + outName;
+                }
+            }
+            return text;
+        }
+
         public void WriteProgress(bool active, string phase, string sourceName, string currentName, int layer, IEnumerable<string> chain)
         {
             if (EnsureDir() == "") return;

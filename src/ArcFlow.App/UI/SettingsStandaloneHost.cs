@@ -158,9 +158,7 @@ namespace ArcFlow.Settings
                 File.Exists(Path.Combine(appDir, "cmdLog.txt")) ? "1" : "0",
                 exe, "");
             var menuLabels = GetMenuLabels(snapshot);
-            var menuLabelMessage = new List<string> { "menu-labels" };
-            menuLabelMessage.AddRange(menuLabels);
-            Emit(menuLabelMessage.ToArray());
+            EmitMenuLabels(snapshot);
             Emit("classic-menu-status", ShellMenuService.ClassicMenuActive() ? "1" : "0");
             EmitMenuState(menuLabels);
             Emit("update-status", "unavailable", "", "当前版本不提供自动更新或回滚，请到发布页手动下载。");
@@ -176,6 +174,14 @@ namespace ArcFlow.Settings
             for (var i = 0; i < ShellMenuService.Items.Count; i++)
                 menuLabels[i] = ShellMenuService.NormalizeLabel(snapshot.Get(ShellMenuService.Items[i].Key), i);
             return menuLabels;
+        }
+
+        private void EmitMenuLabels(ConfigSnapshot snapshot)
+        {
+            var labels = GetMenuLabels(snapshot);
+            var message = new List<string> { "menu-labels" };
+            message.AddRange(labels);
+            Emit(message.ToArray());
         }
 
         private void EmitMenuState(string[] menuLabels)
@@ -454,6 +460,9 @@ namespace ArcFlow.Settings
 
             if (statusOnly)
                 return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+            // 打开设置时只读检查：配置未启用/没有可用目录时不停止现有监视、不改写自启项。
+            if (startup && !run)
+                return BuildWatchStatus(snapshot, store, dirs, owner, notes);
 
             // startup 仅做只读检查；只有配置开启且当前没有监视实例时才按既有行为启动监视。
             // 禁用/未配置时不因打开设置而改写开机自启项。
@@ -589,7 +598,8 @@ namespace ArcFlow.Settings
             WatchOwnerInfo owner, List<string> notes)
         {
             var running = owner != null;
-            var status = WatchStateStore.StatusText(false, snapshot.GetBool("watchEnabled"),
+            var english = (snapshot.Get("language") ?? "").StartsWith("en", StringComparison.OrdinalIgnoreCase);
+            var status = WatchStateStore.StatusText(english, snapshot.GetBool("watchEnabled"),
                 snapshot.GetBool("watchAuto"), snapshot.GetInt("watchInterval", 15),
                 snapshot.GetBool("watchSilent", true), running, owner,
                 running ? store.ModeInfo() : null, ProductInfo.Release, ProductInfo.ConfigRevision, dirs,
@@ -1340,8 +1350,20 @@ namespace ArcFlow.Settings
             {
                 service.Apply(changes);
             }
-            QueueWatch("apply");
+            var watchChanged = request.Rules.ContainsKey("watchDirs")
+                || request.Fields.Keys.Any(key => key == "watchEnabled" || key == "watchAuto" || key == "watchSilent"
+                    || key == "watchRecursive" || key == "watchInterval" || key == "watchStable");
+            var languageChanged = request.Fields.ContainsKey("language");
+            var menuChanged = request.Fields.Keys.Any(key => ShellMenuService.Keys.Contains(key));
+            // 只在与下载监视相关的键变化时通知后台；无关配置变化不重置稳定计时/已见状态。
+            if (languageChanged) QueueWatch("watch-restart");
+            else if (watchChanged) QueueWatch("apply");
             Emit("saved", request.Id);
+            if (languageChanged || menuChanged)
+            {
+                try { EmitMenuLabels(service.Snapshot()); }
+                catch { }
+            }
             RefreshFlowState(false);
             if (!request.Fields.Keys.Any(key => key.StartsWith("previewCacheMax", StringComparison.Ordinal))) return;
             try

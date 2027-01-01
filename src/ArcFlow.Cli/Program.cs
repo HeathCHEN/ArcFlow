@@ -72,6 +72,8 @@ namespace ArcFlow.Cli
             // 旧版 --sz-vault-probe 兼容：外部 UNC 密码库只读探测子进程，只回写状态。
             if (args.Length > 0 && args[0] == "--sz-vault-probe")
                 return RunVaultProbe(args);
+            if (args.Length >= 2 && args[0] == WatchNotifyQueue.HostArgument)
+                return WatchNotifyHost.Run(args[1]);
             if (args.Length == 0 || (args.Length == 1 && (args[0] == "--settings" || args[0] == "--standalone")))
                 return LaunchSettings("--standalone");
             if (args.Length == 1 && args[0] == "--task-list") return LaunchSettings("--task-list");

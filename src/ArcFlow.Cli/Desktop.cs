@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -311,10 +312,34 @@ namespace ArcFlow.Cli
 
         private static string WatchText(WatchNotification notice)
         {
-            var message = notice.Message;
-            if (!String.IsNullOrEmpty(notice.Source)) message += "\n" + notice.Source;
-            if (!String.IsNullOrEmpty(notice.Chain)) message += "\n" + notice.Chain;
-            return message;
+            return notice == null ? "" : (notice.Message ?? "");
+        }
+
+        private static Icon LoadWatchTrayIcon(ConfigSnapshot config, string appDir, string exePath)
+        {
+            try
+            {
+                var configured = config.ResolvePath("icon");
+                if (!string.IsNullOrEmpty(configured) && File.Exists(configured))
+                    return new Icon(configured);
+            }
+            catch { }
+            try
+            {
+                var bundled = Path.Combine(appDir, "ico.ico");
+                if (File.Exists(bundled)) return new Icon(bundled);
+            }
+            catch { }
+            try { return Icon.ExtractAssociatedIcon(exePath); }
+            catch { return null; }
+        }
+
+        private static string WatchTraySummary(string text, int maxLen)
+        {
+            text = (text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            while (text.Contains("  ")) text = text.Replace("  ", " ");
+            if (maxLen > 0 && text.Length > maxLen) text = text.Substring(0, maxLen - 1) + "…";
+            return text;
         }
 
         private static int RunWatchTray(WatchServiceHost host, string appDir, string iniPath, ConfigSnapshot config)
@@ -324,39 +349,89 @@ namespace ArcFlow.Cli
             Func<string, string, string> T = (zh, en) => english ? en : zh;
             var balloonState = new WatchBalloonClickState();
             var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            var notifyQueueDir = WatchNotifyQueue.QueueDirectory(host.Store.DataDir, exePath);
             var menu = new System.Windows.Forms.ContextMenuStrip();
             var icon = new System.Windows.Forms.NotifyIcon();
             var poll = new Timer { Interval = 350 };
             var ui = new Control();
             ui.CreateControl();
-            Form progress = null;
-            Label detail = null;
+            var watchUi = new WatchUi(ui, config, english, () => host.CurrentSource);
+            host.InteractiveProgress = watchUi.Progress;
+            host.PasswordPrompt = watchUi.PromptPassword;
+            host.VaultUnlock = watchUi.UnlockVault;
+            host.InteractiveCancelled = watchUi.IsCancelled;
+            host.InteractiveBegin = watchUi.Begin;
+            host.InteractiveEnd = watchUi.End;
+            WatchPromptForm promptForm = null;
+            var shuttingDown = false;
+            var notifyTitle = T("ArcFlow 下载监视", "ArcFlow Download Watch");
+            Action<string, bool> trayTip = (text, success) =>
+            {
+                var notice = new WatchNotification { Kind = "tray", Message = text, Success = success };
+                try
+                {
+                    if (WatchNotifyQueue.EnsureHost(exePath, notifyQueueDir)
+                        && WatchNotifyQueue.Publish(notifyQueueDir, notifyTitle, notice))
+                        return;
+                }
+                catch { }
+                try
+                {
+                    icon.ShowBalloonTip(2500, notifyTitle, text, success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                    balloonState.OnShown(null);
+                }
+                catch { }
+            };
             Action<WatchNotification> show = notice =>
             {
                 try
                 {
-                    var message = WatchText(notice);
+                    if (notice == null) return;
+                    if (notice.Kind == "prompt")
+                    {
+                        var items = notice.Items != null && notice.Items.Count > 0
+                            ? notice.Items : (string.IsNullOrEmpty(notice.Source) ? new List<string>() : new List<string> { notice.Source });
+                        if (promptForm == null || promptForm.IsDisposed)
+                        {
+                            var form = new WatchPromptForm(english);
+                            form.OnExtract = paths =>
+                            {
+                                if (shuttingDown) return;
+                                try { host.QueuePromptExtract(paths); } catch { }
+                            };
+                            form.OnLater = paths =>
+                            {
+                                if (shuttingDown) return;
+                                try { host.PromptLater(paths); } catch { }
+                            };
+                            promptForm = form;
+                            form.AddPaths(items);
+                            form.Show();
+                        }
+                        else promptForm.AddPaths(items);
+                    }
                     if (notice.Notify)
                     {
-                        icon.ShowBalloonTip(4000, T("ArcFlow 下载监视", "ArcFlow download watch"), message,
-                            notice.Success ? ToolTipIcon.Info : ToolTipIcon.Warning);
-                        balloonState.OnShown(notice);
+                        var message = WatchText(notice);
+                        var published = false;
+                        try
+                        {
+                            if (WatchNotifyQueue.EnsureHost(exePath, notifyQueueDir))
+                                published = WatchNotifyQueue.Publish(notifyQueueDir, notifyTitle, notice);
+                        }
+                        catch { published = false; }
+                        if (!published)
+                        {
+                            icon.ShowBalloonTip(4000, notifyTitle, message,
+                                notice.Success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                            balloonState.OnShown(notice);
+                        }
                     }
-                    if (notice.Kind == "startup" || notice.Kind == "prompt") return;
-                    if (notice.Silent)
+                    if (notice.Kind == "result")
                     {
-                        if (progress != null && !progress.IsDisposed) progress.Close();
+                        watchUi.ShowResult(notice.Result);
                         return;
                     }
-                    if (progress == null || progress.IsDisposed)
-                    {
-                        progress = new Form { Text = T("ArcFlow 下载监视", "ArcFlow download watch"),
-                            Width = 520, Height = 185, StartPosition = FormStartPosition.CenterScreen };
-                        detail = new Label { Dock = DockStyle.Fill, Padding = new Padding(12), AutoEllipsis = true, UseMnemonic = false };
-                        progress.Controls.Add(detail);
-                    }
-                    detail.Text = message;
-                    if (!progress.Visible) progress.Show();
                 }
                 catch (Exception ex) { WriteStderr("ArcFlow: 无法显示监视通知：" + ex.Message + "\n"); }
             };
@@ -376,8 +451,17 @@ namespace ArcFlow.Cli
                 {
                     try
                     {
-                        icon.Text = host.Paused ? T("ArcFlow 下载监视（已暂停）", "ArcFlow download watch (paused)")
-                            : T("ArcFlow 下载监视", "ArcFlow download watch");
+                        var baseText = host.Paused
+                            ? T("ArcFlow 下载监视（已暂停）", "ArcFlow Download Watch (paused)")
+                            : T("ArcFlow 下载监视", "ArcFlow Download Watch");
+                        var showChain = host.Store == null ? false : LoadWatchShowChain(iniPath);
+                        if (showChain)
+                        {
+                            var progress = host.Store.ProgressInfo();
+                            var progressText = WatchStateStore.ProgressText(progress, english);
+                            if (progressText != "") baseText = WatchTraySummary(progressText, 120);
+                        }
+                        icon.Text = baseText.Length > 63 ? baseText.Substring(0, 62) + "…" : baseText;
                     }
                     catch { }
                 };
@@ -386,6 +470,7 @@ namespace ArcFlow.Cli
                     host.SetPaused(!host.Paused);
                     pauseItem.Checked = host.Paused;
                     updateTooltip();
+                    trayTip(host.Paused ? T("已暂停扫描", "Scanning paused") : T("已继续扫描", "Scanning resumed"), true);
                 };
                 var scanItem = new ToolStripMenuItem(T("立即扫描", "Scan now"));
                 scanItem.Click += (sender, args) =>
@@ -394,8 +479,9 @@ namespace ArcFlow.Cli
                     {
                         host.SetPaused(false);
                         pauseItem.Checked = false;
-                        updateTooltip();
                     }
+                    updateTooltip();
+                    trayTip(T("正在扫描监视文件夹…", "Scanning watched folders…"), true);
                     host.RequestScan();
                 };
                 var copyItem = new ToolStripMenuItem(T("自动复制解压结果", "Auto-copy extracted results"));
@@ -407,26 +493,12 @@ namespace ArcFlow.Cli
                     {
                         host.SetAutoCopy(iniPath, appDir, target);
                         copyItem.Checked = target;
-                        try
-                        {
-                            icon.ShowBalloonTip(1500, T("ArcFlow 下载监视", "ArcFlow download watch"),
-                                target ? T("已开启自动复制解压结果", "Auto-copying extracted results: on")
-                                    : T("已关闭自动复制解压结果", "Auto-copying extracted results: off"),
-                                ToolTipIcon.Info);
-                            balloonState.OnShown(null);
-                        }
-                        catch { }
+                        trayTip(target ? T("已开启自动复制解压结果", "Auto-copy extraction results enabled")
+                            : T("已关闭自动复制解压结果", "Auto-copy extraction results disabled"), true);
                     }
                     catch (Exception ex)
                     {
-                        try
-                        {
-                            icon.ShowBalloonTip(2000, T("ArcFlow 下载监视", "ArcFlow download watch"),
-                                T("切换自动复制失败：", "Failed to toggle auto-copy: ") + ex.Message,
-                                ToolTipIcon.Warning);
-                            balloonState.OnShown(null);
-                        }
-                        catch { }
+                        trayTip(T("切换自动复制失败：", "Failed to toggle auto-copy: ") + ex.Message, false);
                     }
                 };
                 menu.Opening += (sender, args) =>
@@ -447,12 +519,8 @@ namespace ArcFlow.Cli
                 menu.Items.Add(copyItem);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add(exitItem);
-                try
-                {
-                    var iconHandle = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
-                    if (iconHandle != null) icon.Icon = iconHandle;
-                }
-                catch { }
+                var trayIcon = LoadWatchTrayIcon(config, appDir, exePath);
+                if (trayIcon != null) icon.Icon = trayIcon;
                 icon.ContextMenuStrip = menu;
                 icon.DoubleClick += (sender, args) => LaunchSettings("--standalone");
                 updateTooltip();
@@ -475,7 +543,8 @@ namespace ArcFlow.Cli
                 catch (Exception ex) { WriteStderr("ArcFlow: 写入开机自启动项失败：" + ex.Message + "\n"); }
                 poll.Tick += (sender, args) =>
                 {
-                    if (host.State == WatchHostState.Stopped) Application.ExitThread();
+                    if (host.State == WatchHostState.Stopped) { Application.ExitThread(); return; }
+                    updateTooltip();
                 };
                 poll.Start();
                 Application.Run();
@@ -483,14 +552,31 @@ namespace ArcFlow.Cli
             }
             finally
             {
+                shuttingDown = true;
                 host.Notification -= dispatch;
                 poll.Dispose();
-                if (progress != null) progress.Dispose();
+                if (promptForm != null && !promptForm.IsDisposed)
+                {
+                    try { promptForm.Close(); } catch { }
+                    try { promptForm.Dispose(); } catch { }
+                }
+                watchUi.Dispose();
                 ui.Dispose();
                 icon.Visible = false;
                 icon.Dispose();
                 menu.Dispose();
             }
+        }
+
+        private static bool LoadWatchShowChain(string iniPath)
+        {
+            try
+            {
+                if (!File.Exists(iniPath)) return false;
+                var snap = new ConfigSnapshot(iniPath, Path.GetDirectoryName(iniPath) ?? "", IniDocument.Load(iniPath).ToText());
+                return snap.GetBool("watchShowChain", false);
+            }
+            catch { return false; }
         }
 
         private static bool OpenWatchLocation(WatchClickPlan plan)

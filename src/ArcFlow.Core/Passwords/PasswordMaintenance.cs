@@ -23,20 +23,22 @@ namespace ArcFlow.Core.Passwords
         private readonly PasswordSession session;
         private readonly string iniPath;
         private readonly string appDir;
+        private readonly Action saved;
         public string LastWarning { get; private set; }
 
-        private PasswordMaintenance(ConfigSnapshot config, PasswordSession session)
+        private PasswordMaintenance(ConfigSnapshot config, PasswordSession session, Action saved)
         {
             this.config = config;
             this.session = session;
             iniPath = config != null ? (config.ConfigPath ?? "") : "";
             appDir = config != null ? (config.AppDir ?? "") : "";
+            this.saved = saved;
             LastWarning = "";
         }
 
-        public static PasswordMaintenance For(ConfigSnapshot config, PasswordSession session)
+        public static PasswordMaintenance For(ConfigSnapshot config, PasswordSession session, Action saved = null)
         {
-            return new PasswordMaintenance(config, session);
+            return new PasswordMaintenance(config, session, saved);
         }
 
         private bool Protected
@@ -73,7 +75,8 @@ namespace ArcFlow.Core.Passwords
             try
             {
                 if (DynamicSort || AutoAdd || Protected)
-                    UpdateLibrary(info =>
+                {
+                    if (UpdateLibrary(info =>
                     {
                         var changed = false;
                         var index = info.Values.IndexOf(password);
@@ -98,9 +101,12 @@ namespace ArcFlow.Core.Passwords
                             changed = true;
                         }
                         return changed;
-                    });
+                    })) NotifySaved();
+                }
                 else
-                    UpdateLastPass(password);
+                {
+                    if (UpdateLastPass(password)) NotifySaved();
+                }
             }
             catch (Exception ex)
             {
@@ -115,7 +121,7 @@ namespace ArcFlow.Core.Passwords
             try
             {
                 if (!DynamicSort && AutoRemove <= 0) return;
-                UpdateLibrary(info =>
+                if (UpdateLibrary(info =>
                 {
                     var changed = false;
                     if (DynamicSort && info.Values.Count > 1)
@@ -148,7 +154,7 @@ namespace ArcFlow.Core.Passwords
                         changed = true;
                     }
                     return changed;
-                });
+                })) NotifySaved();
             }
             catch (Exception ex)
             {
@@ -180,8 +186,17 @@ namespace ArcFlow.Core.Passwords
             return result;
         }
 
-        private void UpdateLastPass(string password)
+        private void NotifySaved()
         {
+            var handler = saved;
+            if (handler == null) return;
+            try { handler(); }
+            catch { }
+        }
+
+        private bool UpdateLastPass(string password)
+        {
+            var wrote = false;
             ConfigFileLock.WithLock(iniPath, () =>
             {
                 var original = IniDocument.ReadTextLocked(iniPath, !File.Exists(iniPath));
@@ -191,18 +206,19 @@ namespace ArcFlow.Core.Passwords
                 if (doc.Get("temp", "lastPass") == password) return;
                 doc.Set("temp", "lastPass", password);
                 FileIo.WriteTextAtomic(iniPath, doc.ToText());
+                wrote = true;
             });
+            return wrote;
         }
 
-        private void UpdateLibrary(Func<PasswordLibraryData, bool> mutate)
+        private bool UpdateLibrary(Func<PasswordLibraryData, bool> mutate)
         {
             var iniText = ReadIniText();
             var ini = IniDocument.FromText(iniPath, iniText);
             var sources = PasswordLibrary.GetPasswordSources(ini, appDir);
             if (Protected || sources.Primary == "")
             {
-                UpdateInternal(mutate, iniText);
-                return;
+                return UpdateInternal(mutate, iniText);
             }
             var primary = sources.Primary;
             var changed = false;
@@ -224,9 +240,10 @@ namespace ArcFlow.Core.Passwords
                 PasswordLibrary.WriteExternalPasswordMetadata(iniPath, updatedInfo);
                 PasswordExternalProbe.ClearCache();
             }
+            return changed;
         }
 
-        private void UpdateInternal(Func<PasswordLibraryData, bool> mutate, string fallbackIniText)
+        private bool UpdateInternal(Func<PasswordLibraryData, bool> mutate, string fallbackIniText)
         {
             if (!File.Exists(iniPath))
             {
@@ -235,9 +252,11 @@ namespace ArcFlow.Core.Passwords
                 {
                     info.SourceRevision = null;
                     PasswordLibraryStore.WriteToIni(iniPath, info, session.Credential);
+                    return true;
                 }
-                return;
+                return false;
             }
+            var wrote = false;
             ConfigFileLock.WithLock(iniPath, () =>
             {
                 var original = IniDocument.ReadTextLocked(iniPath, true);
@@ -249,7 +268,9 @@ namespace ArcFlow.Core.Passwords
                 var info = PasswordLibrary.ParsePasswordLibrary(original, session.Credential);
                 if (!mutate(info)) return;
                 PasswordLibraryStore.WriteLocked(iniPath, original, info, session.Credential, null, false);
+                wrote = true;
             });
+            return wrote;
         }
 
         private string ReadIniText()

@@ -469,13 +469,15 @@ namespace ArcFlow.Settings
                 "开启并保存后立即在后台运行，并写入当前用户开机自启项（ArcFlowWatch）；登录 Windows 时自动启动。旧版 SmartZip 监视器（含 SmartZipWatch 启动项）由新版停止并接管；关闭后立即停止并移除启动项，下列从属设置将禁用。");
             var watchFoldersControl = WatchFoldersField("可添加多个已存在的文件夹。本地文件夹使用目录变更通知实时监视，UNC/网络路径自动降级为轮询；解压结果输出到对应文件夹。忽略空条目，重复路径仅保留一条。");
             var watchAutoToggle = (CheckBox)Check("watchAuto", "自动解压新下载的压缩包",
-                "关闭时仅提示「可以解压」，由用户决定是否立即解压。开启后按与右键「智能解压」相同的流程处理：自动改名避免冲突、尝试密码库/密码文件/字典文件、按常规页设置处理嵌套与分卷，并记录结果和原因。");
+                "关闭时弹出「发现可解压的文件」窗口列出候选，可选择「立即解压」或「稍后」；选择稍后（或关闭窗口）会记录为已提示，之后把此开关改为开启并保存时会重新处理这些项。开启后按与右键「智能解压」相同的流程处理：自动改名避免冲突、尝试密码库/密码文件/字典文件、按常规页设置处理嵌套与分卷，并记录结果和原因。");
             watchShowChainCheck = (CheckBox)Check("watchShowChain", "显示嵌套解压链路与进度",
                 "开启后，下载监视自动解压嵌套压缩包时，在监视状态行、托盘提示、监视记录详情和完成通知摘要中显示当前解压层及关联链路（例如 a.rar → b.rar → c.rar）；中间层不单独弹出通知。关闭后不显示附加链路与进度信息，原有通知与行为不变。");
             watchShowChainCheck.Checked += (sender, args) => { if (watchLogView != null) watchLogView.RefreshChainVisibility(); };
             watchShowChainCheck.Unchecked += (sender, args) => { if (watchLogView != null) watchLogView.RefreshChainVisibility(); };
             var watchSilentToggle = (CheckBox)Check("watchSilent", "静默解压（不显示进度/结果窗口）",
                 "仅控制解压交互窗口：开启时不显示 7-Zip 进度窗口、密码尝试窗口、密码库解锁/手动密码输入和结果弹窗，仍在后台完成解压并记录结果；加密包自动尝试密码库/密码文件，全部失败仅记录原因，不弹出手动输入提示。系统通知由上方「系统通知」总开关及三个子开关单独控制，不受本开关影响。关闭时按右键「智能解压」的正常流程显示进度、密码提示和结果界面，并继续遵循「任务完成后显示结果摘要」「隐藏进度窗口的大小阈值」「解压成功后打开目标文件夹」等设置。");
+            var watchInProgressToggle = (CheckBox)Check("watchInProgressMark", "后缀标记解压中文件",
+                "开启后，下载监视自动解压当前层源文件时临时改名为「原名.解压中」（分卷成员不改名），完成/失败/取消/缺卷后恢复原名；嵌套进入内层前先恢复外层，同一时刻最多一个标记；成功且启用删除源文件时删除源文件。右键/CLI 普通解压不改名。启动/扫描发现遗留的 .解压中（含旧版无记录文件）会安全恢复原名。关闭后不改名。");
             var watchRecursiveToggle = (CheckBox)Check("watchRecursive", "递归检查子文件夹",
                 "递归检查所有监视文件夹中新出现的压缩包，实时监视与降级轮询均应用此设置。排除 ArcFlow 自身解压产生的文件夹，避免重复解压已完成的内容。");
             var watchIntervalRow = Number("watchInterval", "补充扫描周期（秒）", 3600,
@@ -497,7 +499,7 @@ namespace ArcFlow.Settings
             Action syncWatchDependent = () =>
             {
                 bool watchOn = watchEnabledToggle.IsChecked == true;
-                foreach (var el in new FrameworkElement[] { watchFoldersControl, watchAutoToggle, watchShowChainCheck, watchSilentToggle, watchRecursiveToggle, watchIntervalRow, watchStableRow })
+                foreach (var el in new FrameworkElement[] { watchFoldersControl, watchAutoToggle, watchShowChainCheck, watchSilentToggle, watchInProgressToggle, watchRecursiveToggle, watchIntervalRow, watchStableRow })
                 {
                     el.IsEnabled = watchOn;
                     el.Opacity = watchOn ? 1.0 : 0.45;
@@ -527,6 +529,7 @@ namespace ArcFlow.Settings
                 notifyCard,
                 Section("静默与扫描",
                     watchSilentToggle,
+                    watchInProgressToggle,
                     watchRecursiveToggle,
                     watchIntervalRow,
                     watchStableRow),

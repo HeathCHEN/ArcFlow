@@ -372,3 +372,7 @@ ArcFlow - 直接打开	ArcFlow - Open directly
 预览操作失败，请检查压缩包、引擎和目标目录。	Preview failed; check the archive, engine, and target folder.
 选择无效。	Invalid selection.
 无法读取预览配置。	Cannot read preview configuration.
+
+后缀标记解压中文件	Mark in-progress files with suffix
+开启后，下载监视自动解压当前层源文件时临时改名为「原名.解压中」（分卷成员不改名），完成/失败/取消/缺卷后恢复原名；嵌套进入内层前先恢复外层，同一时刻最多一个标记；成功且启用删除源文件时删除源文件。右键/CLI 普通解压不改名。启动/扫描发现遗留的 .解压中（含旧版无记录文件）会安全恢复原名。关闭后不改名。	When on, download-watch auto extraction temporarily renames the currently extracting source archive to "name.解压中" (split-volume members are not renamed) and restores the original name after completion/failure/cancellation/missing volumes; entering a nested layer restores the outer layer first so at most one mark exists; the source is deleted on success when source deletion is enabled. Right-click/CLI extraction never renames. Leftover .解压中 files (including legacy files without state records) are safely recovered at startup/scan. When off, no renaming occurs.
+关闭时弹出「发现可解压的文件」窗口列出候选，可选择「立即解压」或「稍后」；选择稍后（或关闭窗口）会记录为已提示，之后把此开关改为开启并保存时会重新处理这些项。开启后按与右键「智能解压」相同的流程处理：自动改名避免冲突、尝试密码库/密码文件/字典文件、按常规页设置处理嵌套与分卷，并记录结果和原因。	When off, a "Ready to extract" window lists candidates with Extract now / Later; Later (or closing the window) marks them as prompted, and switching this on later reprocesses them. When on, extraction follows the same flow as right-click Smart Extract: conflict-safe renaming, password library/files/dictionary, nesting and split volumes from the extraction settings, with results and reasons recorded.

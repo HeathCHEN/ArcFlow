@@ -7,6 +7,8 @@ using System.Threading;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Flow;
+using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Watch
@@ -42,6 +44,47 @@ namespace ArcFlow.Core.Watch
         public bool AutoCopyEnabled { get { return core.Config.GetBool("copyTo", false); } }
         public long AppliedVersion { get { return core.AppliedVersion; } }
         public WatchStateStore Store { get { return store; } }
+        public string CurrentSource { get { return core.CurrentSource; } }
+        public Action<PipelineProgress> InteractiveProgress
+        {
+            get { return core.InteractiveProgress; }
+            set { core.InteractiveProgress = value; }
+        }
+        public Func<PasswordPromptRequest, string> PasswordPrompt
+        {
+            get { return core.PasswordPrompt; }
+            set { core.PasswordPrompt = value; }
+        }
+        public Func<VaultUnlockRequest, VaultCredential> VaultUnlock
+        {
+            get { return core.VaultUnlock; }
+            set { core.VaultUnlock = value; }
+        }
+        public Func<bool> InteractiveCancelled
+        {
+            get { return core.InteractiveCancelled; }
+            set { core.InteractiveCancelled = value; }
+        }
+        public Action InteractiveBegin
+        {
+            get { return core.InteractiveBegin; }
+            set { core.InteractiveBegin = value; }
+        }
+        public Action InteractiveEnd
+        {
+            get { return core.InteractiveEnd; }
+            set { core.InteractiveEnd = value; }
+        }
+        public void PromptLater(IEnumerable<string> paths)
+        {
+            core.PromptLater(paths);
+            RequestScan();
+        }
+        public void QueuePromptExtract(IEnumerable<string> paths)
+        {
+            core.QueuePromptExtract(paths);
+            RequestScan();
+        }
         public event Action<WatchNotification> Notification
         {
             add { core.Notification += value; }

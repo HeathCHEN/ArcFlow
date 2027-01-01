@@ -211,6 +211,7 @@ namespace ArcFlow.Tests
             if (!engineReady || !cliReady) Skip("TestCliRepairs", !cliReady ? "missing CLI" : "missing engine");
             if (!engineReady) return;
             RunCase(TestWatchServiceCore, "sample.zip", "secret-aes.zip", "split");
+            RunCase(WatchBehaviorEngineTests, "sample.zip", "split", "polyglot.zip.mp4");
             RunCase(TestFallbackExtraction, "sample-rar5.rar");
             RunCase(TestFallbackEnginesReal);
             RunCase(TestFallbackIntegration);
@@ -2231,11 +2232,12 @@ namespace ArcFlow.Tests
             var pendingAfter = WatchVolumes.Load(service.Store);
             Check("watch pending cleared after completion", !pendingAfter.Entries.Any(e => e.First == splitFirst));
 
-            // An unregistered suffix alone is not permission to rename a user's file.
+            // Leftover .解压中 from an interrupted run (including legacy files without state records) is recovered.
             var residue = Path.Combine(wd, "recover.zip.解压中");
             File.Copy(Path.Combine(fx, "sample.zip"), residue);
             r = service.ScanOnce(t0.AddSeconds(40));
-            Check("watch preserves unregistered residue", !r.Recovered.Contains(Path.Combine(wd, "recover.zip")) && !File.Exists(Path.Combine(wd, "recover.zip")) && File.Exists(residue));
+            Check("watch recovers unregistered residue", r.Recovered.Contains(Path.Combine(wd, "recover.zip"))
+                && File.Exists(Path.Combine(wd, "recover.zip")) && !File.Exists(residue));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 

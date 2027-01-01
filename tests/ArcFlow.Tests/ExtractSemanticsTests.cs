@@ -524,7 +524,8 @@ namespace ArcFlow.Tests
                 && emptyDone.OutputPath == "" && !watchNotices.Any(n => n.Kind == "copy" && n.Source.EndsWith("empty.zip")),
                 emptyDone == null ? "no done" : emptyDone.Message);
             Check("semantics watch mojibake skipped copy reports copy skip", mojiDone != null && mojiDone.Success
-                && mojiCopy != null && !mojiCopy.Success && mojiCopy.Message.Contains("复制跳过"),
+                && mojiCopy != null && !mojiCopy.Success && mojiCopy.Message.Contains("复制完成：mojibake.zip")
+                && mojiCopy.Message.Contains("已跳过") && mojiCopy.Message.Contains("检测到乱码"),
                 mojiCopy == null ? "no copy notice" : mojiCopy.Message);
         }
 

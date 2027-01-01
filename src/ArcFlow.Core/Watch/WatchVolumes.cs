@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
@@ -185,6 +186,118 @@ namespace ArcFlow.Core.Watch
             var key = WatchStateStore.PathKey(p);
             if (!seen.Add(key)) return;
             paths.Add(p);
+        }
+
+        /// <summary>与旧 WatchReportMemberPaths 一致：优先报告成员/卷列表，再补存在的第一卷。</summary>
+        public static List<string> ReportMemberPaths(SplitInspectResult report)
+        {
+            var paths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (report == null) return paths;
+            if (report.Members != null)
+                foreach (var member in report.Members)
+                    if (member != null && !string.IsNullOrEmpty(member.Path)) PathListAdd(paths, seen, member.Path);
+            if (report.Vol != null && report.Vol.Volumes != null)
+                foreach (var path in report.Vol.Volumes) PathListAdd(paths, seen, path);
+            if (!string.IsNullOrEmpty(report.First) && File.Exists(report.First))
+                PathListAdd(paths, seen, report.First);
+            return paths;
+        }
+
+        public static string PendingReportSignature(SplitInspectResult report)
+        {
+            if (report == null) return "";
+            var members = ReportMemberPaths(report);
+            var text = new StringBuilder();
+            text.Append(report.Kind ?? "").Append('|').Append(report.Complete ? '1' : '0');
+            foreach (var path in members)
+            {
+                long size = 0;
+                var stamp = "";
+                try
+                {
+                    var info = new FileInfo(path);
+                    size = info.Length;
+                    stamp = info.LastWriteTimeUtc.Ticks.ToString();
+                }
+                catch { }
+                text.Append('|').Append(WatchStateStore.PathKey(path)).Append('|').Append(size).Append('|').Append(stamp);
+            }
+            if (report.Missing != null)
+                foreach (var name in report.Missing.OrderBy(n => n ?? "", StringComparer.OrdinalIgnoreCase))
+                    text.Append("|m:").Append((name ?? "").ToLowerInvariant());
+            if (report.Reason != null) text.Append("|r:").Append(report.Reason);
+            var bytes = Encoding.Unicode.GetBytes(text.ToString());
+            return EmbeddedArchive.ComputeCrc32(bytes, 0, bytes.Length).ToString("X8");
+        }
+
+        public static bool PendingEntryAcceptsReport(PendingVolumeEntry entry, SplitInspectResult report, string seed)
+        {
+            if (entry == null || report == null) return false;
+            if (!string.IsNullOrEmpty(seed))
+            {
+                var seedKey = WatchStateStore.PathKey(seed);
+                foreach (var member in entry.Members)
+                    if (WatchStateStore.PathKey(member) == seedKey) return true;
+                if (!string.IsNullOrEmpty(entry.First) && WatchStateStore.PathKey(entry.First) == seedKey) return true;
+            }
+            if (string.IsNullOrEmpty(report.Dir) || string.IsNullOrEmpty(entry.Dir)) return false;
+            if (!string.Equals(WatchStateStore.PathKey(report.Dir), WatchStateStore.PathKey(entry.Dir), StringComparison.OrdinalIgnoreCase)) return false;
+            var format = report.Kind ?? "";
+            var sameBase = !string.IsNullOrEmpty(report.BaseName) && !string.IsNullOrEmpty(entry.BaseName)
+                && string.Equals(report.BaseName, entry.BaseName, StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(entry.Format ?? "", format, StringComparison.OrdinalIgnoreCase))
+                return sameBase || format == "rar5" || format == "rar4";
+            return sameBase;
+        }
+
+        public static bool PendingMatchesCompletedEntry(PendingVolumeEntry entry, SplitInspectResult report,
+            IEnumerable<string> members, string first)
+        {
+            if (entry == null || report == null) return false;
+            if (!string.IsNullOrEmpty(entry.First) && !string.IsNullOrEmpty(first)
+                && string.Equals(WatchStateStore.PathKey(entry.First), WatchStateStore.PathKey(first), StringComparison.OrdinalIgnoreCase))
+                return true;
+            var memberKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (members != null) foreach (var m in members) if (!string.IsNullOrEmpty(m)) memberKeys.Add(WatchStateStore.PathKey(m));
+            foreach (var em in entry.Members)
+                if (memberKeys.Contains(WatchStateStore.PathKey(em))) return true;
+            if (!string.IsNullOrEmpty(entry.Dir) && !string.IsNullOrEmpty(report.Dir)
+                && string.Equals(WatchStateStore.PathKey(entry.Dir), WatchStateStore.PathKey(report.Dir), StringComparison.OrdinalIgnoreCase))
+            {
+                var format = report.Kind ?? "";
+                if (string.Equals(entry.Format ?? "", format, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrEmpty(entry.BaseName) && !string.IsNullOrEmpty(report.BaseName)
+                        && string.Equals(entry.BaseName, report.BaseName, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (format == "rar5" || format == "rar4") return true;
+                }
+            }
+            return false;
+        }
+
+        public static void MergePendingReport(PendingVolumeEntry entry, SplitInspectResult report, string seed)
+        {
+            if (entry == null || report == null) return;
+            if (!string.IsNullOrEmpty(report.Dir)) entry.Dir = WatchStateStore.NormalizePath(report.Dir);
+            if (!string.IsNullOrEmpty(report.BaseName)) entry.BaseName = report.BaseName;
+            if (!string.IsNullOrEmpty(report.Kind)) { entry.Kind = report.Kind; entry.Format = report.Kind; }
+            if (!string.IsNullOrEmpty(report.First)) entry.First = PendingPath(report.First);
+            if (!string.IsNullOrEmpty(seed) && string.IsNullOrEmpty(entry.Seed)) entry.Seed = PendingPath(seed);
+            if (!string.IsNullOrEmpty(seed) && File.Exists(seed)) entry.Seed = PendingPath(seed);
+            var newMembers = ReportMemberPaths(report);
+            if (newMembers.Count == 0 && !string.IsNullOrEmpty(seed)) newMembers.Add(PendingPath(seed));
+            var kept = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in entry.Members)
+                if (!string.IsNullOrEmpty(path) && File.Exists(path)) PathListAdd(kept, seen, path);
+            foreach (var path in newMembers)
+                if (!string.IsNullOrEmpty(path) && (File.Exists(path) || (!string.IsNullOrEmpty(entry.First)
+                    && string.Equals(WatchStateStore.PathKey(path), WatchStateStore.PathKey(entry.First), StringComparison.OrdinalIgnoreCase))))
+                    PathListAdd(kept, seen, path);
+            if (!string.IsNullOrEmpty(entry.First)) PathListAdd(kept, seen, entry.First);
+            entry.Members = kept;
+            if (!string.IsNullOrEmpty(report.Reason)) entry.Reason = report.Reason;
         }
 
         public static string VolumeFileCrc(string path)

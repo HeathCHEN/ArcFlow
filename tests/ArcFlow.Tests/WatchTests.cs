@@ -39,6 +39,16 @@ namespace ArcFlow.Tests
             WatchStagingAndScanErrors(root);
             WatchHostConfigBackoff(root);
             TestWatchAutoStartAndOwnership(root);
+            WatchContentRecognitionTests(root);
+            WatchInProgressRecoveryTests(root);
+            WatchInteractiveHooksTests(root);
+            WatchFailureSemanticsTests(root);
+            WatchNotifyPhaseAndQueueTests(root);
+            WatchConfigRefreshTests(root);
+            WatchInternalConfigWriteTests(root);
+            WatchSettingsSaveTests(root);
+            WatchPendingStateMachineTests(root);
+            WatchInProgressPipelineTests(root);
         }
 
         private static string WatchFolder(string root, string name)
@@ -93,29 +103,56 @@ namespace ArcFlow.Tests
             var extracts = 0;
             var notices = new List<WatchNotification>();
             var now = DateTime.Now;
-            for (var i = 0; i < 3; i++)
-            {
-                var core = new WatchServiceCore(config, data, "", r => { extracts++; return new ExtractionResult(); },
-                    d => { if (d == blocked) throw new UnauthorizedAccessException("denied"); return Directory.GetFiles(d); });
-                core.Notification += n => { throw new InvalidOperationException("observer"); };
-                core.Notification += notices.Add;
-                core.ScanOnce(now);
-                var scan = core.ScanOnce(now.AddSeconds(4));
-                Eq("watch prompt once across restarts " + i, i == 0 ? 1 : 0, scan.Prompted.Count);
-                Check("watch keeps unrelated marked file", File.Exists(foreign) && scan.Recovered.Count == 0);
-                Check("watch logs inaccessible child", File.ReadAllText(core.Store.LogPath).Contains(blocked));
-            }
+            var core = new WatchServiceCore(config, data, "", r => { extracts++; return new ExtractionResult(); },
+                d => { if (d == blocked) throw new UnauthorizedAccessException("denied"); return Directory.GetFiles(d); });
+            core.Notification += n => { throw new InvalidOperationException("observer"); };
+            core.Notification += notices.Add;
+            var first = core.ScanOnce(now);
+            Check("watch recovers unregistered leftover marker", first.Recovered.Contains(WatchStateStore.StripInProgressSuffix(foreign))
+                && File.Exists(WatchStateStore.StripInProgressSuffix(foreign)) && !File.Exists(foreign));
+            var scan = core.ScanOnce(now.AddSeconds(4));
             Check("watch readable sibling prompts despite failed observer",
-                notices.Count == 1 && notices[0].Kind == "prompt" && notices[0].Source == sample && notices[0].Notify);
+                scan.Prompted.Contains(sample) && notices.Count(n => n.Kind == "prompt") == 1
+                && notices.First(n => n.Kind == "prompt").Source == sample
+                && notices.First(n => n.Kind == "prompt").Notify
+                && notices.First(n => n.Kind == "prompt").Items.Contains(sample));
+            Check("watch logs inaccessible child", File.ReadAllText(core.Store.LogPath).Contains(blocked));
+            var again = core.ScanOnce(now.AddSeconds(8));
+            Check("watch prompt window waits for user decision",
+                !again.Prompted.Contains(sample)
+                && notices.Count(n => n.Kind == "prompt" && n.Items != null && n.Items.Contains(sample)) == 1);
+            core.PromptLater(new[] { sample });
+            core.ScanOnce(now.AddSeconds(9));
+            Check("watch prompt later records prompted state",
+                core.LoadState().Items[WatchStateStore.PathKey(sample)].Status == "prompted"
+                && File.ReadAllText(core.Store.RecordsPath).Contains("\t已提示\t")
+                && File.ReadAllText(core.Store.RecordsPath).Contains("已选择稍后"));
+            var restart = new WatchServiceCore(config, data, "", r => { extracts++; return new ExtractionResult(); });
+            Check("watch prompted item stays skipped while watchAuto=0",
+                !restart.ScanOnce(now.AddSeconds(12)).Prompted.Contains(sample));
             Eq("watch prompt never extracts", 0, extracts);
-            var muted = new WatchServiceCore(new ConfigSnapshot("", root, WatchIni(dir, "watchAuto=0\r\nwatchNotifyEnabled=0")),
+            var autoConfig = new ConfigSnapshot("", root, WatchIni(dir, "watchAuto=1"));
+            var autoCore = new WatchServiceCore(autoConfig, data, "", r => { extracts++; return new ExtractionResult { Status = "ok", Success = true }; });
+            autoCore.ScanOnce(now.AddSeconds(20));
+            autoCore.ScanOnce(now.AddSeconds(24));
+            Check("watch prompted item reprocessed after watchAuto=1", extracts >= 1
+                && autoCore.LoadState().Items[WatchStateStore.PathKey(sample)].Status == "done"
+                && !autoCore.ScanOnce(now.AddSeconds(25)).Prompted.Contains(sample));
+
+            var mutedDir = WatchFolder(root, "muted-dir");
+            var mutedSample = WatchZip(mutedDir, "muted.zip");
+            var mutedCore = new WatchServiceCore(new ConfigSnapshot("", root, WatchIni(mutedDir, "watchAuto=0\r\nwatchNotifyEnabled=0")),
                 WatchFolder(root, "muted"), "", r => new ExtractionResult());
             notices.Clear();
-            muted.Notification += notices.Add;
-            muted.ScanOnce(now);
-            muted.ScanOnce(now.AddSeconds(4));
-            Check("watch muted prompts remain recorded", notices.Count == 1 && !notices[0].Notify &&
-                File.ReadAllText(muted.Store.RecordsPath).Contains("可以解压"));
+            mutedCore.Notification += notices.Add;
+            mutedCore.ScanOnce(now);
+            mutedCore.ScanOnce(now.AddSeconds(4));
+            Check("watch muted prompt still notifies window without system toast",
+                notices.Count == 1 && notices[0].Kind == "prompt" && !notices[0].Notify
+                && notices[0].Items.Contains(mutedSample));
+            mutedCore.PromptLater(new[] { mutedSample });
+            mutedCore.ScanOnce(now.AddSeconds(5));
+            Check("watch muted prompt later recorded", File.ReadAllText(mutedCore.Store.RecordsPath).Contains("已选择稍后"));
         }
 
         private static void WatchLegacyState(string root)
@@ -171,26 +208,32 @@ namespace ArcFlow.Tests
             Func<ExtractionRequest, ExtractionResult> extract = request =>
             {
                 calls++;
-                if (calls == 1)
+                var name = Path.GetFileName(request.SourcePath);
+                if (name == "source.zip" && calls == 1)
                 {
                     var allowed = request.DelSource && request.DelAfterCopy && request.CanRecycle();
                     File.WriteAllText(ini, updated, Encoding.UTF8);
                     revoked = allowed && !request.CanRecycle() && request.Cancel();
                     return new ExtractionResult { Cancelled = true, Status = "cancelled" };
                 }
-                if (calls == 2) return new ExtractionResult { Busy = true };
-                if (calls > 3) return new ExtractionResult { Success = true, Status = "ok" };
-                fresh = request.NonBlocking && !request.DelSource && !request.DelAfterCopy && !request.Cancel() &&
-                    request.OutputDir == Path.Combine(root, "dest") && request.SevenZipExe == Path.Combine(root, "engine2", "7z.exe");
-                WatchZip(dir, "local.zip");
-                WatchZip(dir, "copy.zip");
-                WatchZip(WatchFolder(dir, "tree"), "inner.zip");
-                var partial = new ExtractionResult { Status = "partial" };
-                partial.LocalOutputs.Add(local);
-                partial.Outputs.Add(folder);
-                partial.Copies.Add(new CopyRecord { Source = local, Path = copied });
-                partial.Errors.Add(new ExtractionIssue { Message = "partial" });
-                return partial;
+                if (name == "source.zip" && calls == 2) return new ExtractionResult { Busy = true };
+                if (name == "source.zip") return new ExtractionResult { Success = true, Status = "ok" };
+                if (name == "partial.zip")
+                {
+                    fresh = request.NonBlocking && !request.DelSource && !request.DelAfterCopy && !request.Cancel() &&
+                        request.OutputDir == Path.Combine(root, "dest") && request.SevenZipExe == Path.Combine(root, "engine2", "7z.exe")
+                        && request.WatchMode && request.WatchInProgressMark;
+                    WatchZip(dir, "local.zip");
+                    WatchZip(dir, "copy.zip");
+                    WatchZip(WatchFolder(dir, "tree"), "inner.zip");
+                    var partial = new ExtractionResult { Status = "partial" };
+                    partial.LocalOutputs.Add(local);
+                    partial.Outputs.Add(folder);
+                    partial.Copies.Add(new CopyRecord { Source = local, Path = copied });
+                    partial.Errors.Add(new ExtractionIssue { Message = "partial" });
+                    return partial;
+                }
+                return new ExtractionResult { Success = true, Status = "ok" };
             };
             var cfg = new ConfigSnapshot(ini, root, old);
             var core = new WatchServiceCore(cfg, data, "", extract);
@@ -201,28 +244,42 @@ namespace ArcFlow.Tests
             Check("watch in-flight revoke and cancel", revoked && cancelled.Cancelled.Contains(first) && File.Exists(first));
             core.ScanOnce(now.AddSeconds(5));
             var busy = core.ScanOnce(now.AddSeconds(9));
-            Check("watch busy retryable", busy.Pending.Contains(first) && core.LoadState().Items.Count == 0);
-            var failed = core.ScanOnce(now.AddSeconds(13));
-            Check("watch complete config refreshed", fresh && core.AppliedVersion > 1 && failed.Failed.Contains(first));
+            Check("watch busy skips without retry or rename",
+                busy.Skipped.Contains(first) && busy.Pending.Count == 0 && !busy.Processed.Contains(first)
+                && File.Exists(first) && !File.Exists(first + ".解压中")
+                && core.LoadState().Items[WatchStateStore.PathKey(first)].Status == "failed");
+            var records = File.ReadAllText(core.Store.RecordsPath, Encoding.UTF8);
+            Check("watch busy records skip reason and no start notification",
+                records.Contains("\t跳过\t") && records.Contains("已有解压任务正在运行")
+                && !notices.Any(n => n.Kind == "start" && n.Source == first));
+            var afterBusy = core.ScanOnce(now.AddSeconds(13));
+            var afterBusy2 = core.ScanOnce(now.AddSeconds(17));
+            Check("watch busy never auto-retries", afterBusy.Skipped.Count + afterBusy2.Skipped.Count == 0
+                && afterBusy.Processed.Count + afterBusy2.Processed.Count == 0 && calls == 2, "calls=" + calls);
+
+            var partialZip = WatchZip(dir, "partial.zip");
+            core.ScanOnce(now.AddSeconds(18));
+            var failed = core.ScanOnce(now.AddSeconds(22));
+            Check("watch complete config refreshed", fresh && core.AppliedVersion > 1 && failed.Failed.Contains(partialZip));
             Check("watch notification policy", notices.All(n => n.Kind != "start")
-                && notices.Any(n => n.Kind == "done" && n.Notify && !n.Success && n.Chain == "source.zip" && n.OutputPath == ""));
+                && notices.Any(n => n.Kind == "done" && n.Notify && !n.Success && n.Chain.StartsWith("partial.zip", StringComparison.Ordinal) && n.OutputPath == ""));
             foreach (var path in new[] { local, copied, folder, inner })
                 Check("watch partial output retained " + Path.GetFileName(path), core.LoadState().Outputs.ContainsKey(WatchStateStore.PathKey(path)));
             for (var i = 0; i < 3; i++)
             {
                 core = new WatchServiceCore(cfg, data, "", extract);
-                core.ScanOnce(now.AddSeconds(20));
-                core.ScanOnce(now.AddSeconds(24));
+                core.ScanOnce(now.AddSeconds(30));
+                core.ScanOnce(now.AddSeconds(34));
             }
             Eq("watch no re-entry after partial output and restart", 3, calls);
             File.AppendAllText(inner, "replacement");
-            core.ScanOnce(now.AddSeconds(30));
-            Check("watch replaced child becomes candidate", core.ScanOnce(now.AddSeconds(34)).Processed.Contains(inner));
+            core.ScanOnce(now.AddSeconds(40));
+            Check("watch replaced child becomes candidate", core.ScanOnce(now.AddSeconds(44)).Processed.Contains(inner));
             Eq("watch only replaced child runs", 4, calls);
             var newDownload = WatchZip(folder, "added-later.zip");
-            core.ScanOnce(now.AddSeconds(40));
+            core.ScanOnce(now.AddSeconds(50));
             Check("watch accepts a later download in an indexed output folder",
-                core.ScanOnce(now.AddSeconds(44)).Processed.SequenceEqual(new[] { newDownload }));
+                core.ScanOnce(now.AddSeconds(54)).Processed.SequenceEqual(new[] { newDownload }));
         }
 
         private static void WatchMissingTail(string root)
@@ -339,7 +396,7 @@ namespace ArcFlow.Tests
                     request.Progress(PipelineProgress.Mark("run-start"));
                     request.Progress(PipelineProgress.Mark("extract-start"));
                     request.Progress(PipelineProgress.Mark("extract-start"));
-                    var folder = WatchFolder(outDir, "folder-out");
+            var folder = WatchFolder(outDir, "folder-out");
                     File.WriteAllText(Path.Combine(folder, "a.txt"), "x");
                     var copied = Path.Combine(copyDir, "folder-copied.txt");
                     File.WriteAllText(copied, "x");
@@ -407,7 +464,8 @@ namespace ArcFlow.Tests
                 folderDone.OutputPath == Path.Combine(outDir, "folder-out"));
             Check("watch notify copy carries copy location",
                 folderCopy != null && folderCopy.Success && folderCopy.Notify &&
-                folderCopy.OutputPath == Path.Combine(copyDir, "folder-copied.txt"));
+                folderCopy.OutputPath == Path.Combine(copyDir, "folder-copied.txt"),
+                folderCopy == null ? "missing copy notice" : (folderCopy.Success + "|" + folderCopy.Notify + "|" + folderCopy.OutputPath + "|" + folderCopy.Message));
             var fileDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source.EndsWith("file.zip"));
             Check("watch notify single file product location",
                 fileDone != null && fileDone.Success && fileDone.OutputPath == Path.Combine(outDir, "single.txt")
@@ -708,8 +766,10 @@ namespace ArcFlow.Tests
             var cfg = new ConfigSnapshot(ini, root, initial);
             var mutex = @"Local\ArcFlow.Watch.Tests." + Guid.NewGuid().ToString("N");
             WatchZip(dirB, "recovered.zip");
+            var promptedEvent = new ManualResetEvent(false);
             using (var host = new WatchServiceHost(cfg, data, "", mutex, false, r => new ExtractionResult()))
             {
+                host.Notification += n => { if (n.Kind == "prompt") promptedEvent.Set(); };
                 Check("watch host starts backoff case", host.Start() && host.State == WatchHostState.Running);
                 SpinWait.SpinUntil(() => File.Exists(host.Store.ModePath) && host.Store.ModeInfo().AppliedVersion == host.AppliedVersion, 3000);
                 Thread.Sleep(150);
@@ -737,8 +797,7 @@ namespace ArcFlow.Tests
                     host.AppliedVersion > versionBefore && host.Store.WatchDirs.Contains(dirB)
                     && host.Store.ModeInfo().AppliedVersion == host.AppliedVersion, 8000);
                 Check("watch host recovers after config restored", recovered && host.State == WatchHostState.Running);
-                var prompted = SpinWait.SpinUntil(() =>
-                    WatchReadTextShared(host.Store.RecordsPath).Contains("可以解压"), 6000);
+                var prompted = promptedEvent.WaitOne(6000);
                 Check("watch host scans after config recovery", prompted);
                 var versionAfter = host.AppliedVersion;
                 File.WriteAllText(ini, WatchIni(dirA, "watchAuto=0"), new UTF8Encoding(false));

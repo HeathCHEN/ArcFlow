@@ -1,0 +1,1094 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using ArcFlow.Core.Archives;
+using ArcFlow.Core.Config;
+using ArcFlow.Core.Execution;
+using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Watch;
+using ArcFlow.Settings;
+
+namespace ArcFlow.Tests
+{
+    internal static partial class Program
+    {
+        private static string WatchFixture(string name)
+        {
+            return Path.Combine(FixtureDir, "fixtures", name);
+        }
+
+        private static string WatchIniFile(string dir, string options)
+        {
+            return WatchIni(dir, options);
+        }
+
+        private static byte[] MinimalZipBytes()
+        {
+            var header = new byte[22];
+            header[0] = 0x50; header[1] = 0x4B; header[2] = 5; header[3] = 6;
+            return header;
+        }
+
+        private static byte[] MinimalSfxExe(byte[] payload)
+        {
+            const int overlay = 0x400;
+            var buffer = new byte[overlay + payload.Length];
+            buffer[0] = (byte)'M'; buffer[1] = (byte)'Z';
+            buffer[0x3C] = 0x80;
+            // PE signature and COFF header.
+            buffer[0x80] = (byte)'P'; buffer[0x81] = (byte)'E';
+            buffer[0x84] = 0x4C; buffer[0x85] = 0x01; // machine x86
+            buffer[0x86] = 1; // one section
+            buffer[0x94] = 0xE0; // optional header size = 224
+            buffer[0x96] = 0x02;
+            // Optional header magic PE32.
+            buffer[0x98] = 0x0B; buffer[0x99] = 0x01;
+            // Section raw size / raw pointer -> overlay 0x400.
+            buffer[0x178 + 16] = 0x00; buffer[0x178 + 17] = 0x02;
+            buffer[0x178 + 20] = 0x00; buffer[0x178 + 21] = 0x02;
+            Array.Copy(payload, 0, buffer, overlay, payload.Length);
+            return buffer;
+        }
+
+        private static string WatchStateStatus(WatchServiceCore core, string path)
+        {
+            WatchStateItem item;
+            return core.LoadState().Items.TryGetValue(WatchStateStore.PathKey(path), out item) ? item.Status : "";
+        }
+
+        private static void WatchContentRecognitionTests(string root)
+        {
+            var dir = WatchFolder(root, "content");
+            var data = WatchFolder(root, "content-data");
+            var extractDir = WatchFolder(root, "content-out");
+            var sample = File.ReadAllBytes(WatchFixture("sample.zip"));
+            File.WriteAllBytes(Path.Combine(dir, "renamed.KQ"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "document.docx"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "data.dat"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "installer.msi"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "download.zip.crdownload"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "download.zip.part"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "TempFile.tmp"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "download.zip.opdownload"), sample);
+            File.WriteAllBytes(Path.Combine(dir, "plain.txt"), Encoding.UTF8.GetBytes("not an archive"));
+            File.WriteAllBytes(Path.Combine(dir, "renamed-plain.KQ"), Encoding.UTF8.GetBytes("not an archive either"));
+            File.WriteAllBytes(Path.Combine(dir, "ordinary.exe"), new byte[] { 0x4D, 0x5A, 1, 2, 3 });
+            File.WriteAllBytes(Path.Combine(dir, "sfx.exe"), MinimalSfxExe(sample));
+            File.WriteAllBytes(Path.Combine(dir, "polyglot.KQ"), File.ReadAllBytes(WatchFixture("polyglot.zip.mp4")));
+            var locked = Path.Combine(dir, "locked.zip");
+            File.WriteAllBytes(locked, sample);
+            var extracted = new List<string>();
+            var config = new ConfigSnapshot("", root, WatchIniFile(dir, "watchAuto=1\r\ntargetDir=" + extractDir + "\r\nwatchStable=3"));
+            var core = new WatchServiceCore(config, data, "", r => { extracted.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            var now = DateTime.Now;
+            core.ScanOnce(now);
+            FileStream lockStream = null;
+            try
+            {
+                lockStream = new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.None);
+                core.ScanOnce(now.AddSeconds(4));
+            }
+            finally { if (lockStream != null) lockStream.Dispose(); }
+            Check("watch content ignores documents/data/temp/plain/ordinary exe",
+                !extracted.Any(p => p.EndsWith("document.docx", StringComparison.OrdinalIgnoreCase) || p.EndsWith("data.dat", StringComparison.OrdinalIgnoreCase)
+                    || p.EndsWith("installer.msi", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase)
+                    || p.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || p.EndsWith("TempFile.tmp", StringComparison.OrdinalIgnoreCase)
+                    || p.EndsWith(".opdownload", StringComparison.OrdinalIgnoreCase)
+                    || p.EndsWith("plain.txt", StringComparison.OrdinalIgnoreCase) || p.EndsWith("renamed-plain.KQ", StringComparison.OrdinalIgnoreCase)
+                    || p.EndsWith("ordinary.exe", StringComparison.OrdinalIgnoreCase)),
+                string.Join("|", extracted.ToArray()));
+            Check("watch content extracts renamed zip and PE SFX",
+                extracted.Any(p => p.EndsWith("renamed.KQ", StringComparison.OrdinalIgnoreCase))
+                && extracted.Any(p => p.EndsWith("sfx.exe", StringComparison.OrdinalIgnoreCase))
+                && extracted.Any(p => p.EndsWith("polyglot.KQ", StringComparison.OrdinalIgnoreCase)),
+                string.Join("|", extracted.ToArray()));
+            Check("watch locked file is skipped until released", !extracted.Any(p => p.EndsWith("locked.zip", StringComparison.OrdinalIgnoreCase)));
+            Check("watch locked probe released", !WatchServiceCore.FileLocked(locked));
+            var afterUnlock = core.ScanOnce(now.AddSeconds(5));
+            Check("watch locked file processed after unlock", extracted.Any(p => p.EndsWith("locked.zip", StringComparison.OrdinalIgnoreCase)),
+                string.Join("|", extracted.ToArray()) + " state=" + WatchStateStatus(core, locked)
+                + " pending=" + string.Join("|", afterUnlock.Pending.ToArray())
+                + " failed=" + string.Join("|", afterUnlock.Failed.ToArray())
+                + " skipped=" + string.Join("|", afterUnlock.Skipped.ToArray())
+                + " log=" + File.ReadAllText(core.Store.LogPath));
+            Eq("watch sfx processed once", 1, extracted.Count(p => p.EndsWith("sfx.exe", StringComparison.OrdinalIgnoreCase)));
+
+            // Content recognition can be disabled; known archive extension still works.
+            var dir2 = WatchFolder(root, "content-off");
+            File.WriteAllBytes(Path.Combine(dir2, "renamed.KQ"), sample);
+            File.WriteAllBytes(Path.Combine(dir2, "known.zip"), sample);
+            var offExtracted = new List<string>();
+            var offCore = new WatchServiceCore(new ConfigSnapshot("", root, WatchIni(dir2, "watchAuto=1\r\nembeddedAuto=0")),
+                WatchFolder(root, "content-off-data"), "", r => { offExtracted.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            offCore.ScanOnce(now);
+            offCore.ScanOnce(now.AddSeconds(4));
+            Check("watch embeddedAuto=0 ignores renamed content but keeps known suffix",
+                offExtracted.Count == 1 && offExtracted[0].EndsWith("known.zip", StringComparison.OrdinalIgnoreCase),
+                string.Join("|", offExtracted.ToArray()));
+        }
+
+        private static void WatchInProgressRecoveryTests(string root)
+        {
+            var dir = WatchFolder(root, "recover-inprogress");
+            var data = WatchFolder(root, "recover-inprogress-data");
+            var original = Path.Combine(dir, "a.zip");
+            File.WriteAllBytes(original, MinimalZipBytes());
+            var marked = Path.Combine(dir, "a.zip.解压中");
+            File.WriteAllBytes(marked, MinimalZipBytes());
+            var core = new WatchServiceCore(new ConfigSnapshot("", root, WatchIni(dir, "watchAuto=0")), data, "", r => new ExtractionResult());
+            var result = core.ScanOnce(DateTime.Now);
+            Check("watch leftover marker restores to unique name when original exists",
+                result.Recovered.Contains(Path.Combine(dir, "a_1.zip"))
+                && File.Exists(original) && File.Exists(Path.Combine(dir, "a_1.zip")) && !File.Exists(marked)
+                && File.ReadAllText(core.Store.LogPath).Contains("已另存为"),
+                string.Join("|", result.Recovered.ToArray()));
+        }
+
+        private static void WatchInteractiveHooksTests(string root)
+        {
+            var dir = WatchFolder(root, "interactive");
+            var outDir = WatchFolder(root, "interactive-out");
+            var data = WatchFolder(root, "interactive-data");
+            var sample = WatchZip(dir, "enc.zip");
+            var events = new List<string>();
+            var config = new ConfigSnapshot("", root, WatchIni(dir,
+                "watchAuto=1\r\nwatchSilent=0\r\nwatchNotifyEnabled=0\r\ntargetDir=" + outDir));
+            var core = new WatchServiceCore(config, data, "", request =>
+            {
+                events.Add("extract");
+                Check("watch display request wires interactive hooks",
+                    request.WatchMode && request.WatchInProgressMark && request.PasswordPrompt != null
+                    && request.VaultUnlock != null && request.Progress != null && request.BeforeCopy != null);
+                var typed = request.PasswordPrompt(new PasswordPromptRequest { Archive = request.SourcePath });
+                events.Add("prompt=" + typed);
+                request.Progress(PipelineProgress.Mark("extract-start", null, ""));
+                request.Progress(PipelineProgress.Mark("run-start"));
+                var file = Path.Combine(outDir, "ok.txt");
+                File.WriteAllText(file, "x");
+                var ok = new ExtractionResult { Status = "ok", Success = true };
+                ok.LocalOutputs.Add(file);
+                ok.Outputs.Add(file);
+                return ok;
+            });
+            core.InteractiveBegin = () => events.Add("begin");
+            core.InteractiveEnd = () => events.Add("end");
+            core.InteractiveProgress = p => { if (p != null) events.Add("progress:" + p.EventName); };
+            core.PasswordPrompt = request => "typed-pass";
+            core.VaultUnlock = request => null;
+            core.InteractiveCancelled = () => false;
+            var notices = new List<WatchNotification>();
+            core.Notification += notices.Add;
+            core.ScanOnce(DateTime.Now);
+            core.ScanOnce(DateTime.Now.AddSeconds(4));
+            Check("watchSilent=0 runs interactive host hooks",
+                events.Contains("begin") && events.Contains("extract") && events.Contains("prompt=typed-pass")
+                && events.Any(e => e.StartsWith("progress:", StringComparison.Ordinal)) && events.Contains("end")
+                && events.IndexOf("begin") < events.IndexOf("extract") && events.IndexOf("extract") < events.IndexOf("end"),
+                string.Join("|", events.ToArray()));
+            Check("watchSilent=0 emits result notification for display summary",
+                notices.Any(n => n.Kind == "result" && n.Result != null && !n.Notify && !n.Silent));
+            Check("watch display start/done messages",
+                notices.Any(n => n.Kind == "start" && n.Notify == false && n.Message.StartsWith("开始解压："))
+                && notices.Any(n => n.Kind == "done" && n.Message.StartsWith("解压完成：", StringComparison.Ordinal)
+                    && n.Message.Contains("结果：成功")));
+
+            var silentDir = WatchFolder(root, "silent");
+            var silentOut = WatchFolder(root, "silent-out");
+            var silentData = WatchFolder(root, "silent-data");
+            var silentZip = WatchZip(silentDir, "enc.zip");
+            var silentCalls = 0;
+            var silentConfig = new ConfigSnapshot("", root, WatchIni(silentDir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=0\r\nlanguage=en\r\ntargetDir=" + silentOut));
+            var silentCore = new WatchServiceCore(silentConfig, silentData, "", request =>
+            {
+                silentCalls++;
+                Check("watch silent request keeps hooks null",
+                    request.WatchMode && request.PasswordPrompt == null && request.VaultUnlock == null);
+                request.Progress(PipelineProgress.Mark("extract-start"));
+                var file = Path.Combine(silentOut, "ok.txt");
+                File.WriteAllText(file, "x");
+                var ok = new ExtractionResult { Status = "ok", Success = true };
+                ok.LocalOutputs.Add(file);
+                ok.Outputs.Add(file);
+                return ok;
+            });
+            silentCore.InteractiveProgress = p => { silentCalls += 100; };
+            silentCore.PasswordPrompt = request => { silentCalls += 100; return "x"; };
+            silentCore.InteractiveBegin = () => { silentCalls += 100; };
+            var silentNotices = new List<WatchNotification>();
+            silentCore.Notification += silentNotices.Add;
+            silentCore.ScanOnce(DateTime.Now);
+            silentCore.ScanOnce(DateTime.Now.AddSeconds(4));
+            Check("watchSilent=1 skips UI hooks and result window",
+                silentCalls == 1 && !silentNotices.Any(n => n.Kind == "result")
+                && silentNotices.Any(n => n.Kind == "done" && n.Message.StartsWith("Extraction completed: enc.zip", StringComparison.Ordinal)
+                    && n.Message.Contains("Result: Success")));
+            var recordText = File.ReadAllText(silentCore.Store.RecordsPath, Encoding.UTF8);
+            Check("watch English record uses English mode name", recordText.Contains("\tSilent background"), recordText);
+        }
+
+        private static void WatchFailureSemanticsTests(string root)
+        {
+            var now = DateTime.Now;
+            var encrypted = File.ReadAllBytes(WatchFixture("secret-aes.zip"));
+            var silentDir = WatchFolder(root, "fail-silent");
+            var silentOut = WatchFolder(root, "fail-silent-out");
+            File.WriteAllBytes(Path.Combine(silentDir, "secret.zip"), encrypted);
+            var silentNotices = new List<WatchNotification>();
+            var silentCore = new WatchServiceCore(new ConfigSnapshot("", root,
+                WatchIni(silentDir, "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=1\r\nwatchNotifyExtractDone=1\r\ntargetDir=" + silentOut)),
+                WatchFolder(root, "fail-silent-data"), "", request =>
+                {
+                    var failed = new ExtractionResult { Status = "failed" };
+                    failed.Errors.Add(new ExtractionIssue { Message = "密码错误或压缩包已加密" });
+                    return failed;
+                });
+            silentCore.Notification += silentNotices.Add;
+            silentCore.ScanOnce(now);
+            var silentFail = silentCore.ScanOnce(now.AddSeconds(4));
+            var silentRecord = File.ReadAllText(silentCore.Store.RecordsPath, Encoding.UTF8);
+            var silentDone = silentNotices.FirstOrDefault(n => n.Kind == "done");
+            Check("watch silent password failure includes actionable hint",
+                silentFail.Failed.Count == 1 && silentRecord.Contains("静默后台模式不弹出手动输入")
+                && silentDone != null && !silentDone.Success && silentDone.Message.Contains("结果：失败（密码错误或压缩包已加密"),
+                silentRecord + "|" + (silentDone == null ? "" : silentDone.Message));
+
+            var displayDir = WatchFolder(root, "fail-display");
+            var displayOut = WatchFolder(root, "fail-display-out");
+            File.WriteAllBytes(Path.Combine(displayDir, "secret.zip"), encrypted);
+            var displayCore = new WatchServiceCore(new ConfigSnapshot("", root,
+                WatchIni(displayDir, "watchAuto=1\r\nwatchSilent=0\r\nwatchNotifyEnabled=0\r\ntargetDir=" + displayOut)),
+                WatchFolder(root, "fail-display-data"), "", request =>
+                {
+                    var failed = new ExtractionResult { Status = "failed" };
+                    failed.Errors.Add(new ExtractionIssue { Message = "密码错误或压缩包已加密" });
+                    return failed;
+                });
+            displayCore.ScanOnce(now);
+            displayCore.ScanOnce(now.AddSeconds(4));
+            Check("watch display password failure has no silent hint",
+                !File.ReadAllText(displayCore.Store.RecordsPath, Encoding.UTF8).Contains("静默后台模式不弹出手动输入"));
+
+            var waitDir = WatchFolder(root, "fail-wait");
+            var waitOut = WatchFolder(root, "fail-wait-out");
+            WatchZip(waitDir, "incomplete.zip");
+            var waitCalls = 0;
+            var waitCore = new WatchServiceCore(new ConfigSnapshot("", root,
+                WatchIni(waitDir, "watchAuto=1\r\nwatchSilent=1\r\ntargetDir=" + waitOut)),
+                WatchFolder(root, "fail-wait-data"), "", request =>
+                {
+                    waitCalls++;
+                    var failed = new ExtractionResult { Status = "failed" };
+                    failed.Errors.Add(new ExtractionIssue { Message = "压缩包不完整：缺少后续分卷" });
+                    return failed;
+                });
+            waitCore.ScanOnce(now);
+            var waitScan = waitCore.ScanOnce(now.AddSeconds(4));
+            var waitSkip = waitCore.ScanOnce(now.AddSeconds(8));
+            Check("watch incomplete archive records waiting state",
+                waitScan.Pending.Contains(Path.Combine(waitDir, "incomplete.zip"))
+                && WatchStateStatus(waitCore, Path.Combine(waitDir, "incomplete.zip")) == "waiting"
+                && File.ReadAllText(waitCore.Store.RecordsPath, Encoding.UTF8).Contains("\t等待\t")
+                && waitCalls == 1 && waitSkip.Pending.Count == 0 && waitSkip.Processed.Count == 0);
+
+            var splitDir = WatchFolder(root, "fail-split");
+            var splitOut = WatchFolder(root, "fail-split-out");
+            WatchZip(splitDir, "inner.zip");
+            var splitCore = new WatchServiceCore(new ConfigSnapshot("", root,
+                WatchIni(splitDir, "watchAuto=1\r\nwatchSilent=1\r\ntargetDir=" + splitOut)),
+                WatchFolder(root, "fail-split-data"), "", request =>
+                {
+                    var skipped = new ExtractionResult { Status = "skipped" };
+                    skipped.Skips.Add(new ExtractionIssue { Message = "分卷不齐全，停止解压" });
+                    return skipped;
+                });
+            splitCore.ScanOnce(now);
+            var splitScan = splitCore.ScanOnce(now.AddSeconds(4));
+            Check("watch nested incomplete split records skipped state",
+                splitScan.Skipped.Contains(Path.Combine(splitDir, "inner.zip"))
+                && WatchStateStatus(splitCore, Path.Combine(splitDir, "inner.zip")) == "failed"
+                && File.ReadAllText(splitCore.Store.RecordsPath, Encoding.UTF8).Contains("\t跳过\t"));
+
+            var delDir = WatchFolder(root, "fail-delete");
+            var delOut = WatchFolder(root, "fail-delete-out");
+            WatchZip(delDir, "delete.zip");
+            var delCore = new WatchServiceCore(new ConfigSnapshot("", root,
+                WatchIni(delDir, "watchAuto=1\r\nwatchSilent=1\r\ntargetDir=" + delOut)),
+                WatchFolder(root, "fail-delete-data"), "", request =>
+                {
+                    var partial = new ExtractionResult { Status = "partial", Success = true };
+                    partial.Errors.Add(new ExtractionIssue { Message = "回收失败：拒绝访问" });
+                    return partial;
+                });
+            delCore.ScanOnce(now);
+            var delScan = delCore.ScanOnce(now.AddSeconds(4));
+            var delRecord = File.ReadAllText(delCore.Store.RecordsPath, Encoding.UTF8);
+            Check("watch delete source failure uses dedicated reason",
+                delScan.Failed.Contains(Path.Combine(delDir, "delete.zip"))
+                && delRecord.Contains("解压完成但删除源文件失败：")
+                && WatchStateStatus(delCore, Path.Combine(delDir, "delete.zip")) == "failed", delRecord);
+
+            var corruptDir = WatchFolder(root, "fail-corrupt");
+            var corruptOut = WatchFolder(root, "fail-corrupt-out");
+            var corrupt = Path.Combine(corruptDir, "corrupt.zip");
+            var corruptBytes = new byte[] { 0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4, 5, 6, 7, 8 };
+            File.WriteAllBytes(corrupt, corruptBytes);
+            var corruptCore = new WatchServiceCore(new ConfigSnapshot("", root,
+                WatchIni(corruptDir, "watchAuto=1\r\nwatchSilent=1\r\ntargetDir=" + corruptOut)),
+                WatchFolder(root, "fail-corrupt-data"), "", request =>
+                {
+                    var failed = new ExtractionResult { Status = "failed" };
+                    failed.Errors.Add(new ExtractionIssue { Message = "无法读取压缩包（7-Zip 退出码 2）" });
+                    return failed;
+                });
+            corruptCore.ScanOnce(now);
+            var corruptScan = corruptCore.ScanOnce(now.AddSeconds(4));
+            Check("watch corrupt archive is recorded with failure reason",
+                corruptScan.Failed.Contains(corrupt)
+                && File.ReadAllText(corruptCore.Store.RecordsPath, Encoding.UTF8).Contains("无法读取压缩包"));
+        }
+
+        private static void WatchNotifyPhaseAndQueueTests(string root)
+        {
+            // Copy ordering with BeforeCopy: done notification is emitted before copying finishes.
+            var dir = WatchFolder(root, "phase");
+            var outDir = WatchFolder(root, "phase-out");
+            var copyDir = WatchFolder(root, "phase-copy");
+            var data = WatchFolder(root, "phase-data");
+            WatchZip(dir, "copy.zip");
+            var config = new ConfigSnapshot("", root, WatchIni(dir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=1\r\nwatchNotifyExtractDone=1\r\ncopyTo=1\r\ncopyToDir=" + copyDir + "\r\ntargetDir=" + outDir));
+            var notices = new List<WatchNotification>();
+            var core = new WatchServiceCore(config, data, "", request =>
+            {
+                request.Progress(PipelineProgress.Mark("extract-start"));
+                var file = Path.Combine(outDir, "product.txt");
+                File.WriteAllText(file, "x");
+                var result = new ExtractionResult { Status = "ok", Success = true };
+                result.LocalOutputs.Add(file);
+                result.Outputs.Add(file);
+                request.BeforeCopy(result);
+                var copied = Path.Combine(copyDir, "product.txt");
+                File.WriteAllText(copied, "x");
+                result.Copies.Add(new CopyRecord { Source = file, Path = copied });
+                result.Outputs.Add(copied);
+                return result;
+            });
+            core.Notification += notices.Add;
+            core.ScanOnce(DateTime.Now);
+            core.ScanOnce(DateTime.Now.AddSeconds(4));
+            var start = notices.FirstOrDefault(n => n.Kind == "start");
+            var done = notices.FirstOrDefault(n => n.Kind == "done");
+            var copy = notices.FirstOrDefault(n => n.Kind == "copy");
+            Check("watch done notification emitted before copy and copy separate",
+                start != null && done != null && copy != null
+                && notices.IndexOf(start) < notices.IndexOf(done) && notices.IndexOf(done) < notices.IndexOf(copy)
+                && done.Success && done.OutputPath == Path.Combine(outDir, "product.txt")
+                && done.Message.StartsWith("解压完成：copy.zip", StringComparison.Ordinal) && done.Message.Contains("结果：成功")
+                && copy.Success && copy.OutputPath == Path.Combine(copyDir, "product.txt")
+                && copy.Message.StartsWith("复制完成：copy.zip", StringComparison.Ordinal) && copy.Message.Contains("结果：成功")
+                && notices.Count(n => n.Kind == "done" && n.Source.EndsWith("copy.zip")) == 1
+                && notices.Count(n => n.Kind == "copy" && n.Source.EndsWith("copy.zip")) == 1,
+                "counts=" + notices.Count + " kinds=" + string.Join(",", notices.Select(n => n.Kind).ToArray()));
+
+            // Notification queue persistence and click resolution.
+            var queueDir = WatchNotifyQueue.QueueDirectory(data, Path.Combine(root, "ArcFlow.exe"));
+            Check("watch notify queue directory stable",
+                WatchNotifyQueue.QueueDirectory(data, Path.Combine(root, "arcflow.EXE")) == queueDir
+                && queueDir.StartsWith(WatchNotifyQueue.QueueRoot(data), StringComparison.OrdinalIgnoreCase));
+            var product = Path.Combine(outDir, "product.txt");
+            var firstNotice = new WatchNotification { Kind = "done", Message = "解压完成：copy.zip\n结果：成功", Success = true, OutputPath = product };
+            var secondNotice = new WatchNotification { Kind = "tray", Message = "已暂停扫描", Success = true };
+            Check("watch notify queue publishes atomically",
+                WatchNotifyQueue.Publish(queueDir, "ArcFlow 下载监视", firstNotice)
+                && WatchNotifyQueue.Publish(queueDir, "ArcFlow 下载监视", secondNotice));
+            var queued = WatchNotifyQueue.Drain(queueDir);
+            Check("watch notify queue drain returns ordered structured notifications",
+                queued.Count == 2 && queued[0].Body.Contains("解压完成：copy.zip") && queued[0].Kind == "done"
+                && queued[0].Success && queued[0].OutputPath == product && queued[1].Kind == "tray"
+                && Directory.GetFiles(queueDir, "*.txt").Length == 0);
+            var location = WatchNotifyQueue.ResolveClick(queued[0]);
+            var fallback = WatchNotifyQueue.ResolveClick(queued[1]);
+            Check("watch notify queue click keeps product location and task-list fallback",
+                location.Action == "location" && location.SelectFile == product
+                && fallback.Action == "task-list");
+
+            // English notification text and watchShowChain record includes product.
+            var dir2 = WatchFolder(root, "phase-chain");
+            var out2 = WatchFolder(root, "phase-chain-out");
+            var data2 = WatchFolder(root, "phase-chain-data");
+            WatchZip(dir2, "outer.zip");
+            var cfg2 = new ConfigSnapshot("", root, WatchIni(dir2,
+                "watchAuto=1\r\nwatchShowChain=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=0\r\nlanguage=en\r\ntargetDir=" + out2));
+            var core2 = new WatchServiceCore(cfg2, data2, "", request =>
+            {
+                request.Progress(PipelineProgress.Mark("extract-start"));
+                request.Progress(PipelineProgress.Mark("step-down-start", null, "nested-mark"));
+                request.Progress(PipelineProgress.Mark("step-up-done", null, "nested-mark"));
+                var file = Path.Combine(out2, "final.txt");
+                File.WriteAllText(file, "x");
+                var ok = new ExtractionResult { Status = "ok", Success = true };
+                ok.LocalOutputs.Add(file);
+                ok.Outputs.Add(file);
+                return ok;
+            });
+            var n2 = new List<WatchNotification>();
+            core2.Notification += n2.Add;
+            core2.ScanOnce(DateTime.Now);
+            core2.ScanOnce(DateTime.Now.AddSeconds(4));
+            var rec = WatchStateStore.ParseRecordLine(File.ReadAllLines(core2.Store.RecordsPath, Encoding.UTF8).First(l => l.StartsWith("record\t", StringComparison.Ordinal)));
+            Check("watch record chain includes layers and product",
+                rec != null && rec.Result == "已解压" && rec.Chain.Contains("→") && rec.Chain.EndsWith("final.txt", StringComparison.Ordinal)
+                && rec.Mode == "Silent background", rec == null ? "null" : rec.Chain);
+        }
+
+        private static void WatchConfigRefreshTests(string root)
+        {
+            var dir = WatchFolder(root, "refresh-config");
+            var data = WatchFolder(root, "refresh-config-data");
+            var ini = Path.Combine(root, "refresh.ini");
+            var baseText = WatchIni(dir, "watchAuto=0\r\nwatchStable=3\r\n");
+            File.WriteAllText(ini, baseText, new UTF8Encoding(false));
+            WatchZip(dir, "a.zip");
+            var config = new ConfigSnapshot(ini, root, baseText);
+            var core = new WatchServiceCore(config, data, "", r => new ExtractionResult { Success = true, Status = "ok" });
+            var now = DateTime.Now;
+            core.ScanOnce(now);
+            // Unrelated setting change must not reset stability timers/seen items.
+            var unrelated = baseText.Replace("[set]\r\n", "[set]\r\ncompressLevel=9\r\n");
+            File.WriteAllText(ini, unrelated, new UTF8Encoding(false));
+            var prompted = core.ScanOnce(now.AddSeconds(4));
+            Check("watch unrelated config change keeps stability timer",
+                prompted.Prompted.Count == 1, "prompted=" + prompted.Prompted.Count);
+            // Watch-relevant change resets stability timer.
+            var changed = WatchIni(dir, "watchAuto=0\r\nwatchSilent=0\r\n");
+            File.WriteAllText(ini, changed, new UTF8Encoding(false));
+            var reset = core.ScanOnce(now.AddSeconds(5));
+            Check("watch related config change resets stability", reset.Prompted.Count == 0 && core.AppliedVersion > 1,
+                "prompted=" + reset.Prompted.Count + " version=" + core.AppliedVersion);
+            var later = core.ScanOnce(now.AddSeconds(11));
+            Check("watch stability resumes after watch config change", later.Prompted.Contains(Path.Combine(dir, "a.zip")),
+                "prompted=" + string.Join("|", later.Prompted.ToArray()));
+        }
+
+        private static void WatchSettingsSaveTests(string root)
+        {
+            var appDir = WatchFolder(root, "settings-save-app");
+            var ini = Path.Combine(appDir, "ArcFlow.ini");
+            ConfigService.Open(ini, new ConfigOptions(appDir, true, 174, false));
+            var messages = new List<string[]>();
+            var started = 0;
+            var host = new SettingsStandaloneHost(appDir, values => messages.Add(values), new MemoryRunKeyStore(),
+                () => null, (owner, same, timeout) => true, () => { started++; });
+            messages.Clear();
+            SendSettingsSave(host, new Dictionary<string, string> { { "compressLevel", "9" } }, null);
+            var unrelatedWatchBusy = messages.Any(m => m[0] == "watch-busy");
+            Check("settings unrelated save does not touch watcher", !unrelatedWatchBusy && started == 0);
+            SendSettingsSave(host, new Dictionary<string, string> { { "unZipName", "Extract with ArcFlow" } }, null);
+            Check("settings menu label save refreshes labels without watcher",
+                messages.Any(m => m[0] == "menu-labels") && !messages.Any(m => m[0] == "watch-busy"));
+            messages.Clear();
+            SendSettingsSave(host, new Dictionary<string, string> { { "language", "en" } }, null);
+            Check("settings language save restarts watcher and resends menu labels",
+                messages.Any(m => m[0] == "watch-busy") && messages.Any(m => m[0] == "menu-labels"));
+            WaitSettingsWatchWork(host);
+            var buildStatus = typeof(SettingsStandaloneHost).GetMethod("BuildWatchStatus",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var snap = ConfigService.Open(ini, new ConfigOptions(appDir, true, 174, false)).Snapshot();
+            var statusStore = new WatchStateStore(Path.Combine(root, "status-data"), new string[0]);
+            var statusText = buildStatus == null ? "" : (string)buildStatus.Invoke(host,
+                new object[] { snap, statusStore, new List<string>(), null, new List<string>() });
+            Check("settings English watch status uses English text",
+                statusText.StartsWith("Disabled.", StringComparison.Ordinal), statusText);
+            messages.Clear();
+            SendSettingsSave(host, new Dictionary<string, string> { { "watchSilent", "0" } }, null);
+            Check("settings watch-related save queues watcher apply", messages.Any(m => m[0] == "watch-busy"));
+            WaitSettingsWatchWork(host);
+            Check("settings watcher restart starts watcher only when enabled", started == 0);
+        }
+
+        private static void WatchInternalConfigWriteTests(string root)
+        {
+            var dir = WatchFolder(root, "config-write-watch");
+            var data = WatchFolder(root, "config-write-data");
+            var outDir = WatchFolder(root, "config-write-out");
+            var ini = Path.Combine(root, "config-write.ini");
+            var initial = WatchIni(dir, "watchAuto=1\r\nwatchSilent=0\r\ndelSource=0\r\n" +
+                "winrarFallback=0\r\nbsdtarFallback=0\r\ntargetDir=" + outDir + "\r\nzipDir=" + root);
+            File.WriteAllText(ini, initial, new UTF8Encoding(false));
+            var source = Path.Combine(dir, "encrypted.zip");
+            File.WriteAllBytes(source, MinimalZipBytes());
+            var dummyExe = Path.Combine(root, "7z.exe");
+            File.WriteAllText(dummyExe, "stub");
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            EngineRun engine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = secret.txt\nEncrypted = +\n" };
+                if (args.StartsWith("t ", StringComparison.Ordinal))
+                {
+                    if (args.Contains("ArcFlowPass"))
+                        return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                    return new SevenZipRunResult { Started = true, ExitCode = 2, Diagnostics = "ERROR: Wrong password" };
+                }
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var match = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var tmp = match.Success ? match.Groups[1].Value : outDir;
+                    Directory.CreateDirectory(tmp);
+                    File.WriteAllText(Path.Combine(tmp, "secret.txt"), "secret");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var prompts = 0;
+            Func<ExtractionRequest, ExtractionResult> extract = request =>
+            {
+                request.SevenZipExe = dummyExe;
+                return ExtractionService.ExtractBatch(new[] { request }, true, path => { }, engine, lockName).Single();
+            };
+            var config = new ConfigSnapshot(ini, root, initial);
+            var core = new WatchServiceCore(config, data, "", extract);
+            core.PasswordPrompt = req =>
+            {
+                prompts++;
+                return prompts == 1 ? "WrongPassword!" : "ArcFlowPass!";
+            };
+            var now = DateTime.Now;
+            core.ScanOnce(now);
+            var scan = core.ScanOnce(now.AddSeconds(4));
+            var recordText = File.Exists(core.Store.RecordsPath)
+                ? File.ReadAllText(core.Store.RecordsPath, Encoding.UTF8) : "";
+            Check("watch password maintenance write does not cancel in-flight extraction",
+                prompts >= 2 && scan.Processed.Contains(source) && StateHasDone(core, source)
+                && recordText.Contains("\t已解压\t") && !recordText.Contains("批次已取消"),
+                "prompts=" + prompts + " processed=" + scan.Processed.Count + " failed=" + scan.Failed.Count
+                + " cancelled=" + scan.Cancelled.Count + " records=" + recordText);
+            var iniText = File.ReadAllText(ini, Encoding.UTF8);
+            Check("watch password maintenance write keeps lastPass and other settings",
+                iniText.Contains("lastPass=ArcFlowPass!") && iniText.Contains("watchSilent=0")
+                && iniText.Contains("watchStable=3") && iniText.Contains("1=" + dir),
+                "ini=" + iniText);
+        }
+
+        private static void SendSettingsSave(SettingsStandaloneHost host, IDictionary<string, string> fields,
+            IDictionary<string, string[]> rules)
+        {
+            var request = new SettingsSaveRequest("apply", fields, rules ?? new Dictionary<string, string[]>());
+            host.HandleUiMessage(request.Encode());
+        }
+
+        private static void WaitSettingsWatchWork(SettingsStandaloneHost host)
+        {
+            var field = typeof(SettingsStandaloneHost).GetField("watchWork",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (field == null) return;
+            var task = field.GetValue(host) as System.Threading.Tasks.Task;
+            if (task != null) { try { task.Wait(3000); } catch { } }
+        }
+
+        private static void WatchPendingStateMachineTests(string root)
+        {
+            var dir = WatchFolder(root, "pending");
+            var data = WatchFolder(root, "pending-data");
+            var split = Path.Combine("split");
+            foreach (var name in new[] { "part.part1.rar", "part.part2.rar", "part.part4.rar" })
+                File.Copy(WatchFixture(Path.Combine(split, name)), Path.Combine(dir, name));
+            var calls = 0;
+            ExtractionRequest lastRequest = null;
+            var config = new ConfigSnapshot("", root, WatchIni(dir, "watchAuto=1\r\nwatchStable=3\r\ndelSource=0"));
+            var core = new WatchServiceCore(config, data, "", request =>
+            {
+                calls++;
+                lastRequest = request;
+                var ok = new ExtractionResult { Status = "ok", Success = true };
+                return ok;
+            });
+            core.RecycleAction = path => { try { if (File.Exists(path)) File.Delete(path); } catch { } };
+            var now = DateTime.Now;
+            var pendingScan = core.ScanOnce(now);
+            var store = WatchVolumes.Load(core.Store);
+            var entry = store.Entries.FirstOrDefault(e => e.First == Path.Combine(dir, "part.part1.rar"));
+            Check("watch pending volume recorded with legacy fields",
+                pendingScan.Pending.Count == 1 && entry != null && entry.Dir == dir && entry.BaseName == "part"
+                && !string.IsNullOrEmpty(entry.Format) && entry.Members.Count >= 3
+                && entry.Reason.Contains("part.part3.rar") && store.Entries.Count == 1,
+                entry == null ? "no entry" : (entry.Format + "|" + entry.BaseName + "|" + entry.Reason));
+            var pendingText = File.ReadAllText(WatchVolumes.PendingVolumesPath(core.Store), Encoding.UTF8);
+            Check("watch pending file format legacy compatible",
+                pendingText.StartsWith("version\t1\n", StringComparison.Ordinal) && pendingText.Contains("pending\t"));
+            foreach (var i in new[] { 3, 5, 6, 7, 8 })
+                File.Copy(WatchFixture(Path.Combine(split, "part.part" + i + ".rar")), Path.Combine(dir, "part.part" + i + ".rar"));
+            core.ScanOnce(now.AddSeconds(1));
+            var completed = core.ScanOnce(now.AddSeconds(5));
+            Check("watch pending group resumes from first volume once complete",
+                completed.Processed.Contains(Path.Combine(dir, "part.part1.rar")) && calls == 1
+                && lastRequest != null && lastRequest.SelectedSources.Count >= 8
+                && WatchVolumes.Load(core.Store).Entries.Count == 0,
+                "calls=" + calls + " processed=" + string.Join("|", completed.Processed.ToArray()));
+            var afterStore = WatchVolumes.Load(core.Store);
+            Check("watch completed volume set marks done fingerprint and members",
+                afterStore.Done.Count > 0 && StateHasDone(core, Path.Combine(dir, "part.part1.rar")));
+            // Re-insert a pending entry for an already completed group: Done fingerprint must prevent re-extraction.
+            var report = ArchiveDetect.InspectSplit(Path.Combine(dir, "part.part1.rar"));
+            var members = WatchVolumes.ReportMemberPaths(report);
+            var fp = WatchVolumes.VolumeGroupFingerprint(report.First, report.Kind, members);
+            var reEntry = new PendingVolumeEntry
+            {
+                Id = report.Kind + "|" + WatchStateStore.PathKey(dir) + "|part", Dir = dir, BaseName = "part",
+                Format = report.Kind, Kind = report.Kind, First = report.First,
+                Members = new List<string>(members), Sources = new List<string>(),
+                Seed = report.First, Created = "t", Updated = "t", Reason = "test"
+            };
+            afterStore.Entries.Add(reEntry);
+            WatchVolumes.Save(core.Store, afterStore);
+            var before = calls;
+            var reloaded = new WatchServiceCore(config, data, "", request => { calls++; return new ExtractionResult { Status = "ok", Success = true }; });
+            reloaded.RecycleAction = path => { try { if (File.Exists(path)) File.Delete(path); } catch { } };
+            reloaded.ScanOnce(now.AddSeconds(6));
+            reloaded.ScanOnce(now.AddSeconds(10));
+            reloaded.ScanOnce(now.AddSeconds(14));
+            Check("watch pending done fingerprint skips duplicate extraction",
+                calls == before && WatchVolumes.Load(reloaded.Store).Entries.Count == 0
+                && File.ReadAllText(reloaded.Store.LogPath).Contains("分卷组已处理过"),
+                "calls=" + calls + " before=" + before + " entries=" + WatchVolumes.Load(reloaded.Store).Entries.Count
+                + " log=" + File.ReadAllText(reloaded.Store.LogPath));
+            // Stale pending entry cleanup.
+            var stale = WatchVolumes.Load(reloaded.Store);
+            stale.Entries.Add(new PendingVolumeEntry
+            {
+                Id = "stale", Dir = Path.Combine(root, "missing-dir-xyz"), First = Path.Combine(root, "missing-dir-xyz", "none.001"),
+                Created = "t", Updated = "t", Reason = "x"
+            });
+            WatchVolumes.Save(reloaded.Store, stale);
+            var reloaded2 = new WatchServiceCore(config, data, "", request => { calls++; return new ExtractionResult { Status = "ok", Success = true }; });
+            reloaded2.ScanOnce(now.AddSeconds(15));
+            Check("watch stale pending entries cleaned", WatchVolumes.Load(reloaded2.Store).Entries.Count == 0
+                && File.ReadAllText(reloaded2.Store.LogPath).Contains("清理失效的分卷等待项"),
+                "entries=" + WatchVolumes.Load(reloaded2.Store).Entries.Count + " log=" + File.ReadAllText(reloaded2.Store.LogPath));
+
+            // Nested completed volume set: matching pending entry removed, members marked done,
+            // fingerprint recorded and nested members cleaned through the injected recycle action.
+            var nestedDir = WatchFolder(root, "pending-nested");
+            var nestedOut = WatchFolder(root, "pending-nested-out");
+            var nestedData = WatchFolder(root, "pending-nested-data");
+            WatchZip(nestedDir, "outer.zip");
+            foreach (var n in new[] { 1, 2, 3, 4, 5, 6, 7, 8 })
+                File.Copy(WatchFixture(Path.Combine("split", "part.part" + n + ".rar")), Path.Combine(nestedOut, "part.part" + n + ".rar"));
+            var nestedFirst = Path.Combine(nestedOut, "part.part1.rar");
+            var nestedStore = new WatchStateStore(nestedData, new[] { nestedDir });
+            var nestedSeedStore = WatchVolumes.Load(nestedStore);
+            nestedSeedStore.Entries.Add(new PendingVolumeEntry
+            {
+                Id = "nested-pending", Dir = nestedOut, BaseName = "part", Format = "rar5", Kind = "rar5",
+                First = nestedFirst, Members = new List<string> { nestedFirst },
+                Sources = new List<string>(), Seed = nestedFirst, Created = "t", Updated = "t", Reason = "missing"
+            });
+            WatchVolumes.Save(nestedStore, nestedSeedStore);
+            var nestedCleaned = new List<string>();
+            var nestedCore = new WatchServiceCore(new ConfigSnapshot("", root,
+                WatchIni(nestedDir, "watchAuto=1\r\nwatchSilent=1\r\ntargetDir=" + nestedOut)),
+                nestedData, "", request =>
+                {
+                    var ok = new ExtractionResult { Status = "ok", Success = true };
+                    var note = new CompletedVolumeNote
+                    {
+                        Report = ArchiveDetect.InspectSplit(nestedFirst),
+                        Path = nestedFirst, Nested = true, Output = nestedOut
+                    };
+                    ok.CompletedVolumes.Add(note);
+                    return ok;
+                });
+            nestedCore.RecycleAction = path => { nestedCleaned.Add(path); try { if (File.Exists(path)) File.Delete(path); } catch { } };
+            nestedCore.ScanOnce(now);
+            nestedCore.ScanOnce(now.AddSeconds(4));
+            Check("watch nested completed volumes resolve pending and clean members",
+                StateHasDone(nestedCore, nestedFirst) && WatchVolumes.Load(nestedCore.Store).Entries.Count == 0
+                && WatchVolumes.Load(nestedCore.Store).Done.Count > 0
+                && nestedCleaned.Count >= 8 && !File.Exists(nestedFirst)
+                && File.ReadAllText(nestedCore.Store.LogPath).Contains("分卷已齐全并完成解压清理"),
+                "cleaned=" + nestedCleaned.Count + " pending=" + WatchVolumes.Load(nestedCore.Store).Entries.Count
+                + " done=" + WatchVolumes.Load(nestedCore.Store).Done.Count);
+        }
+
+        private static bool StateHasDone(WatchServiceCore core, string path)
+        {
+            WatchStateItem item;
+            return core.LoadState().Items.TryGetValue(WatchStateStore.PathKey(path), out item) && item.Status == "done";
+        }
+
+        private static void WatchInProgressPipelineTests(string root)
+        {
+            var dummyExe = Path.Combine(root, "7z.exe");
+            File.WriteAllText(dummyExe, "stub");
+            var config = new ConfigSnapshot("", root, "[set]\r\ndelIntermediate=1\r\nnesting=1\r\nnestingMuilt=1\r\n");
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            var watchDir = WatchFolder(root, "pipeline-watch");
+            var outDir = WatchFolder(root, "pipeline-out");
+            var source = Path.Combine(watchDir, "outer.zip");
+            File.WriteAllBytes(source, MinimalZipBytes());
+            var recycled = new List<string>();
+            var sawOuterMarked = false;
+            var sawOuterRestoredForChild = false;
+            var sawChildMarked = false;
+            EngineRun engine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = inner.zip\nSize = 1\n---\nPath = final.txt\nSize = 1\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    if (args.Contains("outer.zip"))
+                    {
+                        sawOuterMarked = File.Exists(source + ".解压中") && !File.Exists(source);
+                        File.WriteAllBytes(Path.Combine(dir, "inner.zip"), MinimalZipBytes());
+                    }
+                    else if (args.Contains("inner.zip"))
+                    {
+                        sawOuterRestoredForChild = File.Exists(source) && !File.Exists(source + ".解压中");
+                        var innerPath = Path.Combine(outDir, "inner.zip");
+                        sawChildMarked = File.Exists(innerPath + ".解压中") && !File.Exists(innerPath);
+                        File.WriteAllText(Path.Combine(dir, "final.txt"), "final");
+                    }
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var result = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = source, OutputDir = outDir, SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, Nesting = true, NestingMuilt = true,
+                    DeleteIntermediate = true, Layout = "smart"
+                }
+            }, true, path => { recycled.Add(path); try { if (File.Exists(path)) File.Delete(path); } catch { } }, engine, lockName).Single();
+            Check("watch pipeline marks outer then child and restores current layer",
+                result.Success && sawOuterMarked && sawOuterRestoredForChild && sawChildMarked
+                && File.Exists(source) && !File.Exists(source + ".解压中")
+                && File.Exists(Path.Combine(outDir, "final.txt"))
+                && !Directory.GetFiles(watchDir, "*.解压中").Any() && !Directory.GetFiles(outDir, "*.解压中").Any(),
+                "success=" + result.Success + " outer=" + sawOuterMarked + " outerRestored=" + sawOuterRestoredForChild
+                + " child=" + sawChildMarked + " errors=" + string.Join("|", result.Errors.Select(e => e.Message).ToArray()));
+            Check("watch pipeline recycled nested intermediate with original name",
+                recycled.Any(p => p.EndsWith("inner.zip", StringComparison.OrdinalIgnoreCase) && !p.EndsWith(".解压中", StringComparison.OrdinalIgnoreCase)),
+                string.Join("|", recycled.ToArray()));
+
+            // Failure restores original name and leaves no residue.
+            var failDir = WatchFolder(root, "pipeline-fail");
+            var failSource = Path.Combine(failDir, "broken.zip");
+            File.WriteAllBytes(failSource, MinimalZipBytes());
+            var failSawMarked = false;
+            EngineRun failEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    failSawMarked = File.Exists(failSource + ".解压中") && !File.Exists(failSource);
+                    return new SevenZipRunResult { Started = true, ExitCode = 2, Diagnostics = "ERROR: Can not open the file as archive" };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var failResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = failSource, OutputDir = WatchFolder(root, "pipeline-fail-out"),
+                    SevenZipExe = dummyExe, WatchMode = true, WatchInProgressMark = true, Layout = "smart"
+                }
+            }, true, path => { }, failEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("watch pipeline failure restores source and removes marker",
+                failSawMarked && !failResult.Success && File.Exists(failSource) && !File.Exists(failSource + ".解压中")
+                && !Directory.GetFiles(failDir, "*.解压中").Any());
+
+            // Cancellation restores original name.
+            var cancelDir = WatchFolder(root, "pipeline-cancel");
+            var cancelSource = Path.Combine(cancelDir, "cancel.zip");
+            File.WriteAllBytes(cancelSource, MinimalZipBytes());
+            var cancelSawMarked = false;
+            EngineRun cancelEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    cancelSawMarked = File.Exists(cancelSource + ".解压中") && !File.Exists(cancelSource);
+                    return new SevenZipRunResult { Started = true, Cancelled = true, ExitCode = 255 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var cancelResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = cancelSource, OutputDir = WatchFolder(root, "pipeline-cancel-out"),
+                    SevenZipExe = dummyExe, WatchMode = true, WatchInProgressMark = true, Layout = "smart"
+                }
+            }, true, path => { }, cancelEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("watch pipeline cancellation restores source",
+                cancelSawMarked && cancelResult.Cancelled && File.Exists(cancelSource) && !File.Exists(cancelSource + ".解压中"));
+
+            // watchInProgressMark off and normal CLI requests never rename.
+            var plainDir = WatchFolder(root, "pipeline-plain");
+            var plainSource = Path.Combine(plainDir, "plain.zip");
+            File.WriteAllBytes(plainSource, MinimalZipBytes());
+            var sawSuffix = false;
+            EngineRun plainEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    if (File.Exists(plainSource + ".解压中") || !File.Exists(plainSource)) sawSuffix = true;
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    Directory.CreateDirectory(m.Groups[1].Value);
+                    File.WriteAllText(Path.Combine(m.Groups[1].Value, "a.txt"), "x");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = plainSource, OutputDir = WatchFolder(root, "pipeline-plain-out1"),
+                    SevenZipExe = dummyExe, WatchMode = true, WatchInProgressMark = false, Layout = "smart"
+                }
+            }, true, path => { }, plainEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N"));
+            var plainCheck1 = !sawSuffix && File.Exists(plainSource);
+            sawSuffix = false;
+            ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = plainSource, OutputDir = WatchFolder(root, "pipeline-plain-out2"),
+                    SevenZipExe = dummyExe, WatchMode = false, WatchInProgressMark = false, Layout = "smart"
+                }
+            }, true, path => { }, plainEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N"));
+            Check("watch pipeline does not rename when mark disabled or normal CLI", plainCheck1 && !sawSuffix);
+
+            // Volume group members are never renamed (rename would break 7-Zip volume numbering).
+            var volDir = WatchFolder(root, "pipeline-vol");
+            foreach (var name in new[] { "part.part1.rar", "part.part2.rar", "part.part3.rar", "part.part4.rar",
+                "part.part5.rar", "part.part6.rar", "part.part7.rar", "part.part8.rar" })
+                File.Copy(WatchFixture(Path.Combine("split", name)), Path.Combine(volDir, name));
+            var volSource = Path.Combine(volDir, "part.part1.rar");
+            var volSuffixSeen = false;
+            EngineRun volEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    if (Directory.GetFiles(volDir, "*.解压中").Length > 0) volSuffixSeen = true;
+                    return new SevenZipRunResult { Started = true, ExitCode = 2, Diagnostics = "ERROR: Can not open the file as archive" };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = volSource,
+                    SelectedSources = Directory.GetFiles(volDir).ToList(),
+                    OutputDir = WatchFolder(root, "pipeline-vol-out"), SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, Layout = "smart"
+                }
+            }, true, path => { }, volEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N"));
+            Check("watch pipeline never renames split volume members", !volSuffixSeen && File.Exists(volSource));
+
+            // delSource deletes the restored source (not a .解压中 file) through the recycle hook.
+            var delDir = WatchFolder(root, "pipeline-del");
+            var delOut = WatchFolder(root, "pipeline-del-out");
+            var delSource = Path.Combine(delDir, "del.zip");
+            File.WriteAllBytes(delSource, MinimalZipBytes());
+            var delRecycled = new List<string>();
+            EngineRun delEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    Directory.CreateDirectory(m.Groups[1].Value);
+                    File.WriteAllText(Path.Combine(m.Groups[1].Value, "a.txt"), "x");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var delResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = delSource, OutputDir = delOut, SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, DelSource = true, Layout = "smart"
+                }
+            }, true, path => { delRecycled.Add(path); try { if (File.Exists(path)) File.Delete(path); } catch { } },
+                delEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("watch pipeline delSource recycles restored original",
+                delResult.Success && !File.Exists(delSource) && !Directory.GetFiles(delDir, "*.解压中").Any()
+                && delRecycled.Any(p => string.Equals(p, delSource, StringComparison.OrdinalIgnoreCase)),
+                string.Join("|", delRecycled.ToArray()));
+
+            // Nested output with the same name as the inner archive restores to a unique name and is recycled.
+            var collisionDir = WatchFolder(root, "pipeline-collision");
+            var collisionOut = WatchFolder(root, "pipeline-collision-out");
+            var collisionSource = Path.Combine(collisionDir, "outer.zip");
+            File.WriteAllBytes(collisionSource, MinimalZipBytes());
+            var collisionRecycled = new List<string>();
+            EngineRun collisionEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = b.zip\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    if (args.Contains("outer.zip"))
+                    {
+                        File.WriteAllBytes(Path.Combine(dir, "b.zip"), MinimalZipBytes());
+                        File.WriteAllText(Path.Combine(dir, "readme.txt"), "x");
+                    }
+                    else
+                    {
+                        var folder = Path.Combine(dir, "b.zip");
+                        Directory.CreateDirectory(folder);
+                        File.WriteAllText(Path.Combine(folder, "plain.txt"), "content");
+                        File.WriteAllText(Path.Combine(folder, "second.txt"), "content");
+                    }
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var collisionResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = collisionSource, OutputDir = collisionOut, SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, Nesting = true, NestingMuilt = true,
+                    DeleteIntermediate = true, Layout = "smart"
+                }
+            }, true, path => { collisionRecycled.Add(path); try { if (File.Exists(path)) File.Delete(path); } catch { } },
+                collisionEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("watch pipeline nested collision recycles unique restored intermediate",
+                collisionResult.Success && Directory.Exists(Path.Combine(collisionOut, "b.zip"))
+                && File.Exists(Path.Combine(collisionOut, "b.zip", "plain.txt"))
+                && !Directory.Exists(Path.Combine(collisionOut, "b.zip.解压中"))
+                && !File.Exists(Path.Combine(collisionOut, "b_1.zip"))
+                && collisionRecycled.Any(p => p.EndsWith("b_1.zip", StringComparison.OrdinalIgnoreCase)),
+                "recycled=" + string.Join("|", collisionRecycled.ToArray())
+                + " files=" + string.Join("|", Directory.GetFileSystemEntries(collisionOut)));
+        }
+
+        private static void WatchBehaviorEngineTests()
+        {
+            WatchEngineNestedPending();
+            WatchEngineCopyNotificationOrder();
+        }
+
+        private static void WatchEngineNestedPending()
+        {
+            var z7 = selectedEngine;
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Directory.CreateDirectory(Path.Combine(tmpDir, "app")).FullName;
+            var wd = Directory.CreateDirectory(Path.Combine(tmpDir, "watch")).FullName;
+            var outDir = Directory.CreateDirectory(Path.Combine(tmpDir, "out")).FullName;
+            var dataDir = Path.Combine(tmpDir, "data");
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
+            File.WriteAllText(iniPath,
+                TestSettings + Path.GetDirectoryName(z7) + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\n"
+                + "watchStable=3\r\nembeddedAuto=1\r\nnesting=1\r\nnestingMuilt=1\r\ndelIntermediate=0\r\ndelSource=0\r\n"
+                + "watchNotifyEnabled=0\r\ntargetDir=" + wd + "\r\n[watchDirs]\r\n1=" + wd + "\r\n",
+                new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
+            // Outer archive containing only the first part of an inner split 7z group.
+            var outer = Path.Combine(tmpDir, "outer.zip");
+            using (var zip = ZipFile.Open(outer, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("num.7z.001");
+                using (var stream = entry.Open())
+                using (var input = File.OpenRead(Path.Combine(fx, "split", "num.7z.001")))
+                    input.CopyTo(stream);
+            }
+            File.Copy(outer, Path.Combine(wd, "outer.zip"));
+            var service = new WatchServiceCore(config, dataDir, z7);
+            service.RecycleAction = path => { try { if (File.Exists(path)) File.Delete(path); } catch { } };
+            var notices = new List<WatchNotification>();
+            service.Notification += notices.Add;
+            var t0 = new DateTime(2026, 1, 2, 0, 0, 0);
+            service.ScanOnce(t0);
+            var scanned = service.ScanOnce(t0.AddSeconds(4));
+            var pendingStore = WatchVolumes.Load(service.Store);
+            Check("watch nested incomplete volumes recorded pending",
+                pendingStore.Entries.Count >= 1 && scanned.Pending.Count >= 1,
+                "pending=" + pendingStore.Entries.Count + " scanPending=" + string.Join("|", scanned.Pending.ToArray())
+                + " failed=" + string.Join("|", scanned.Failed.ToArray()) + " skip=" + string.Join("|", scanned.Skipped.ToArray()));
+            // Remaining volumes arrive in the watched folder (extracted inner group lives there).
+            foreach (var i in new[] { 2, 3, 4, 5, 6 })
+                File.Copy(Path.Combine(fx, "split", "num.7z.00" + i), Path.Combine(wd, "num.7z.00" + i));
+            service.ScanOnce(t0.AddSeconds(5));
+            var resumed = service.ScanOnce(t0.AddSeconds(9));
+            var resumedAgain = service.ScanOnce(t0.AddSeconds(10));
+            Check("watch nested pending resumes when missing volumes arrive",
+                resumed.Processed.Contains(Path.Combine(wd, "num.7z.001")) || resumedAgain.Processed.Contains(Path.Combine(wd, "num.7z.001")),
+                "resumed=" + string.Join("|", resumed.Processed.ToArray()) + "/" + string.Join("|", resumedAgain.Processed.ToArray())
+                + " pending=" + WatchVolumes.Load(service.Store).Entries.Count
+                + " log=" + (File.Exists(service.Store.LogPath) ? File.ReadAllText(service.Store.LogPath).Substring(Math.Max(0, (int)new FileInfo(service.Store.LogPath).Length - 400)) : ""));
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+
+        private static void WatchEngineCopyNotificationOrder()
+        {
+            var z7 = selectedEngine;
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var tmpDir = Path.GetDirectoryName(TempPath("x"));
+            var appDir = Directory.CreateDirectory(Path.Combine(tmpDir, "app")).FullName;
+            var wd = Directory.CreateDirectory(Path.Combine(tmpDir, "watch")).FullName;
+            var outDir = Directory.CreateDirectory(Path.Combine(tmpDir, "out")).FullName;
+            var copyDir = Directory.CreateDirectory(Path.Combine(tmpDir, "copy")).FullName;
+            var dataDir = Path.Combine(tmpDir, "data");
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
+            File.WriteAllText(iniPath,
+                TestSettings + Path.GetDirectoryName(z7) + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\n"
+                + "watchStable=3\r\nembeddedAuto=1\r\ncopyTo=1\r\ncopyToDir=" + copyDir + "\r\ndelSource=0\r\ndelAfterCopy=0\r\n"
+                + "watchShowChain=1\r\nwatchNotifyEnabled=1\r\nwatchNotifyExtractStart=1\r\nwatchNotifyExtractDone=1\r\n"
+                + "targetDir=" + outDir + "\r\n[watchDirs]\r\n1=" + wd + "\r\n",
+                new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
+            File.Copy(Path.Combine(fx, "sample.zip"), Path.Combine(wd, "sample.zip"));
+            var service = new WatchServiceCore(config, dataDir, z7);
+            var notices = new List<WatchNotification>();
+            service.Notification += notices.Add;
+            var t0 = DateTime.Now;
+            service.ScanOnce(t0);
+            var scan = service.ScanOnce(t0.AddSeconds(4));
+            var start = notices.FirstOrDefault(n => n.Kind == "start");
+            var done = notices.FirstOrDefault(n => n.Kind == "done");
+            var copy = notices.FirstOrDefault(n => n.Kind == "copy");
+            Check("watch engine extraction+copy emits start, pre-copy done, then copy",
+                scan.Processed.Contains(Path.Combine(wd, "sample.zip")) && start != null && done != null && copy != null
+                && notices.IndexOf(start) < notices.IndexOf(done) && notices.IndexOf(done) < notices.IndexOf(copy)
+                && done.Success && done.OutputPath == Path.Combine(outDir, "a.txt")
+                && copy.Success && copy.OutputPath == Path.Combine(copyDir, "a.txt")
+                && File.Exists(Path.Combine(outDir, "a.txt")) && File.Exists(Path.Combine(copyDir, "a.txt"))
+                && !File.Exists(Path.Combine(wd, "sample.zip.解压中")) && File.Exists(Path.Combine(wd, "sample.zip")),
+                "processed=" + string.Join("|", scan.Processed.ToArray()) + " kinds=" + string.Join(",", notices.Select(n => n.Kind).ToArray())
+                + " errs=" + string.Join("|", scan.Results.SelectMany(r => r.Errors).Select(e => e.Message).ToArray()));
+            var rec = WatchStateStore.ParseRecordLine(File.ReadAllLines(service.Store.RecordsPath, Encoding.UTF8).FirstOrDefault(l => l.StartsWith("record\t", StringComparison.Ordinal)));
+            Check("watch engine record chain includes product name", rec != null && rec.Chain.EndsWith("a.txt", StringComparison.Ordinal),
+                rec == null ? "null" : rec.Chain);
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+}

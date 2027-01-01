@@ -11,10 +11,25 @@ namespace ArcFlow.Core.Watch
 {
     public sealed partial class WatchServiceCore
     {
+        private sealed class ContentEntry
+        {
+            public string Sig = "";
+            public string State = "pending";
+        }
+
+        private sealed class ContentReportEntry
+        {
+            public string Sig = "";
+            public SplitInspectResult Report;
+        }
+
         private readonly Dictionary<string, DateTime> due = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Func<string, string[]> listFiles;
         private readonly Dictionary<string, string> scanErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> scanErrorHits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, ContentEntry> contentCache = new Dictionary<string, ContentEntry>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, ContentReportEntry> volumeMeta = new Dictionary<string, ContentReportEntry>(StringComparer.OrdinalIgnoreCase);
+        private List<string> extensionPatterns = new List<string>();
 
         internal IEnumerable<string> DueDirectories(DateTime now)
         {
@@ -142,7 +157,16 @@ namespace ArcFlow.Core.Watch
 
         private bool Completed(WatchStateFile state, WatchStateItem item, string signature)
         {
-            if (item.Status != "done" && item.Status != "failed" && item.Status != "prompted" && item.Status != "partial")
+            var watchAuto = Config.GetBool("watchAuto", false);
+            if (item.Status == "prompted" && watchAuto)
+            {
+                // 用户从「只提示」改为「自动解压」后，之前点过「稍后」的项应继续处理。
+                state.Items.Remove(WatchStateStore.PathKey(item.Path));
+                unsaved = state;
+                return false;
+            }
+            if (item.Status != "done" && item.Status != "failed" && item.Status != "prompted"
+                && item.Status != "partial" && item.Status != "waiting")
                 return false;
             if (item.Sig == signature) return true;
             // v1 只记录首卷，升级时保守承接，避免批量重跑。之后按完整组判断。
@@ -154,11 +178,146 @@ namespace ArcFlow.Core.Watch
             return true;
         }
 
+        // ---- 候选识别（对齐旧版 WatchService.Candidate/TempFile/ContentState/ProbeContentArchive）----
+
+        private static bool TempFile(string name, string ext)
+        {
+            var lowered = (ext ?? "").ToLowerInvariant();
+            switch (lowered)
+            {
+                case "crdownload": case "part": case "partial": case "download": case "downloading":
+                case "tmp": case "temp": case "!qb": case "aria2": case "bc!": case "td": case "xltd":
+                case "opdownload": case "filepart": case "sav":
+                    return true;
+            }
+            var n = name ?? "";
+            return Regex.IsMatch(n, @"(?i)\.(?:crdownload|partial|download|opdownload)$");
+        }
+
+        private bool ContentRecognitionEnabled()
+        {
+            return Config.Get("embeddedAuto") != "0";
+        }
+
+        private static bool ContentExcludedExt(string ext)
+        {
+            switch ((ext ?? "").ToLowerInvariant())
+            {
+                case "docx": case "docm": case "dotx": case "dotm":
+                case "xlsx": case "xlsm": case "xltx": case "xltm":
+                case "pptx": case "pptm": case "potx": case "potm": case "ppsx": case "ppsm":
+                case "odt": case "ods": case "odp": case "ott": case "ots": case "otp":
+                case "epub": case "xps": case "oxps":
+                case "dat": case "bin": case "msi": case "msp": case "mst": case "msu":
+                case "exe": case "com": case "scr": case "dll": case "sys": case "drv":
+                case "ocx": case "cpl": case "mui": case "img": case "iso":
+                case "vhd": case "vhdx": case "vmdk": case "vdi": case "esd": case "swm":
+                case "db": case "sqlite": case "sqlite3": case "db3": case "mdb": case "accdb":
+                case "resource": case "resources": case "assets": case "cache": case "pdb":
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool SfxWatchExt(string ext)
+        {
+            var e = (ext ?? "").ToLowerInvariant();
+            return e == "exe" || e == "com" || e == "scr";
+        }
+
+        private bool ArchiveName(string name, string ext)
+        {
+            if (ArchiveExtensions.IsArchiveExt(ext, extensions)) return true;
+            foreach (var pattern in extensionPatterns)
+            {
+                if (string.IsNullOrEmpty(pattern)) continue;
+                try { if (Regex.IsMatch(ext ?? "", "^(?:" + pattern + ")$", RegexOptions.IgnoreCase)) return true; }
+                catch { }
+            }
+            return Regex.IsMatch(name ?? "", @"(?i)\.(?:part\d+\.rar|[r-z]\d\d|0\d{2,})$");
+        }
+
+        private string ContentState(string path, string sig)
+        {
+            var key = WatchStateStore.PathKey(path);
+            ContentEntry entry;
+            if (contentCache.TryGetValue(key, out entry) && entry.Sig == sig) return entry.State;
+            var state = "pending";
+            try
+            {
+                if (EmbeddedArchive.NativeAtZero(path) != null) state = "yes";
+                else if (EmbeddedArchive.NativeMagic(path) != "") state = "pending";
+                else if (ArchiveDetect.SfxCandidate(path) != null) state = "pending";
+                else if (ArchiveDetect.IsArchiveFile(path)) state = "yes";
+            }
+            catch { state = "no"; }
+            contentCache[key] = new ContentEntry { Sig = sig, State = state };
+            return state;
+        }
+
+        private bool ProbeContentArchive(string path, string sig)
+        {
+            var key = WatchStateStore.PathKey(path);
+            var archive = false;
+            try
+            {
+                if (ArchiveDetect.IsPeFile(path))
+                {
+                    // PE 可执行文件只按自解压归档识别，避免普通程序/安装器里夹带的数据被误触发。
+                    archive = ArchiveDetect.SfxInfo(path) != null;
+                }
+                else
+                {
+                    var probe = EmbeddedArchive.Probe(path);
+                    archive = probe != null && probe.Found;
+                }
+            }
+            catch { archive = false; }
+            contentCache[key] = new ContentEntry { Sig = sig, State = archive ? "yes" : "no" };
+            return archive;
+        }
+
+        internal static bool FileLocked(string path)
+        {
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    return false;
+            }
+            catch { return true; }
+        }
+
+        private SplitInspectResult ContentVolumeReport(string path, string sig)
+        {
+            var key = WatchStateStore.PathKey(path);
+            ContentReportEntry entry;
+            if (volumeMeta.TryGetValue(key, out entry) && entry.Sig == sig) return entry.Report;
+            SplitInspectResult report = null;
+            try { report = ArchiveDetect.InspectSplit(path); } catch { }
+            volumeMeta[key] = new ContentReportEntry { Sig = sig, Report = report };
+            return report;
+        }
+
         private bool Candidate(string path)
         {
-            var ext = Path.GetExtension(path).TrimStart('.');
-            return ArchiveExtensions.IsArchiveExt(ext, extensions) ||
-                Regex.IsMatch(ext, @"^(?:[rz]\d{2,4}|\d{3,6})$", RegexOptions.IgnoreCase);
+            if (WatchStateStore.IsInProgressPath(path)) return false;
+            var name = Path.GetFileName(path);
+            var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+            if (TempFile(name, ext)) return false;
+            var knownName = ArchiveName(name, ext);
+            if (!knownName)
+            {
+                if (!ContentRecognitionEnabled()) return false;
+                if (ContentExcludedExt(ext))
+                {
+                    // 普通 .exe 仍排除；只有 PE + 尾部归档的自解压可执行文件走内容识别。
+                    if (!SfxWatchExt(ext) || ArchiveDetect.SfxCandidate(path) == null) return false;
+                }
+                string sig;
+                try { sig = Stamp(path); } catch { return false; }
+                if (ContentState(path, sig) == "no") return false;
+            }
+            return true;
         }
 
         private void RememberOutput(WatchStateFile state, string path, string time)
@@ -212,18 +371,56 @@ namespace ArcFlow.Core.Watch
             return false;
         }
 
-        private void RecoverMarked(WatchStateFile state, string file, WatchScanResult result)
+        private bool ForgetPathState(WatchStateFile state, string key)
         {
-            var target = WatchStateStore.StripInProgressSuffix(file);
-            var key = WatchStateStore.PathKey(target);
-            WatchStateItem item;
-            if (!state.Items.TryGetValue(key, out item) || item.Status != "marked" || item.Sig != Stamp(file)) return;
-            if (File.Exists(target) || Directory.Exists(target)) return;
-            File.Move(file, target);
-            state.Items.Remove(key);
+            var changed = false;
+            if (state != null)
+            {
+                if (state.Items.Remove(key)) changed = true;
+                if (state.Outputs.Remove(key)) changed = true;
+            }
+            seen.Remove(key);
+            contentCache.Remove(key);
+            volumeMeta.Remove(key);
+            noted.Remove(key);
+            promptPending.Remove(key);
+            promptInfo.Remove(key);
+            return changed;
+        }
+
+        // 启动/扫描发现上次异常中断遗留的 .解压中 文件：不当作新包，恢复原名；
+        // 原名已被新文件占用时安全另存为保留扩展名的唯一名称，并清理旧标记/缓存。
+        private bool RecoverInProgressFile(WatchStateFile state, string file, WatchScanResult result)
+        {
+            var marked = WatchStateStore.NormalizePath(file);
+            if (!File.Exists(marked) || Directory.Exists(marked)) return false;
+            var original = WatchStateStore.StripInProgressSuffix(marked);
+            if (string.IsNullOrEmpty(original) || original == marked) return false;
+            var target = original;
+            if (File.Exists(target) || Directory.Exists(target))
+            {
+                target = WatchStateStore.UniqueRecoverPath(original);
+                Store.Log("发现遗留 .解压中 文件且原名已存在，已另存为: " + marked + " -> " + target);
+            }
+            try { File.Move(marked, target); }
+            catch (Exception ex)
+            {
+                Store.Log("恢复遗留 .解压中 文件失败: " + marked + " / " + ex.Message);
+                return false;
+            }
+            if (!File.Exists(target))
+            {
+                Store.Log("恢复遗留 .解压中 文件未生效: " + marked);
+                return false;
+            }
+            Store.Log("恢复遗留 .解压中 文件: " + marked + " -> " + target);
+            WatchStateStore.ShellNotifyRenamed(marked, target);
+            var changed = false;
+            if (ForgetPathState(state, WatchStateStore.PathKey(marked))) changed = true;
+            if (ForgetPathState(state, WatchStateStore.PathKey(target))) changed = true;
             unsaved = state;
             result.Recovered.Add(target);
-            Store.Log("恢复已登记的解压中文件：" + target);
+            return true;
         }
 
         private void Discover(WatchStateFile state, WatchScanResult result, DateTime now, IEnumerable<string> changed)
@@ -233,6 +430,8 @@ namespace ArcFlow.Core.Watch
             if (full) due.Clear();
             else foreach (var dir in changed) if (dir != null) due.Remove(dir);
             var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var scannedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ready = new List<PromptItem>();
             foreach (var files in WalkDirectories(roots, full && Config.GetBool("watchRecursive", true), false))
             {
                 if (Interrupted) break;
@@ -242,8 +441,12 @@ namespace ArcFlow.Core.Watch
                     if (Interrupted) return;
                     try
                     {
-                        if (WatchStateStore.IsInProgressPath(file)) RecoverMarked(state, file, result);
-                        else if (Candidate(file) && !IsOutput(state, file)) candidates.Add(file);
+                        if (WatchStateStore.IsInProgressPath(file)) RecoverInProgressFile(state, file, result);
+                        else
+                        {
+                            scannedFiles.Add(WatchStateStore.PathKey(file));
+                            if (Candidate(file) && !IsOutput(state, file)) candidates.Add(file);
+                        }
                     }
                     catch (Exception ex) { ScanError(file, ex); }
                 }
@@ -260,16 +463,74 @@ namespace ArcFlow.Core.Watch
                     try
                     {
                         if (!active.Add(WatchStateStore.PathKey(group.First))) continue;
-                        Inspect(state, result, now, group.ToVolumeSet(), group.First, group.Selected[0]);
+                        Inspect(state, result, now, group.ToVolumeSet(), group.First, group.Selected[0], ready);
                     }
                     catch (Exception ex) { ScanError(group.First, ex); }
                 }
             }
             if (full && !Interrupted)
-                foreach (var key in seen.Keys.Where(k => !active.Contains(k)).ToArray()) seen.Remove(key);
+            {
+                foreach (var key in seen.Keys.Where(k => !scannedFiles.Contains(k)).ToArray()) seen.Remove(key);
+                foreach (var key in noted.Keys.Where(k => !File.Exists(k)).ToArray()) noted.Remove(key);
+                foreach (var key in promptPending.Keys.Where(k => !File.Exists(k)).ToArray())
+                {
+                    promptPending.Remove(key);
+                    promptInfo.Remove(key);
+                }
+            }
+            if (!Interrupted && !Config.GetBool("watchAuto", false) && ready.Count > 0)
+                ShowPrompt(state, result, ready, now);
         }
 
-        private void Inspect(WatchStateFile state, WatchScanResult result, DateTime now, VolumeSet group, string first, string selected)
+        private WatchVolumeContext BuildVolumeContext(VolumeSet group, string first, string signature)
+        {
+            var members = new List<string>();
+            if (group != null && group.Volumes != null)
+                foreach (var path in group.Volumes)
+                    if (!string.IsNullOrEmpty(path) && File.Exists(path)
+                        && !members.Contains(path, StringComparer.OrdinalIgnoreCase)) members.Add(path);
+            if (File.Exists(first) && !members.Contains(first, StringComparer.OrdinalIgnoreCase)) members.Insert(0, first);
+            if (members.Count == 0) members.Add(first);
+            SplitInspectResult report = null;
+            try { report = ArchiveDetect.InspectSplit(first); } catch { }
+            return new WatchVolumeContext
+            {
+                First = first, Sig = signature, Members = members, Report = report
+            };
+        }
+
+        private void ShowPrompt(WatchStateFile state, WatchScanResult result, List<PromptItem> ready, DateTime now)
+        {
+            var items = new List<PromptItem>();
+            foreach (var item in ready)
+            {
+                var key = WatchStateStore.PathKey(item.Path);
+                string pendingSig;
+                if (promptPending.TryGetValue(key, out pendingSig) && pendingSig == item.Sig) continue;
+                if (!File.Exists(item.Path)) continue;
+                if (!items.Any(i => string.Equals(i.Path, item.Path, StringComparison.OrdinalIgnoreCase))) items.Add(item);
+            }
+            if (items.Count == 0) return;
+            foreach (var item in items)
+            {
+                var key = WatchStateStore.PathKey(item.Path);
+                promptPending[key] = item.Sig;
+                promptInfo[key] = item;
+            }
+            FlowTrace.SetStep("watch-prompt", "执行中");
+            FlowTrace.SetMeta("发现 " + items.Count + " 个可处理的压缩包");
+            foreach (var item in items)
+                if (!result.Prompted.Contains(item.Path)) result.Prompted.Add(item.Path);
+            var paths = items.Select(i => i.Path).ToList();
+            var english = English;
+            var trayMessage = english ? (paths.Count + " archives ready to extract") : ("发现 " + paths.Count + " 个可解压的压缩包");
+            Emit("prompt", paths[0], trayMessage, true, "", "", null, paths);
+            FlowTrace.SetStep("watch-prompt", "完成");
+            FlowTrace.SetMeta("等待确认解压");
+        }
+
+        private void Inspect(WatchStateFile state, WatchScanResult result, DateTime now, VolumeSet group, string first, string selected,
+            List<PromptItem> ready)
         {
             var key = WatchStateStore.PathKey(first);
             var members = new HashSet<string>(group.Volumes, StringComparer.OrdinalIgnoreCase);
@@ -281,6 +542,16 @@ namespace ArcFlow.Core.Watch
             }
             if (!group.Complete)
             {
+                foreach (var member in members)
+                {
+                    if (File.Exists(member) && FileLocked(member))
+                    {
+                        FlowTrace.SetStep("watch-stable", "等待");
+                        FlowTrace.SetMeta("等待文件占用释放: " + Path.GetFileName(first));
+                        Schedule(first, DateTime.UtcNow.AddMilliseconds(500));
+                        return;
+                    }
+                }
                 seen.Remove(key);
                 var reason = group.Reason;
                 if (string.IsNullOrEmpty(reason))
@@ -292,8 +563,10 @@ namespace ArcFlow.Core.Watch
                 result.Pending.Add(first);
                 return;
             }
-            if (group.Kind != "zip-split" && !ArchiveDetect.IsArchiveFile(first)) return;
-            CompletePending(first);
+            var ext = Path.GetExtension(first).TrimStart('.').ToLowerInvariant();
+            var name = Path.GetFileName(first);
+            var knownName = ArchiveName(name, ext);
+            if (knownName && group.Kind != "zip-split" && !ArchiveDetect.IsArchiveFile(first)) return;
             var signature = GroupSignature(members);
             WatchStateItem previous;
             if (state.Items.TryGetValue(key, out previous) && Completed(state, previous, signature))
@@ -304,29 +577,74 @@ namespace ArcFlow.Core.Watch
             SeenInfo info;
             if (!seen.TryGetValue(key, out info) || info.Sig != signature)
                 seen[key] = info = new SeenInfo { Sig = signature, Since = now };
-            var ready = info.Since.AddSeconds(WatchStateStore.ClampWatchSeconds(Config.Get("watchStable")));
+            var readyTime = info.Since.AddSeconds(WatchStateStore.ClampWatchSeconds(Config.Get("watchStable")));
             FlowTrace.SetStep("watch-stable", "执行中");
-            if (now < ready)
+            if (now < readyTime)
             {
                 FlowTrace.SetStep("watch-stable", "等待");
                 FlowTrace.SetMeta("等待稳定: " + Path.GetFileName(first));
-                Schedule(first, ready.ToUniversalTime());
+                Schedule(first, readyTime.ToUniversalTime());
                 return;
             }
             FlowTrace.SetStep("watch-stable", "完成");
             if (Interrupted || !StillCurrent() || signature != GroupSignature(members)) return;
+            if (FileLocked(first))
+            {
+                FlowTrace.SetStep("watch-stable", "等待");
+                FlowTrace.SetMeta("等待文件占用释放: " + Path.GetFileName(first));
+                Schedule(first, DateTime.UtcNow.AddMilliseconds(500));
+                return;
+            }
+            if (!knownName)
+            {
+                var contentState = ContentState(first, signature);
+                if (contentState == "no") { seen.Remove(key); return; }
+                if (contentState == "pending" && !ProbeContentArchive(first, signature))
+                {
+                    seen.Remove(key);
+                    return;
+                }
+                try
+                {
+                    var locked = FileLocked(first);
+                    if (locked) return;
+                }
+                catch { }
+            }
+            else if (group.Kind == "single")
+            {
+                // 文件名看起来是单卷时，再按内容判断是否其实是分卷成员。
+                var report = ContentVolumeReport(first, signature);
+                if (report != null && report.IsVolume)
+                {
+                    if (!report.Complete)
+                    {
+                        RecordPendingReport(report, first, "", now);
+                        result.Pending.Add(first);
+                        seen.Remove(key);
+                        return;
+                    }
+                    if (!string.IsNullOrEmpty(report.First) && File.Exists(report.First)
+                        && !string.Equals(WatchStateStore.PathKey(report.First), key, StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+            }
             if (!Config.GetBool("watchAuto", false))
             {
                 FlowTrace.SetStep("watch-prompt", "执行中");
-                FlowTrace.SetMeta("可以解压: " + Path.GetFileName(first));
-                var message = "可以解压：" + Path.GetFileName(first);
-                Record(state, first, signature, now, "prompted", "可以解压", "", "", "");
-                result.Prompted.Add(first);
-                Emit("prompt", first, message, true, "");
-                FlowTrace.SetStep("watch-prompt", "完成");
-                FlowTrace.SetMeta("等待下一次扫描");
+                FlowTrace.SetMeta("发现可处理项: " + name);
+                string pendingSig;
+                if (promptPending.TryGetValue(key, out pendingSig) && pendingSig == signature)
+                {
+                    return;
+                }
+                if (promptPending.ContainsKey(key)) promptPending.Remove(key);
+                ready.Add(new PromptItem { Path = first, Sig = signature, Volume = BuildVolumeContext(group, first, signature) });
             }
-            else ExtractOne(state, first, signature, now, result);
+            else
+            {
+                ExtractOne(state, first, signature, now, result, BuildVolumeContext(group, first, signature), false);
+            }
         }
     }
 }
