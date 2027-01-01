@@ -375,27 +375,9 @@ namespace ArcFlow.Core.Extraction
         internal void PrepareRules()
         {
             var rules = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (Request.RulesOn)
-            {
-                foreach (var ext in Config.GetList("excludeExt"))
-                    if (!String.IsNullOrWhiteSpace(ext)) rules.Add("*." + ext.Trim().TrimStart('.'));
-                foreach (var name in Config.GetList("excludeName"))
-                    if (!String.IsNullOrEmpty(name)) rules.Add("*" + name + "*");
-            }
-            foreach (var option in Request.Excludes)
-            {
-                if (String.IsNullOrEmpty(option)) continue;
-                var prefix = option.StartsWith("-xr!", StringComparison.OrdinalIgnoreCase) ? 4 :
-                    option.StartsWith("-x!", StringComparison.OrdinalIgnoreCase) ? 3 : 0;
-                if (prefix == 0 || option.Length == prefix) throw new ArgumentException("不支持的排除规则：" + option);
-                rules.Add(option.Substring(prefix));
-            }
-            foreach (var pattern in rules)
-            {
-                if (pattern.IndexOfAny(new[] { '\\', '/', ':', '\0', '\r', '\n', '"' }) >= 0)
-                    throw new ArgumentException("无效的排除规则：" + pattern);
-                Rules.Add(pattern);
-            }
+            foreach (var pattern in OutputRules.ParseExcludeWildcards(Config, Request.RulesOn, Request.Excludes))
+                rules.Add(pattern);
+            foreach (var pattern in rules) Rules.Add(pattern);
         }
 
         private void Filter(string dir, List<Regex> filters, ExtractionFrameContext frame)
@@ -430,8 +412,7 @@ namespace ArcFlow.Core.Extraction
             var filters = Rules.Select(p => new Regex("^" + Regex.Escape(p).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))).ToList();
             if (Request.RulesOn)
-                foreach (var pattern in Config.GetList("deleteExp"))
-                    if (pattern != "") filters.Add(new Regex(pattern, RegexOptions.None, TimeSpan.FromSeconds(1)));
+                filters.AddRange(OutputRules.ParseDeleteRegexes(Config, true));
             frame.FileCount = 0;
             frame.LastFile = "";
             frame.TotalBytes = 0;
@@ -479,11 +460,7 @@ namespace ArcFlow.Core.Extraction
 
         public string ArchiveOutputFolderName(string archivePath, string layout, string customName)
         {
-            var archiveName = Path.GetFileName(archivePath);
-            if (!string.IsNullOrEmpty(customName)) return customName;
-            if (layout == "archive-file-name") return archiveName;
-            var name = Regex.Replace(archiveName, "(?i)\\.(?:tar\\.(?:gz|bz2|xz|zst|lzma)|(?:zip|7z|rar)\\.\\d+|part\\d+\\.rar|[^.]+)$", "").TrimEnd(' ', '.');
-            return name != "" ? name : archiveName;
+            return OutputRules.ArchiveOutputFolderName(archivePath, layout, customName);
         }
 
         internal string Publish(ExtractionFrameContext frame, string source, string destination)
@@ -569,61 +546,22 @@ namespace ArcFlow.Core.Extraction
 
         private static bool ValidOutputName(string name)
         {
-            return !Regex.IsMatch(name ?? "", "(?i)[<>:\"/\\\\|?*]|[ .]$|^(?:con|prn|aux|nul|conin\\$|conout\\$|com[0-9¹²³]|lpt[0-9¹²³])\\s*(?:\\.|$)");
+            return OutputRules.ValidOutputName(name);
         }
 
-        private Dictionary<string, string> GetRenameMap(string section)
+        private List<OutputRenameRule> GetRenameMap(string section)
         {
-            var map = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (Request.RulesOn)
-            {
-                foreach (var item in Config.GetList(section))
-                {
-                    var key = Regex.Replace(item, "<--->.*", "");
-                    var value = Regex.Replace(item, ".+<--->", "");
-                    if (map.ContainsKey(key)) continue;
-                    map[key] = value;
-                }
-            }
-            if (section == "renameExt" && Request.RenameExt != null)
-            {
-                foreach (var kv in Request.RenameExt)
-                {
-                    if (string.IsNullOrEmpty(kv.Key)) continue;
-                    map[kv.Key.ToLowerInvariant()] = (kv.Value ?? "").ToLowerInvariant();
-                }
-            }
-            return map;
+            return OutputRules.ParseRenameRules(Config, section, Request.RulesOn,
+                section == "renameExt" ? Request.RenameExt : null);
         }
 
-        private string RenameOutputName(string name, bool isDir, bool isArchive, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp)
+        private string RenameOutputName(string name, bool isDir, bool isArchive, List<OutputRenameRule> renameExt, List<OutputRenameRule> renameName, List<OutputRenameRule> renameExp)
         {
-            if (!isDir && renameExt.Count > 0)
-            {
-                string bestTarget = null;
-                var bestLength = 0;
-                foreach (var kv in renameExt)
-                {
-                    var suffix = "." + kv.Key;
-                    if (suffix.Length <= bestLength) continue;
-                    if (!name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
-                    var target = kv.Value;
-                    if (ArchiveExtensions.IsArchiveExt(target, Config.GetList("ext")) && !isArchive) continue;
-                    bestLength = suffix.Length;
-                    bestTarget = target;
-                }
-                if (bestTarget != null)
-                    name = name.Substring(0, name.Length - bestLength) + "." + bestTarget;
-            }
-            foreach (var kv in renameName)
-                if (kv.Key != "" && name.IndexOf(kv.Key, StringComparison.Ordinal) >= 0)
-                    name = name.Replace(kv.Key, kv.Value);
-            foreach (var kv in renameExp)
-                name = Regex.Replace(name, kv.Key, kv.Value, RegexOptions.None, TimeSpan.FromSeconds(1));
-            return name;
+            return OutputRules.RenameOutputName(name, isDir, () => isArchive, renameExt, renameName, renameExp,
+                Config.GetList("ext"));
         }
 
-        private string RenameFinalOutputItem(string path, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp)
+        private string RenameFinalOutputItem(string path, List<OutputRenameRule> renameExt, List<OutputRenameRule> renameName, List<OutputRenameRule> renameExp)
         {
             Check();
             if (!OutputCommit.Exists(path)) throw new FileNotFoundException("产物已不存在", path);
@@ -643,7 +581,7 @@ namespace ArcFlow.Core.Extraction
             return Rename(path, dest);
         }
 
-        private string RenameFinalOutputTree(string path, Dictionary<string, string> renameExt, Dictionary<string, string> renameName, Dictionary<string, string> renameExp, bool skipSelf)
+        private string RenameFinalOutputTree(string path, List<OutputRenameRule> renameExt, List<OutputRenameRule> renameName, List<OutputRenameRule> renameExp, bool skipSelf)
         {
             if (!File.Exists(path) && !Directory.Exists(path)) return path;
             if (Directory.Exists(path))

@@ -23,6 +23,7 @@ namespace ArcFlow.Core.Preview
         private readonly Func<bool> cancel;
         private PasswordSession passwords;
         private readonly PreviewListingCache cache;
+        private readonly PreviewProjectionOptions projection;
         private readonly Dictionary<string, ArchiveListing> listings = new Dictionary<string, ArchiveListing>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> verified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private SourceGroup root;
@@ -31,11 +32,12 @@ namespace ArcFlow.Core.Preview
         public string Archive { get { return root.First; } }
 
         public PreviewEngine(ConfigSnapshot config, string password, int codePage, Func<bool> cancel,
-            string tempDir, string cacheDir = null)
+            string tempDir, string cacheDir = null, PreviewProjectionOptions projection = null)
         {
             this.config = config;
             this.codePage = codePage;
             this.cancel = cancel;
+            this.projection = projection ?? new PreviewProjectionOptions(config);
             passwords = PasswordSession.Create(config, password, null);
             exe = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
             Workspace = new PreviewWorkspace(tempDir);
@@ -168,7 +170,7 @@ namespace ArcFlow.Core.Preview
             catch { Workspace.Release(stage); throw; }
         }
 
-        public ExtractionResult Commit(string archive, ICollection<string> entries, string output, bool flatten)
+        public ExtractionResult Commit(string archive, ICollection<string> entries, string output, bool flatten, string outputName = null)
         {
             CheckSource();
             string stage = Stage(archive, entries, false);
@@ -178,6 +180,12 @@ namespace ArcFlow.Core.Preview
                 if (flatten)
                 {
                     string source = Path.Combine(stage, entries.Single());
+                    if (!string.IsNullOrEmpty(outputName) && PreviewTree.SafeEntry(outputName)
+                        && outputName == Path.GetFileName(outputName))
+                    {
+                        CheckSource();
+                        return ExtractionService.CommitPreviewFile(source, output, outputName, cancel);
+                    }
                     publish = Path.GetDirectoryName(source);
                 }
                 CheckSource();
@@ -190,11 +198,13 @@ namespace ArcFlow.Core.Preview
         {
             return new ExtractionRequest {
                 Config = config, SourcePath = Archive, OutputDir = output, SevenZipExe = exe,
-                Layout = config.GetBool("extractToSameNameFolder") ? "archive-name" : "smart",
+                Layout = projection.EffectiveLayout, FolderName = projection.FolderName ?? "",
                 Nesting = config.GetBool("nesting"), NestingMuilt = config.GetBool("nestingMuilt"),
                 DeleteIntermediate = false, DelSource = false, DelWhenHasPass = false, DelAfterCopy = false,
                 CopyTo = config.GetBool("copyTo"), CopyToDir = config.ResolvePath("copyToDir"),
                 MojibakeFix = config.GetBool("mojibakeFix", true), FallbackMode = "off",
+                RulesOn = projection.RulesOn, Excludes = new List<string>(projection.Excludes ?? new List<string>()),
+                RenameExt = new Dictionary<string, string>(projection.RenameExt ?? new Dictionary<string, string>(), StringComparer.Ordinal),
                 Password = Candidates(Archive).FirstOrDefault() ?? "",
                 CodePage = codePage == 0 ? "" : codePage.ToString(CultureInfo.InvariantCulture), Cancel = cancel
             };

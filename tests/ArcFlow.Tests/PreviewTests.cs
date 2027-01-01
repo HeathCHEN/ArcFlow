@@ -28,6 +28,301 @@ namespace ArcFlow.Tests
             return listing;
         }
 
+        private static ArchiveListEntry PEntry(string path, bool folder = false, long size = 1, bool encrypted = false)
+        {
+            return new ArchiveListEntry {
+                Path = path, Folder = folder, Size = folder ? 0 : size,
+                Time = folder ? "" : "2026-01-01 00:00:00", Encrypted = encrypted
+            };
+        }
+
+        private static ArchiveListing MakeListing(string archive, params ArchiveListEntry[] entries)
+        {
+            var listing = new ArchiveListing { Archive = archive, Readable = true };
+            foreach (var entry in entries)
+            {
+                listing.Entries.Add(entry);
+                if (entry.Folder) listing.Folders++;
+                else { listing.Files++; listing.Bytes += Math.Max(0, entry.Size); }
+            }
+            listing.TotalEntries = listing.ReturnedEntries = listing.Entries.Count;
+            return listing;
+        }
+
+        private static PreviewProjectedNode FindProjected(IEnumerable<PreviewProjectedNode> items, string name)
+        {
+            foreach (var item in items)
+            {
+                if (item.Name == name) return item;
+                if (item.Folder)
+                {
+                    var child = FindProjected(item.Items, name);
+                    if (child != null) return child;
+                }
+            }
+            return null;
+        }
+
+        private static void TestPreviewProjection()
+        {
+            var root = Path.GetDirectoryName(TempPath("preview-projection"));
+            try
+            {
+                var out1 = Directory.CreateDirectory(Path.Combine(root, "out1")).FullName;
+                var archive = Path.Combine(root, "pkg.zip");
+                var listing = MakeListing(archive,
+                    PEntry("empty\\", true),
+                    PEntry("dir\\", true),
+                    PEntry("dir\\a.txt", false, 10),
+                    PEntry("dir\\sub\\", true),
+                    PEntry("dir\\sub\\b.bin", false, 20),
+                    PEntry("zdir\\", true),
+                    PEntry("zdir\\zero.txt", false, 0),
+                    PEntry("c.txt", false, 5));
+                var cfg = new ConfigSnapshot("", root,
+                    "[set]\r\ntargetDir=" + out1 + "\r\nextractToSameNameFolder=0\r\n");
+                var projector = new PreviewProjector(new PreviewProjectionOptions(cfg));
+                var plan = projector.BuildRoot(archive, listing);
+                Check("projection stats and empty folder filter",
+                    plan.Stats.Files == 4 && plan.Stats.Bytes == 35 && plan.Stats.TopItems == 4
+                    && plan.Stats.TopFolders == 3 && plan.Stats.TopFiles == 1
+                    && plan.Destination == out1 && plan.TargetPath == out1 && plan.Layout == "smart"
+                    && !plan.Conditional && plan.Renames.Count == 0,
+                    "stats=" + plan.Stats.TopItems + "/" + plan.Stats.TopFolders + "/" + plan.Stats.TopFiles
+                    + " dest=" + plan.Destination + " target=" + plan.TargetPath);
+                var dir = FindProjected(plan.Items, "dir");
+                Check("projection filters empty and zero-byte-only folders per 4.16",
+                    plan.Items.Count == 2 && plan.Items[0].Name == "dir" && plan.Items[0].Folder
+                    && plan.Items[1].Name == "c.txt" && !plan.Items[1].Folder
+                    && plan.Items[1].RawPath == "c.txt"
+                    && FindProjected(plan.Items, "empty") == null
+                    && FindProjected(plan.Items, "zdir") == null
+                    && dir != null && dir.Items.Count == 2 && dir.Items[0].Name == "a.txt"
+                    && dir.Items[0].RawPath == "dir\\a.txt"
+                    && dir.Items[1].Name == "sub" && dir.Items[1].Items[0].RawPath == "dir\\sub\\b.bin",
+                    "items=" + String.Join("|", plan.Items.Select(i => i.Name)));
+
+                // Same-name folder and compound suffix naming.
+                var out2 = Directory.CreateDirectory(Path.Combine(root, "out2")).FullName;
+                var cfgSame = new ConfigSnapshot("", root,
+                    "[set]\r\ntargetDir=" + out2 + "\r\nextractToSameNameFolder=1\r\n");
+                var tarListing = MakeListing(Path.Combine(root, "pkg.tar.gz"),
+                    PEntry("a.txt", false, 3), PEntry("b.txt", false, 4));
+                var same = new PreviewProjector(new PreviewProjectionOptions(cfgSame))
+                    .BuildRoot(Path.Combine(root, "pkg.tar.gz"), tarListing);
+                Check("projection same-name folder uses archive output folder name",
+                    same.Layout == "archive-name" && same.Items.Count == 1 && same.Items[0].Folder
+                    && same.Items[0].Name == "pkg" && same.Items[0].Items.Count == 2
+                    && same.TargetPath == Path.Combine(out2, "pkg")
+                    && same.Destination == out2,
+                    "name=" + (same.Items.Count > 0 ? same.Items[0].Name : "") + " target=" + same.TargetPath);
+                Directory.CreateDirectory(Path.Combine(out2, "pkg"));
+                var conflict = new PreviewProjector(new PreviewProjectionOptions(cfgSame))
+                    .BuildRoot(Path.Combine(root, "pkg.tar.gz"), tarListing);
+                Check("projection same-name folder conflict numbers existing folder",
+                    conflict.Items.Count == 1 && conflict.Items[0].Name == "pkg_1"
+                    && conflict.TargetPath == Path.Combine(out2, "pkg_1"));
+
+                var fileLayout = new PreviewProjector(new PreviewProjectionOptions(cfgSame) { Layout = "archive-file-name" })
+                    .BuildRoot(Path.Combine(root, "pkg.tar.gz"), tarListing);
+                Check("projection archive-file-name layout keeps full archive name",
+                    fileLayout.Items.Count == 1 && fileLayout.Items[0].Name == "pkg.tar.gz"
+                    && fileLayout.TargetPath == Path.Combine(out2, "pkg.tar.gz"));
+                Directory.CreateDirectory(Path.Combine(out2, "pkg.tar.gz"));
+                var dottedConflict = new PreviewProjector(new PreviewProjectionOptions(cfgSame) { Layout = "archive-file-name" })
+                    .BuildRoot(Path.Combine(root, "pkg.tar.gz"), tarListing);
+                Check("projection folder conflict with dot keeps whole folder name",
+                    dottedConflict.Items[0].Name == "pkg.tar.gz_1"
+                    && dottedConflict.TargetPath == Path.Combine(out2, "pkg.tar.gz_1"));
+
+                var custom = new PreviewProjector(new PreviewProjectionOptions(cfg) { FolderName = "CustomOut" })
+                    .BuildRoot(archive, listing);
+                Check("projection custom folder-name wraps smart layout",
+                    custom.Items.Count == 1 && custom.Items[0].Name == "CustomOut"
+                    && custom.Items[0].Folder && custom.Items[0].Items.Count == 2
+                    && custom.TargetPath == Path.Combine(out1, "CustomOut"));
+                Directory.CreateDirectory(Path.Combine(out1, "CustomOut"));
+                var customConflict = new PreviewProjector(new PreviewProjectionOptions(cfg) { FolderName = "CustomOut" })
+                    .BuildRoot(archive, listing);
+                Check("projection custom folder-name conflict numbers folder",
+                    customConflict.Items[0].Name == "CustomOut_1"
+                    && customConflict.TargetPath == Path.Combine(out1, "CustomOut_1"));
+
+                // smart collapses a single nested file, direct keeps its folder.
+                var nestedFile = MakeListing(Path.Combine(root, "one.zip"), PEntry("dir\\a.txt", false, 7));
+                var smartOne = new PreviewProjector(new PreviewProjectionOptions(cfg))
+                    .BuildRoot(Path.Combine(root, "one.zip"), nestedFile);
+                var directOne = new PreviewProjector(new PreviewProjectionOptions(cfg) { Layout = "direct" })
+                    .BuildRoot(Path.Combine(root, "one.zip"), nestedFile);
+                Check("projection smart flattens single nested file and direct keeps folder",
+                    smartOne.Items.Count == 1 && !smartOne.Items[0].Folder
+                    && smartOne.Items[0].Name == "a.txt" && smartOne.Items[0].RawPath == "dir\\a.txt"
+                    && directOne.Items.Count == 1 && directOne.Items[0].Folder
+                    && directOne.Items[0].Name == "dir" && directOne.Items[0].Items[0].Name == "a.txt",
+                    "smart=" + (smartOne.Items.Count > 0 ? smartOne.Items[0].Name : "")
+                    + " direct=" + (directOne.Items.Count > 0 ? directOne.Items[0].Name : ""));
+                var sameNested = new PreviewProjector(new PreviewProjectionOptions(cfgSame))
+                    .BuildRoot(Path.Combine(root, "one.zip"), nestedFile);
+                Check("projection same-name folder wraps single flattened file",
+                    sameNested.Items.Count == 1 && sameNested.Items[0].Name == "one"
+                    && sameNested.Items[0].Items.Count == 1 && !sameNested.Items[0].Items[0].Folder
+                    && sameNested.Items[0].Items[0].Name == "a.txt"
+                    && sameNested.Items[0].Items[0].RawPath == "dir\\a.txt");
+
+                // Rules: deleteExp, excludeExt/excludeName, renameName/Exp/Ext, conditional.
+                var out3 = Directory.CreateDirectory(Path.Combine(root, "out3")).FullName;
+                var ruleIni = "[set]\r\ntargetDir=" + out3 + "\r\nextractToSameNameFolder=0\r\n"
+                    + "[deleteExp]\r\n1=^deleted\r\n[excludeExt]\r\n1=tmp\r\n"
+                    + "[excludeName]\r\n1=广告\r\n[renameName]\r\n1=old<--->new\r\n"
+                    + "[renameExp]\r\n1=^pre-<--->post-\r\n[renameExt]\r\n1=mp4<--->zip\r\n2=TXT<--->md\r\n";
+                var ruleCfg = new ConfigSnapshot("", root, ruleIni);
+                var ruleListing = MakeListing(Path.Combine(root, "rules.zip"),
+                    PEntry("deleted_dir\\", true), PEntry("deleted_dir\\x.txt", false, 1),
+                    PEntry("sub\\", true), PEntry("sub\\A.TMP", false, 1), PEntry("sub\\y.txt", false, 1),
+                    PEntry("drop.tmp", false, 1), PEntry("广告 文件.txt", false, 1),
+                    PEntry("old_file.txt", false, 10), PEntry("pre-old.txt", false, 10),
+                    PEntry("clip.mp4", false, 10));
+                var ruleProj = new PreviewProjector(new PreviewProjectionOptions(ruleCfg));
+                var ruled = ruleProj.BuildRoot(Path.Combine(root, "rules.zip"), ruleListing);
+                Check("projection applies delete/exclude/rename rules",
+                    ruled.Conditional && ruled.Items.Count == 4
+                    && FindProjected(ruled.Items, "deleted_dir") == null
+                    && FindProjected(ruled.Items, "drop.tmp") == null
+                    && FindProjected(ruled.Items, "广告 文件.txt") == null
+                    && FindProjected(ruled.Items, "A.TMP") == null
+                    && FindProjected(ruled.Items, "sub") != null
+                    && FindProjected(ruled.Items, "sub").Items.Count == 1
+                    && FindProjected(ruled.Items, "sub").Items[0].Name == "y.md"
+                    && FindProjected(ruled.Items, "new_file.md") != null
+                    && FindProjected(ruled.Items, "new_file.md").RawPath == "old_file.txt"
+                    && FindProjected(ruled.Items, "post-new.md") != null
+                    && FindProjected(ruled.Items, "post-new.md").RawPath == "pre-old.txt"
+                    && FindProjected(ruled.Items, "clip.mp4") != null
+                    && ruled.Renames.Count == 3
+                    && ruled.Renames.Any(r => r.From == "old_file.txt" && r.To == "new_file.md")
+                    && ruled.Renames.Any(r => r.From == "pre-old.txt" && r.To == "post-new.md")
+                    && ruled.Renames.Any(r => r.From == "y.txt" && r.To == "y.md"),
+                    "items=" + String.Join("|", ruled.Items.Select(i => i.Name))
+                    + " renames=" + String.Join("|", ruled.Renames.Select(r => r.From + "->" + r.To)));
+
+                var offOptions = new PreviewProjectionOptions(ruleCfg) { RulesOn = false };
+                offOptions.Excludes.Add("-x!*.tmp");
+                offOptions.RenameExt["txt"] = "log";
+                var off = new PreviewProjector(offOptions).BuildRoot(Path.Combine(root, "rules.zip"), ruleListing);
+                Check("projection rules off keeps config rules off but honors CLI overrides",
+                    !off.Conditional && FindProjected(off.Items, "deleted_dir") != null
+                    && FindProjected(off.Items, "广告 文件.log") != null
+                    && FindProjected(off.Items, "drop.tmp") == null
+                    && FindProjected(off.Items, "A.TMP") == null
+                    && FindProjected(off.Items, "old_file.log") != null
+                    && FindProjected(off.Items, "old_file.log").RawPath == "old_file.txt"
+                    && FindProjected(off.Items, "pre-old.log") != null
+                    && FindProjected(off.Items, "clip.mp4") != null
+                    && FindProjected(off.Items, "new_file.md") == null,
+                    "items=" + String.Join("|", off.Items.Select(i => i.Name)));
+
+                var dupListing = MakeListing(Path.Combine(root, "dup.zip"),
+                    PEntry("dup.txt", false, 1), PEntry("dup.txt", false, 2));
+                var dupCfg = new ConfigSnapshot("", root,
+                    "[set]\r\ntargetDir=" + out3 + "\r\nextractToSameNameFolder=0\r\n");
+                var dupPlan = new PreviewProjector(new PreviewProjectionOptions(dupCfg))
+                    .BuildRoot(Path.Combine(root, "dup.zip"), dupListing);
+                Check("projection duplicate sibling names are marked conditional",
+                    dupPlan.Conditional && dupPlan.Items.Count == 2
+                    && dupPlan.Items.All(i => i.Name == "dup.txt"));
+                var emptyRenameCfg = new ConfigSnapshot("", root,
+                    "[set]\r\ntargetDir=" + out3 + "\r\nextractToSameNameFolder=0\r\n[renameName]\r\n1=a.txt<--->\r\n");
+                var emptyRename = new PreviewProjector(new PreviewProjectionOptions(emptyRenameCfg))
+                    .BuildRoot(Path.Combine(root, "empty.zip"), MakeListing(Path.Combine(root, "empty.zip"), PEntry("a.txt")));
+                Check("projection empty rename falls back to raw name and conditional",
+                    emptyRename.Conditional && emptyRename.Items.Count == 1 && emptyRename.Items[0].Name == "a.txt");
+
+                // PathDupl conflict prediction against the real target directory.
+                var out4 = Directory.CreateDirectory(Path.Combine(root, "out4")).FullName;
+                File.WriteAllText(Path.Combine(out4, "a.txt"), "old");
+                var conflictCfg = new ConfigSnapshot("", root,
+                    "[set]\r\ntargetDir=" + out4 + "\r\nextractToSameNameFolder=0\r\n");
+                var single = MakeListing(Path.Combine(root, "a.zip"), PEntry("a.txt", false, 3));
+                var c1 = new PreviewProjector(new PreviewProjectionOptions(conflictCfg))
+                    .BuildRoot(Path.Combine(root, "a.zip"), single);
+                File.WriteAllText(Path.Combine(out4, "a_1.txt"), "old1");
+                var c2 = new PreviewProjector(new PreviewProjectionOptions(conflictCfg))
+                    .BuildRoot(Path.Combine(root, "a.zip"), single);
+                Check("projection predicts conflict suffixes against target files",
+                    c1.Items.Count == 1 && c1.Items[0].Name == "a_1.txt" && c1.Items[0].RawPath == "a.txt"
+                    && c2.Items.Count == 1 && c2.Items[0].Name == "a_2.txt"
+                    && c1.TargetPath == out4 && c2.TargetPath == out4);
+                Directory.CreateDirectory(Path.Combine(out4, "multi"));
+                var sameConflict = new PreviewProjector(new PreviewProjectionOptions(
+                    new ConfigSnapshot("", root, "[set]\r\ntargetDir=" + out4 + "\r\nextractToSameNameFolder=1\r\n")))
+                    .BuildRoot(Path.Combine(root, "multi.zip"), MakeListing(Path.Combine(root, "multi.zip"),
+                        PEntry("a.txt", false, 3), PEntry("b.txt", false, 4)));
+                Directory.CreateDirectory(Path.Combine(out4, "x.y"));
+                var dottedFolder = new PreviewProjector(new PreviewProjectionOptions(
+                    new ConfigSnapshot("", root, "[set]\r\ntargetDir=" + out4 + "\r\nextractToSameNameFolder=1\r\n")))
+                    .BuildRoot(Path.Combine(root, "x.y.zip"), MakeListing(Path.Combine(root, "x.y.zip"),
+                        PEntry("a.txt", false, 3), PEntry("b.txt", false, 4)));
+                Check("projection numbers conflicting wrapper folder names",
+                    sameConflict.Items[0].Name == "multi_1"
+                    && sameConflict.TargetPath == Path.Combine(out4, "multi_1")
+                    && dottedFolder.Items[0].Name == "x.y_1"
+                    && dottedFolder.TargetPath == Path.Combine(out4, "x.y_1"));
+
+                // Nested inner projection shares rules and raw paths; projected display tree.
+                var innerArchive = Path.Combine(root, "inner-staged.zip");
+                var innerListing = MakeListing(innerArchive,
+                    PEntry("deleted\\", true), PEntry("deleted\\x.txt", false, 1),
+                    PEntry("old.txt", false, 2), PEntry("empty\\", true),
+                    PEntry("sub\\", true), PEntry("sub\\new.txt", false, 3));
+                var innerProj = new PreviewProjector(new PreviewProjectionOptions(ruleCfg));
+                var innerItems = innerProj.ProjectInner(innerListing);
+                Check("projection inner listing applies rules without outer layout",
+                    innerItems.Count == 2 && FindProjected(innerItems, "sub") != null
+                    && FindProjected(innerItems, "new.md") != null
+                    && FindProjected(innerItems, "new.md").RawPath == "old.txt"
+                    && FindProjected(innerItems, "deleted") == null
+                    && FindProjected(innerItems, "empty") == null);
+                var innerRoot = MakeListing(Path.Combine(root, "outer.zip"), PEntry("inner.zip", false, 8));
+                var displayProj = new PreviewProjector(new PreviewProjectionOptions(dupCfg));
+                var displayPlan = displayProj.BuildRoot(Path.Combine(root, "outer.zip"), innerRoot);
+                var displayTree = new PreviewTree(displayPlan, null);
+                var archiveNode = displayTree.Root.Children.Single();
+                var innerProj2 = new PreviewProjector(new PreviewProjectionOptions(ruleCfg));
+                var innerItems2 = innerProj2.ProjectInner(innerListing);
+                Check("projected tree attaches inner projection and keeps raw paths",
+                    displayTree.AttachProjected(archiveNode, innerItems2, innerListing.Archive, null)
+                    && archiveNode.Type == "nested" && archiveNode.Header == "inner.zip"
+                    && archiveNode.Children.Count() == 2
+                    && archiveNode.Children.Single(c => c.Header == "sub\\")
+                        .Children.Single().Header == "new.md"
+                    && archiveNode.Children.Single(c => c.Header == "sub\\")
+                        .Children.Single().EntryPath == "sub\\new.txt"
+                    && archiveNode.Children.Single(c => c.Header == "new.md").EntryPath == "old.txt"
+                    && archiveNode.Children.Single(c => c.Header == "new.md").ArchivePath == innerArchive,
+                    "type=" + archiveNode.Type + " children=" + archiveNode.Children.Count());
+                var emptyPlan = new PreviewProjector(new PreviewProjectionOptions(dupCfg))
+                    .BuildRoot(Path.Combine(root, "nothing.zip"), MakeListing(Path.Combine(root, "nothing.zip")));
+                var emptyTree = new PreviewTree(emptyPlan, null);
+                Check("projected tree rejects empty inner attach",
+                    !emptyTree.AttachProjected(emptyTree.Root, new List<PreviewProjectedNode>(), innerArchive, null));
+
+                Check("shared output folder name strips compound archive suffixes",
+                    OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.tar.gz", "archive-name") == "pkg"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.tar.bz2", "archive-name") == "pkg"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.tar.xz", "archive-name") == "pkg"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.tar.zst", "archive-name") == "pkg"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.zip.001", "archive-name") == "pkg"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.7z.002", "archive-name") == "pkg"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.part1.rar", "archive-name") == "pkg"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.tar.gz", "archive-file-name") == "pkg.tar.gz"
+                    && OutputRules.ArchiveOutputFolderName("C:\\x\\pkg.tar.gz", "archive-file-name", "custom") == "custom");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         private static void TestPreviewRepairs()
         {
             var root = Path.GetDirectoryName(TempPath("preview"));
@@ -329,11 +624,15 @@ namespace ArcFlow.Tests
                     host = new PreviewStandaloneHost(new[] { firstZip, secondZip }, hostConfig, 0,
                         action => action(), fields => { lock (hostMessages) hostMessages.Add(fields); });
                     host.SelectArchive(1);
-                    Check("preview host loads first archive off the caller thread",
-                        SpinWait.SpinUntil(() => PreviewHasMessage(hostMessages, m => m[0] == "state" && m[1].Contains("共 1 个文件")), 8000));
+                    var firstLoaded = SpinWait.SpinUntil(() => PreviewHasMessage(hostMessages, m => m[0] == "state"
+                            && m[1].StartsWith("1 个文件") && m[1].Contains("解压后")), 8000);
+                    string hostDump;
+                    lock (hostMessages) hostDump = String.Join(" || ", hostMessages.Select(m => String.Join("|", m)).ToArray());
+                    Check("preview host loads first archive off the caller thread", firstLoaded, hostDump);
                     host.SelectArchive(2);
                     Check("preview host switches to second archive",
-                        SpinWait.SpinUntil(() => PreviewHasMessage(hostMessages, m => m[0] == "state" && m[1].Contains("共 2 个文件")), 8000));
+                        SpinWait.SpinUntil(() => PreviewHasMessage(hostMessages, m => m[0] == "state"
+                            && m[1].StartsWith("2 个文件") && m[1].Contains("解压后")), 8000));
                     int before;
                     lock (hostMessages)
                     {
@@ -344,7 +643,7 @@ namespace ArcFlow.Tests
                     host.SelectArchive(1);
                     Check("preview host switching back replaces tree",
                         SpinWait.SpinUntil(() => PreviewHasMessageAfter(hostMessages, before,
-                            m => m[0] == "state" && m[1].Contains("共 1 个文件")), 8000));
+                            m => m[0] == "state" && m[1].StartsWith("1 个文件") && m[1].Contains("解压后")), 8000));
                     lock (hostMessages)
                     {
                         var afterSwitch = hostMessages.Skip(before).Where(m => m[0] == "items" && m[1] == "0").ToList();
@@ -355,6 +654,269 @@ namespace ArcFlow.Tests
                 finally
                 {
                     if (host != null) host.Dispose();
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        private static void TestPreviewProjectionHost()
+        {
+            var root = Path.GetDirectoryName(TempPath("preview-projection-host"));
+            try
+            {
+                var fx = Path.Combine(FixtureDir, "fixtures");
+                var engineDir = Path.GetDirectoryName(selectedEngine);
+                var outDir = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+                var archive = Path.Combine(root, "multi.zip");
+                File.Copy(Path.Combine(fx, "multi.zip"), archive);
+                var ini = "[set]\r\nzipDir=" + engineDir + "\r\ntargetDir=" + outDir
+                    + "\r\nextractToSameNameFolder=0\r\npreviewCache=0\r\npreviewAutoProbe=0\r\n"
+                    + "passProbeEnabled=0\r\n[renameName]\r\n1=a<--->x\r\n[renameExt]\r\n1=txt<--->md\r\n"
+                    + "[excludeExt]\r\n1=tmp\r\n";
+                var config = new ConfigSnapshot("", root, ini);
+                var messages = new List<string[]>();
+                PreviewStandaloneHost host = null;
+                try
+                {
+                    host = new PreviewStandaloneHost(new[] { archive }, config, 0,
+                        action => action(), fields => { lock (messages) messages.Add(fields); });
+                    host.SelectArchive(1);
+                    Check("preview host projection load state",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(messages,
+                            m => m[0] == "state" && m[1].StartsWith("2 个文件")), 8000));
+                    lock (messages)
+                    {
+                        var state = messages.Last(m => m[0] == "state" && m[1].StartsWith("2 个文件"));
+                        Check("preview host restores 4.16 summary/detail/hint",
+                            state.Length >= 7 && state[1].Contains("解压后 10 字节")
+                            && state[1].Contains("未加密")
+                            && state[2] == "包内顶层 2 项（0 个文件夹、2 个文件）"
+                            && state[3].Contains("预计结构按当前解压设置计算")
+                            && state[3].Contains("已应用改名：a.txt → x.md；b.txt → b.md")
+                            && state[5] == "0" && state[6] == "1",
+                            "state=" + String.Join("|", state));
+                        var tree = messages.Last(m => m[0] == "tree");
+                        Check("preview host smart tree destination is target dir",
+                            tree[1] == outDir && tree[2] == "", "dest=" + tree[1]);
+                        var items = messages.Last(m => m[0] == "items" && m[1] == "0");
+                        bool hasX = false, hasB = false, rawA = false, rawB = false;
+                        for (var i = 3; i + 7 < items.Length; i += 8)
+                        {
+                            if (items[i + 2] == "x.md" && items[i + 3] == "a.txt") hasX = true;
+                            if (items[i + 2] == "b.md" && items[i + 3] == "b.txt") hasB = true;
+                            if (items[i + 3] == "a.txt") rawA = true;
+                            if (items[i + 3] == "b.txt") rawB = true;
+                        }
+                        Check("preview host shows projected names with raw entry paths",
+                            hasX && hasB && rawA && rawB,
+                            "fields=" + String.Join("|", items));
+                    }
+                    host.HandleUiMessage(new[] { "extract-file", "a.txt", "x.md", archive });
+                    Check("preview extract-file writes projected display name",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(messages,
+                            m => m[0] == "status" && m[1].StartsWith("已解压此文件：")), 8000)
+                        && File.Exists(Path.Combine(outDir, "x.md"))
+                        && File.ReadAllText(Path.Combine(outDir, "x.md")).Length > 0
+                        && !File.Exists(Path.Combine(outDir, "a.txt")),
+                        "out=" + String.Join(",", Directory.GetFiles(outDir).Select(Path.GetFileName).ToArray()));
+                    host.HandleUiMessage(new[] { "extract-many", "2", "a.txt", archive, "b.txt", archive });
+                    Check("preview extract-many keeps raw entry paths",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(messages,
+                            m => m[0] == "status" && m[1].StartsWith("已解压 2 个文件到")), 8000)
+                        && File.Exists(Path.Combine(outDir, "a.txt"))
+                        && File.Exists(Path.Combine(outDir, "b.txt")));
+                }
+                finally
+                {
+                    if (host != null) host.Dispose();
+                }
+
+                // Same-name folder target path for compound archive suffix (.tar.gz).
+                var outSame = Directory.CreateDirectory(Path.Combine(root, "out-same")).FullName;
+                var tarGz = Path.Combine(root, "pkg.tar.gz");
+                File.Copy(Path.Combine(fx, "multi.zip"), tarGz);
+                var sameIni = "[set]\r\nzipDir=" + engineDir + "\r\ntargetDir=" + outSame
+                    + "\r\nextractToSameNameFolder=1\r\npreviewCache=0\r\npreviewAutoProbe=0\r\npassProbeEnabled=0\r\n";
+                var sameMessages = new List<string[]>();
+                PreviewStandaloneHost sameHost = null;
+                try
+                {
+                    sameHost = new PreviewStandaloneHost(new[] { tarGz }, new ConfigSnapshot("", root, sameIni), 0,
+                        action => action(), fields => { lock (sameMessages) sameMessages.Add(fields); });
+                    sameHost.SelectArchive(1);
+                    Check("preview host same-name folder load",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(sameMessages,
+                            m => m[0] == "state" && m[1].StartsWith("2 个文件")), 8000));
+                    lock (sameMessages)
+                    {
+                        var tree = sameMessages.Last(m => m[0] == "tree");
+                        var items = sameMessages.Last(m => m[0] == "items" && m[1] == "0");
+                        Check("preview host same-name folder uses archive output folder name",
+                            tree[1] == Path.Combine(outSame, "pkg")
+                            && items.Length >= 11 && items[4] == "folder" && items[5] == "pkg\\",
+                            "dest=" + tree[1] + " items=" + String.Join("|", items));
+                    }
+                }
+                finally
+                {
+                    if (sameHost != null) sameHost.Dispose();
+                }
+
+                // Conditional hint when a rename target is an archive extension.
+                var condIni = "[set]\r\nzipDir=" + engineDir + "\r\ntargetDir=" + outDir
+                    + "\r\nextractToSameNameFolder=0\r\npreviewCache=0\r\npreviewAutoProbe=0\r\n"
+                    + "passProbeEnabled=0\r\n[renameExt]\r\n1=txt<--->zip\r\n";
+                var condMessages = new List<string[]>();
+                PreviewStandaloneHost condHost = null;
+                try
+                {
+                    condHost = new PreviewStandaloneHost(new[] { archive }, new ConfigSnapshot("", root, condIni), 0,
+                        action => action(), fields => { lock (condMessages) condMessages.Add(fields); });
+                    condHost.SelectArchive(1);
+                    Check("preview host conditional load",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(condMessages,
+                            m => m[0] == "state" && m[1].StartsWith("2 个文件")), 8000));
+                    lock (condMessages)
+                    {
+                        var state = condMessages.Last(m => m[0] == "state" && m[1].StartsWith("2 个文件"));
+                        var items = condMessages.Last(m => m[0] == "items" && m[1] == "0");
+                        Check("preview host conditional hint and blocked archive-extension rename",
+                            state[3] == "目录为预计结果。需读取文件内容的改名、嵌套解压及同名冲突以实际结果为准。"
+                            && !state[3].Contains("已应用改名")
+                            && items.Contains("a.txt") && items.Contains("b.txt")
+                            && !items.Contains("a.zip"),
+                            "hint=" + state[3] + " items=" + String.Join("|", items));
+                    }
+                }
+                finally
+                {
+                    if (condHost != null) condHost.Dispose();
+                }
+
+                // Encrypted archive locked summary/hint plus manual password unlock.
+                var hpZip = Path.Combine(fx, "secret-header.7z");
+                var lockedIni = "[set]\r\nzipDir=" + engineDir + "\r\ntargetDir=" + outDir
+                    + "\r\nextractToSameNameFolder=0\r\npreviewCache=0\r\npreviewAutoProbe=0\r\n"
+                    + "passProbeEnabled=0\r\n";
+                var lockedMessages = new List<string[]>();
+                PreviewStandaloneHost lockedHost = null;
+                try
+                {
+                    lockedHost = new PreviewStandaloneHost(new[] { hpZip }, new ConfigSnapshot("", root, lockedIni), 0,
+                        action => action(), fields => { lock (lockedMessages) lockedMessages.Add(fields); });
+                    lockedHost.SelectArchive(1);
+                    Check("preview host locked state load",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(lockedMessages,
+                            m => m[0] == "state" && m[1] == "已加密 · 目录需要密码"), 8000));
+                    lock (lockedMessages)
+                    {
+                        var state = lockedMessages.Last(m => m[0] == "state" && m[1] == "已加密 · 目录需要密码");
+                        var tree = lockedMessages.Last(m => m[0] == "tree");
+                        Check("preview host locked summary/detail/hint old texts",
+                            state[2] == "将自动尝试密码库，命中后查看文件数、大小和结构。"
+                            && state[3] == "此处输入的密码仅用于预览。"
+                            && state[4] == "0" && state[5] == "1" && state[6] == "0"
+                            && tree[2] == "需要密码才能查看目录",
+                            "state=" + String.Join("|", state) + " tree=" + String.Join("|", tree));
+                    }
+                    lockedHost.HandleUiMessage(new[] { "unlock", "ArcFlowPass!" });
+                    Check("preview host manual unlock loads projected tree",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(lockedMessages,
+                            m => m[0] == "state" && m[1].StartsWith("1 个文件")), 12000)
+                        && SpinWait.SpinUntil(() => PreviewHasMessage(lockedMessages,
+                            m => m[0] == "items" && m[1] == "0" && m.Contains("a.txt")), 8000));
+                }
+                finally
+                {
+                    if (lockedHost != null) lockedHost.Dispose();
+                }
+
+                // Background nested expansion projects inner rules and keeps raw paths.
+                var nestedZip = Path.Combine(fx, "nested.zip");
+                var nestedIni = "[set]\r\nzipDir=" + engineDir + "\r\ntargetDir=" + outDir
+                    + "\r\nextractToSameNameFolder=0\r\npreviewCache=0\r\npreviewAutoProbe=1\r\n"
+                    + "embeddedAuto=0\r\npassProbeEnabled=0\r\n"
+                    + "[renameName]\r\n1=deep<--->renamed\r\n";
+                var nestedMessages = new List<string[]>();
+                PreviewStandaloneHost nestedHost = null;
+                try
+                {
+                    nestedHost = new PreviewStandaloneHost(new[] { nestedZip }, new ConfigSnapshot("", root, nestedIni), 0,
+                        action => action(), fields => { lock (nestedMessages) nestedMessages.Add(fields); });
+                    nestedHost.SelectArchive(1);
+                    Check("preview host nested projection load",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(nestedMessages,
+                            m => m[0] == "state" && m[1].StartsWith("1 个文件")), 12000));
+                    string nodeId = null;
+                    lock (nestedMessages)
+                    {
+                        var items = nestedMessages.Last(m => m[0] == "items" && m[1] == "0");
+                        for (var i = 3; i + 7 < items.Length; i += 8)
+                            if (items[i + 1] == "nested" && items[i + 2] == "inner.zip")
+                                nodeId = items[i];
+                    }
+                    Check("preview host nested node projected after auto expand",
+                        nodeId != null, "id=" + nodeId);
+                    if (nodeId != null)
+                    {
+                        var beforeNested = 0;
+                        lock (nestedMessages) beforeNested = nestedMessages.Count;
+                        nestedHost.HandleUiMessage(new[] { "expand", nodeId });
+                        Check("preview host nested children page applies inner rename rules",
+                            SpinWait.SpinUntil(() => PreviewHasMessageAfter(nestedMessages, beforeNested,
+                                m => m[0] == "items" && m[1] == nodeId), 8000));
+                        lock (nestedMessages)
+                        {
+                            var page = nestedMessages.Skip(beforeNested)
+                                .Last(m => m[0] == "items" && m[1] == nodeId);
+                            bool renamed = false, rawKept = false;
+                            for (var i = 3; i + 7 < page.Length; i += 8)
+                            {
+                                if (page[i + 2] == "renamed.txt") renamed = true;
+                                if (page[i + 2] == "renamed.txt" && page[i + 3] == "deep.txt"
+                                    && page[i + 4] != nestedZip && page[i + 4].Length > 0) rawKept = true;
+                            }
+                            Check("preview nested child keeps raw entry and archive path",
+                                renamed && rawKept, "page=" + String.Join("|", page));
+                        }
+                    }
+                }
+                finally
+                {
+                    if (nestedHost != null) nestedHost.Dispose();
+                }
+
+                // English preview strings come from the shared TSV resources.
+                var enMessages = new List<string[]>();
+                var previousLanguage = Localization.Current;
+                PreviewStandaloneHost enHost = null;
+                try
+                {
+                    Localization.SetCurrent("en");
+                    enHost = new PreviewStandaloneHost(new[] { archive }, config, 0,
+                        action => action(), fields => { lock (enMessages) enMessages.Add(fields); });
+                    enHost.SelectArchive(1);
+                    Check("preview host english load",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(enMessages,
+                            m => m[0] == "state" && m[1].StartsWith("2 file(s)")), 8000));
+                    lock (enMessages)
+                    {
+                        var state = enMessages.Last(m => m[0] == "state" && m[1].StartsWith("2 file(s)"));
+                        Check("preview host english summary/detail/hint localized",
+                            state[1].Contains("Extracted size 10 B") && state[1].Contains("Not encrypted")
+                            && state[2] == "2 item(s) at archive root (0 folder(s), 2 file(s))"
+                            && state[3].Contains("Planned structure is calculated from current extraction settings")
+                            && state[3].Contains("Rename applied: a.txt → x.md; b.txt → b.md"),
+                            "state=" + String.Join("|", state));
+                    }
+                }
+                finally
+                {
+                    if (enHost != null) enHost.Dispose();
+                    Localization.SetCurrent(previousLanguage);
                 }
             }
             finally

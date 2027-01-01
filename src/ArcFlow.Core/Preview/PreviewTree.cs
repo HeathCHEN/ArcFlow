@@ -47,6 +47,8 @@ namespace ArcFlow.Core.Preview
         public string ParentId { get; internal set; }
         public string Type { get; internal set; }
         public string Header { get; internal set; }
+        // Original archive-relative path (never projected). Extraction/open/inner
+        // preview use these raw paths; tree structure and Header come from projection.
         public string EntryPath { get; internal set; }
         public string ArchivePath { get; internal set; }
         public long Size { get; internal set; }
@@ -62,6 +64,7 @@ namespace ArcFlow.Core.Preview
         private readonly Dictionary<string, PreviewItem> index = new Dictionary<string, PreviewItem>();
         private readonly Dictionary<string, int> offsets = new Dictionary<string, int>();
         private readonly Dictionary<string, string> pages = new Dictionary<string, string>();
+        private IList<string> archiveExts;
         private int nextId;
         public readonly PreviewItem Root = new PreviewItem { Id = "0", Depth = -1 };
 
@@ -69,6 +72,83 @@ namespace ArcFlow.Core.Preview
         {
             index.Add(Root.Id, Root);
             Attach(Root, listing, cancel);
+        }
+
+        // Build the read-only display tree from the projected "planned extraction
+        // structure". Raw entry paths stay on every node for extraction/expansion.
+        public PreviewTree(PreviewProjectionResult plan, Func<bool> cancel)
+        {
+            if (plan == null) throw new ArgumentNullException("plan");
+            archiveExts = plan.ArchiveExts == null ? null : new List<string>(plan.ArchiveExts);
+            index.Add(Root.Id, Root);
+            if (cancel != null && cancel()) throw new OperationCanceledException();
+            AttachProjectedChildren(Root, plan.Items, plan.Archive, cancel);
+        }
+
+        public bool AttachProjected(PreviewItem parent, IEnumerable<PreviewProjectedNode> items, string archivePath, Func<bool> cancel)
+        {
+            if (parent == null || Find(parent.Id) != parent || parent.Items.Count != 0 ||
+                (parent != Root && parent.Type != "archive" && parent.Type != "leaf"))
+                throw new InvalidOperationException();
+            var list = items == null ? new List<PreviewProjectedNode>() : new List<PreviewProjectedNode>(items);
+            if (list.Count == 0) return false;
+            AttachProjectedChildren(parent, list, archivePath, cancel);
+            if (parent != Root) parent.Type = "nested";
+            return true;
+        }
+
+        private void AttachProjectedChildren(PreviewItem parent, IEnumerable<PreviewProjectedNode> items,
+            string archivePath, Func<bool> cancel)
+        {
+            var pending = new List<PreviewItem>();
+            foreach (var projected in items)
+            {
+                if (cancel != null && cancel()) throw new OperationCanceledException();
+                if (projected == null) continue;
+                AddProjected(parent, projected, archivePath, pending, cancel);
+            }
+            foreach (var child in pending)
+                index.Add(child.Id, child);
+        }
+
+        private void AddProjected(PreviewItem parent, PreviewProjectedNode projected, string archivePath,
+            List<PreviewItem> pending, Func<bool> cancel)
+        {
+            var rawPath = (projected.RawPath ?? "").Replace('/', '\\').TrimEnd('\\');
+            var expandable = projected.Folder && projected.Items != null && projected.Items.Count > 0;
+            string type;
+            if (expandable) type = "folder";
+            else if (!projected.Folder && IsArchivePath(rawPath)) type = "archive";
+            else type = "leaf";
+            var node = new PreviewItem
+            {
+                Id = (++nextId).ToString(),
+                ParentId = parent.Id,
+                Type = type,
+                Header = projected.Folder ? projected.Name + "\\" : projected.Name,
+                EntryPath = rawPath,
+                ArchivePath = archivePath ?? "",
+                Size = projected.Folder ? 0 : projected.Size,
+                Time = projected.Folder ? "" : projected.Time ?? "",
+                Depth = parent.Depth + 1
+            };
+            parent.Items.Add(node);
+            pending.Add(node);
+            if (projected.Folder && projected.Items != null && projected.Items.Count > 0)
+            {
+                foreach (var child in projected.Items)
+                {
+                    if (cancel != null && cancel()) throw new OperationCanceledException();
+                    if (child != null) AddProjected(node, child, archivePath, pending, cancel);
+                }
+            }
+        }
+
+        private bool IsArchivePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+            return ArchiveExtensions.IsArchiveExt(ext, archiveExts);
         }
 
         public PreviewItem Find(string id)

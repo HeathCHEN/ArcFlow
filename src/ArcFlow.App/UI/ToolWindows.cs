@@ -801,7 +801,9 @@ namespace ArcFlow.Settings
             {
                 var batch = GetBatchNodes();
                 int count = batch.Count;
-                extractChecked.Content = count > 0 ? "解压选中 (" + count + ")" : "解压选中";
+                extractChecked.Content = count > 0
+                    ? Tr("解压选中 (" + count + ")", "Extract selected (" + count + ")")
+                    : Tr("解压选中", "Extract selected");
                 // 只由「有没有选中条目」决定是否可用；读取目录/展开内层完成后会立刻恢复，
                 // 不再因为 loading 或 fileActionPending 长时间保持禁用。
                 extractChecked.IsEnabled = count > 0;

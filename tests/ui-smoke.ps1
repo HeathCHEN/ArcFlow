@@ -338,8 +338,13 @@ try {
         $unlockedItem = $null
         for ($i = 0; $i -lt 30; $i++) {
             Start-Sleep -Milliseconds 200
-            $unlockedCond = New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')
+            # Prior smoke steps leave outDir\a.txt behind; projected preview predicts
+            # the expected conflict suffix, so accept either name as the unlocked entry.
+            $unlockedCond = New-Object System.Windows.Automation.OrCondition(
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'a.txt')),
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'a_1.txt')))
             $unlockedItem = $previewWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $unlockedCond)
             if ($unlockedItem) { break }
         }

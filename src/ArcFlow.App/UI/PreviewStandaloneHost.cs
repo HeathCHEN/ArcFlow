@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -26,6 +27,8 @@ namespace ArcFlow.Settings
         private volatile bool closed;
         private int currentIndex, active;
         private PreviewEngine engine;
+        private PreviewProjector projector;
+        private PreviewProjectionResult plan;
         private PreviewTree tree;
         private PreviewFlowTrace flowTrace;
 
@@ -91,6 +94,8 @@ namespace ArcFlow.Settings
         private void Retire()
         {
             tree = null;
+            plan = null;
+            projector = null;
             if (engine != null) engine.Dispose();
             engine = null;
         }
@@ -114,7 +119,7 @@ namespace ArcFlow.Settings
                         if (data[0] == "load" || data[0] == "cancel")
                         {
                             Retire();
-                            if (data[0] == "cancel") Locked("已取消密码尝试。");
+                            if (data[0] == "cancel") Locked(Localization.T("已取消密码尝试。"), false);
                             else Load(data[1], data[2]);
                             data[2] = "";
                         }
@@ -123,7 +128,7 @@ namespace ArcFlow.Settings
                     catch (OperationCanceledException)
                     {
                         if (flowTrace != null) flowTrace.Fail("已取消");
-                        if (!Cancelled()) Emit("status", "已取消。");
+                        if (!Cancelled()) Emit("status", Localization.T("已取消。"));
                     }
                     catch (Exception ex)
                     {
@@ -132,14 +137,14 @@ namespace ArcFlow.Settings
                         {
                             if (flowTrace != null) flowTrace.Fail(message);
                             Retire();
-                            Emit("state", "无法读取压缩包目录", message, "", "0", "0", "0");
-                            Emit("tree", "", message);
+                            Emit("state", Localization.T("无法读取压缩包目录"), Localization.T(message), "", "0", "0", "0");
+                            Emit("tree", "", Localization.T(message));
                             Emit("password", "0", "0", "0", "");
                         }
                         else
                         {
                             if (flowTrace != null) flowTrace.Fail(message);
-                            Emit("error", message);
+                            Emit("error", Localization.T(message));
                         }
                     }
                 }
@@ -151,53 +156,150 @@ namespace ArcFlow.Settings
             }
         }
 
-        private void Locked(string hint)
+        private void Locked(string passwordHint, bool wrongPassword)
         {
-            Emit("state", "压缩包已加密", "需要密码才能查看目录", "", "0", "1", "0");
-            Emit("tree", "", "压缩包已加密，需要密码");
+            var summary = Localization.T("已加密 · 目录需要密码");
+            var detail = Localization.T(wrongPassword
+                ? "密码未能打开目录，请检查密码后重试。"
+                : "将自动尝试密码库，命中后查看文件数、大小和结构。");
+            var hint = Localization.T("此处输入的密码仅用于预览。");
+            Emit("state", summary, detail, hint, "0", "1", "0");
+            Emit("tree", "", Localization.T("需要密码才能查看目录"));
             Emit("embedded", "0", "");
-            Emit("password", "0", "0", "0", hint);
+            Emit("password", "0", "0", "0", passwordHint ?? "");
         }
 
         private void Load(string path, string password)
         {
             if (config == null) throw new InvalidOperationException("无法读取预览配置。");
             flowTrace = new PreviewFlowTrace(config, path);
-            engine = new PreviewEngine(config, password, codePage, Cancelled, Path.GetTempPath());
+            var options = new PreviewProjectionOptions(config);
+            projector = new PreviewProjector(options);
+            engine = new PreviewEngine(config, password, codePage, Cancelled, Path.GetTempPath(), null, options);
             engine.Workspace.Reap(DateTime.UtcNow);
-            Emit("password", "1", "0", "0", "正在读取目录，可取消自动尝试。");
+            Emit("password", "1", "0", "0", Localization.T("正在读取目录，可取消自动尝试。"));
             var listing = engine.Load(path, false, false);
             if (listing == null)
             {
                 flowTrace.Fail(password == "" ? "此压缩包已加密，需要密码" : "密码不正确，或压缩包已损坏");
                 Retire();
-                Locked(password == "" ? "此压缩包已加密，请点击「输入密码预览」。" : "密码不正确，或压缩包已损坏。");
+                Locked(Localization.T(password == "" ? "此压缩包已加密，请点击「输入密码预览」。" : "密码不正确，或压缩包已损坏。"), password != "");
                 return;
             }
-            tree = new PreviewTree(listing, Cancelled);
             flowTrace.Loaded(listing.Encrypted);
             Emit("password", "0", "0", "0", "");
-            if (config.GetBool("previewAutoProbe", true))
+
+            PreviewListingStats stats;
+            try { stats = projector.Summarize(listing); }
+            catch
             {
-                flowTrace.ProbeStarted();
-                Emit("embedded", "1", "正在检查内层压缩包…");
-                AutoExpand(tree.Root.Children);
-                var budget = engine.Budget;
-                flowTrace.ProbesCompleted(budget.Attempts == 0 ? "" :
-                    "已检查 " + budget.Attempts + " 个候选，展开 " + budget.Expanded + " 个压缩包");
+                stats = new PreviewListingStats
+                {
+                    Files = listing.Files, Bytes = listing.Bytes,
+                    TopItems = listing.Folders + listing.Files, TopFolders = listing.Folders, TopFiles = listing.Files
+                };
+            }
+            var encrypted = listing.Encrypted || password != "";
+            var size = SizeText(stats.Bytes, stats.Unknown);
+            var encryptedText = Localization.T(encrypted ? "已加密" : listing.Incomplete ? "加密状态未知" : "未加密");
+            var summary = Localization.Format("{1} 个文件    ·    解压后 {2}    ·    {3}",
+                stats.Files, size, encryptedText);
+            var detail = Localization.Format("包内顶层 {1} 项（{2} 个文件夹、{3} 个文件）",
+                stats.TopItems, stats.TopFolders, stats.TopFiles);
+            var hint = Localization.T("预计结构按当前解压设置计算；嵌套包会在后台逐步展开，改名规则已应用。");
+            var canView = true;
+            var placeholder = "";
+            var destination = "";
+
+            if (listing.Incomplete)
+            {
+                hint = Localization.T("压缩包可能不完整。以上统计和目录来自已读取的条目。");
+                placeholder = Localization.T("无法预览此结构");
+                if (flowTrace != null) flowTrace.ProbeDisabled("压缩包可能不完整");
             }
             else
             {
-                flowTrace.ProbeDisabled("自动探测已关闭");
+                try
+                {
+                    Emit("status", Localization.T("正在应用解压规则…"));
+                    plan = projector.BuildRoot(engine.Archive, listing);
+                    tree = new PreviewTree(plan, Cancelled);
+                    hint = BuildHint(plan, plan.Conditional);
+                    placeholder = plan.Items.Count == 0 ? Localization.T("按当前设置预计没有解压产物") : "";
+                    destination = plan.TargetPath ?? plan.Destination ?? "";
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    plan = null;
+                    tree = null;
+                    hint = Localization.Format("无法计算预计解压结构：{1}", ex.Message);
+                    placeholder = Localization.T("无法预览此结构");
+                    if (flowTrace != null) flowTrace.ProbesCompleted(ex.Message);
+                }
             }
-            var destination = Destination(true);
-            Emit("state", "共 " + listing.Files + " 个文件 / " + listing.Folders + " 个文件夹（" + FormatSize(listing.Bytes) + "）",
-                destination, listing.Incomplete ? "压缩包不完整，目录可能缺项。" : "", "1", listing.Encrypted ? "1" : "0", "1");
-            Emit("tree", destination, "");
-            var embeddedBudget = engine.Budget;
-            Emit("embedded", "0", embeddedBudget.Attempts == 0 ? "" :
-                "已检查 " + embeddedBudget.Attempts + " 个候选，展开 " + embeddedBudget.Expanded + " 个压缩包。");
-            Page("0", false);
+
+            if (plan != null)
+            {
+                if (config.GetBool("previewAutoProbe", true))
+                {
+                    flowTrace.ProbeStarted();
+                    Emit("embedded", "1", Localization.T("正在检查内层压缩包…"));
+                    AutoExpand(tree.Root.Children);
+                    var budget = engine.Budget;
+                    flowTrace.ProbesCompleted(budget.Attempts == 0 ? "" :
+                        "已检查 " + budget.Attempts + " 个候选，展开 " + budget.Expanded + " 个压缩包");
+                    hint = BuildHint(plan, plan.Conditional || projector.Conditional);
+                }
+                else
+                {
+                    flowTrace.ProbeDisabled("自动探测已关闭");
+                }
+            }
+
+            Emit("state", summary, detail, hint, canView ? "1" : "0",
+                encrypted ? "1" : "0", "1");
+            if (listing.Incomplete || plan == null) destination = "";
+            Emit("tree", destination, placeholder);
+
+            if (plan != null)
+            {
+                if (config.GetBool("previewAutoProbe", true))
+                {
+                    var budget = engine.Budget;
+                    Emit("embedded", "0", budget.Attempts == 0
+                        ? Localization.T("未发现内藏压缩包")
+                        : Localization.Format("已检查 {1} 个候选，展开 {2} 个压缩包。", budget.Attempts, budget.Expanded));
+                }
+                else
+                {
+                    Emit("embedded", "0", Localization.T("预览后台自动探测已关闭（设置 → 解压设置 → 预览设置）"));
+                }
+                if (tree != null) Page("0", false);
+            }
+            else
+            {
+                Emit("embedded", "0", Localization.T("没有可扫描的预计解压结构，本次未扫描内藏压缩包"));
+            }
+        }
+
+        private string BuildHint(PreviewProjectionResult result, bool conditional)
+        {
+            var hint = Localization.T(conditional
+                ? "目录为预计结果。需读取文件内容的改名、嵌套解压及同名冲突以实际结果为准。"
+                : "预计结构按当前解压设置计算；嵌套包会在后台逐步展开，改名规则已应用。");
+            if (result != null && result.Renames != null && result.Renames.Count > 0)
+            {
+                var parts = new List<string>();
+                var count = Math.Min(3, result.Renames.Count);
+                for (var i = 0; i < count; i++)
+                    parts.Add(result.Renames[i].From + " → " + result.Renames[i].To);
+                var text = String.Join(Localization.IsEnglish ? "; " : "；", parts);
+                if (result.Renames.Count > 3)
+                    text += Localization.Format("；等 {1} 项", result.Renames.Count);
+                hint += " " + Localization.Format("已应用改名：{1}", text);
+            }
+            return hint;
         }
 
         private void AutoExpand(IEnumerable<PreviewItem> items)
@@ -212,7 +314,13 @@ namespace ArcFlow.Settings
                 if (carrier && (!config.GetBool("embeddedAuto", true) ||
                     !PreviewProbePolicy.CarrierExt(Path.GetExtension(node.EntryPath).TrimStart('.')))) continue;
                 if (!engine.Budget.TryBeginProbe(carrier, node.Size)) continue;
-                if (!Expand(node, carrier, true)) continue;
+                if (!Expand(node, carrier, true))
+                {
+                    // Ordinary carrier files with no embedded archive are not a
+                    // projected-structure problem; a failed archive node is.
+                    if (!carrier) projector.MarkConditional();
+                    continue;
+                }
                 engine.Budget.MarkExpanded();
                 AutoExpand(node.Children);
             }
@@ -275,7 +383,17 @@ namespace ArcFlow.Settings
                     if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
                     return false;
                 }
-                tree.Attach(node, listing, Cancelled);
+                var inner = projector.ProjectInner(listing);
+                if (inner == null || inner.Count == 0)
+                {
+                    if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                    return false;
+                }
+                if (!tree.AttachProjected(node, inner, listing.Archive, Cancelled))
+                {
+                    if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                    return false;
+                }
                 stage = null; // referenced by children until the selection is retired
                 if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "完成");
                 frameStatus = "完成";
@@ -317,23 +435,27 @@ namespace ArcFlow.Settings
             Emit(fields.ToArray());
         }
 
+        // Old 4.16 ActionDestination / display destination: base target directory for
+        // extract-file/extract-many/smart extraction; the projected final target path
+        // (including the ArchiveOutputFolderName wrapper) for the tree target field.
         private string Destination(bool folder)
         {
-            var target = config.ResolvePath("targetDir");
-            if (String.IsNullOrEmpty(target) || !Directory.Exists(target)) target = Path.GetDirectoryName(engine.Archive);
-            return folder && config.GetBool("extractToSameNameFolder", false)
-                ? Path.Combine(target, Path.GetFileNameWithoutExtension(engine.Archive)) : target;
+            if (plan == null) return "";
+            return folder ? (plan.TargetPath ?? plan.Destination ?? "") : (plan.Destination ?? "");
         }
 
-        private static string FormatSize(long bytes)
+        private static string SizeText(long bytes, bool unknown)
         {
-            double value = bytes;
-            foreach (var unit in new[] { "字节", "KB", "MB", "GB", "TB" })
-            {
-                if (value < 1024 || unit == "TB") return value.ToString("0.##") + " " + unit;
-                value /= 1024;
-            }
-            return bytes.ToString();
+            string text;
+            if (bytes >= 1073741824L)
+                text = Math.Round(bytes / 1073741824.0, 1).ToString("0.#", CultureInfo.InvariantCulture) + " GB";
+            else if (bytes >= 1048576L)
+                text = Math.Round(bytes / 1048576.0, 1).ToString("0.#", CultureInfo.InvariantCulture) + " MB";
+            else if (bytes >= 1024L)
+                text = Math.Round(bytes / 1024.0, 1).ToString("0.#", CultureInfo.InvariantCulture) + " KB";
+            else
+                text = bytes + (Localization.IsEnglish ? " B" : " 字节");
+            return (unknown ? Localization.T("至少 ") : "") + text;
         }
 
         private void Dispatch(string[] data)
@@ -352,37 +474,45 @@ namespace ArcFlow.Settings
                         flowTrace.EndManualProbe(expanded ? "已展开内层压缩包: " + node.EntryPath : "未能展开内层压缩包。");
                     if (!expanded)
                     {
-                        Emit("status", "未能展开内层压缩包。");
+                        projector.MarkConditional();
+                        Emit("status", Localization.T("未能展开内层压缩包。"));
                         break;
                     }
                     Emit(new[] { "update", node.ParentId, node.Id }.Concat(Fields(node)).ToArray());
-                    Emit("status", "已展开内层压缩包。");
+                    Emit("status", Localization.T("已展开内层压缩包。"));
                     break;
                 case "extract":
                     var result = engine.Smart(Destination(false));
                     if (result.Success) Emit("close");
-                    else Emit("error", "智能解压未完成，请检查密码、分卷和目标目录。" + Outputs(result.Outputs));
+                    else Emit("error", Localization.T("智能解压未完成，请检查密码、分卷和目标目录。") + Outputs(result.Outputs));
                     break;
                 case "open-file":
                     engine.CheckSource();
-                    var stage = engine.Stage(data[3], new[] { data[1] }, false);
+                    string stage = null;
                     try
                     {
+                        stage = engine.Stage(data[3], new[] { data[1] }, false);
                         engine.CheckSource();
                         var path = engine.Workspace.HandOff(Path.Combine(stage, data[1]), file =>
                         {
                             if (Cancelled()) throw new OperationCanceledException();
                             Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });
                         });
-                        Emit("status", "已打开：" + path);
+                        Emit("status", Localization.T("已打开：") + path);
                     }
-                    finally { engine.Workspace.Release(stage); }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        Emit("error", Localization.T("打开文件失败。") + "\n" +
+                            (ex is IOException || ex is InvalidOperationException ? ex.Message : ""));
+                    }
+                    finally { if (stage != null) engine.Workspace.Release(stage); }
                     break;
                 case "extract-file": case "extract-many":
                     ExtractSelected(data);
                     break;
                 case "ask-password":
-                    Emit("status", "请点击「输入密码预览」输入密码。");
+                    Emit("status", Localization.T("请点击「输入密码预览」输入密码。"));
                     break;
             }
         }
@@ -395,6 +525,7 @@ namespace ArcFlow.Settings
         private void ExtractSelected(string[] data)
         {
             bool single = data[0] == "extract-file";
+            var displayName = single && data.Length > 2 ? (data[2] ?? "") : "";
             var files = new List<KeyValuePair<string, string>>();
             if (single) files.Add(new KeyValuePair<string, string>(data[3], data[1]));
             else
@@ -408,20 +539,25 @@ namespace ArcFlow.Settings
             var paths = new List<string>();
             try
             {
-                var destination = Destination(true);
+                var destination = Destination(false);
                 foreach (var group in files.GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     var selected = group.Select(p => p.Value).ToList();
-                    var result = engine.Commit(group.Key, selected, destination, single);
+                    var result = engine.Commit(group.Key, selected, destination, single, single ? displayName : null);
                     paths.AddRange(result.Outputs);
-                    if (!result.Success) throw new IOException("未能提交全部选中项。");
+                    if (!result.Success)
+                        throw new IOException(result.Errors.Count > 0 ? result.Errors[0].Message : "未能提交全部选中项。");
                 }
-                Emit("status", "已解压 " + files.Count + " 个文件：" + String.Join("；", paths));
+                if (single)
+                    Emit("status", Localization.T("已解压此文件：") + (paths.Count > 0 ? paths[0] : ""));
+                else
+                    Emit("status", Localization.Format("已解压 {1} 个文件到 {2}", files.Count, destination));
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                Emit("error", "解压未完成。" + (ex is IOException || ex is InvalidOperationException ? ex.Message : "") + Outputs(paths));
+                Emit("error", Localization.T(single ? "解压此文件失败。" : "批量解压失败。") + "\n" +
+                    (ex is IOException || ex is InvalidOperationException ? ex.Message : "") + Outputs(paths));
             }
         }
     }

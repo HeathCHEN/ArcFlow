@@ -355,3 +355,20 @@ ArcFlow - 直接打开	ArcFlow - Open directly
 开启后，嵌套解压产生的中间压缩包保留在解压结果中，不回收；关闭时成功解压后回收中间压缩包。	When on, intermediate archives produced by nested extraction are kept in the extraction result instead of being recycled; when off, intermediate archives are recycled after successful extraction.
 保留原压缩包	Keep original archives
 开启后，最外层原压缩包保留不删除，只回收中间产物；关闭时回收成功解压的原压缩包。与「保留中间产物」不能同时开启；要全部保留请关闭上方总开关。	When on, the outermost original archive is kept instead of deleted and only intermediate archives are recycled; when off, successfully extracted original archives are recycled. Cannot be enabled together with "Keep intermediate archives"; turn off the master switch above to keep everything.
+正在读取目录，可取消自动尝试。	Reading listing; automatic password attempts can be cancelled.
+此压缩包已加密，请点击「输入密码预览」。	This archive is encrypted. Click "Enter password to preview".
+密码不正确，或压缩包已损坏。	Incorrect password, or the archive is damaged.
+压缩包已加密，需要密码	Encrypted; password required for listing
+已取消密码尝试。	Password attempt cancelled.
+正在检查内层压缩包…	Checking inner archives…
+已检查 {1} 个候选，展开 {2} 个压缩包。	Checked {1} candidate(s); expanded {2} archive(s).
+请点击「输入密码预览」输入密码。	Click "Enter password to preview" to enter the password.
+智能解压未完成，请检查密码、分卷和目标目录。	Smart Extract did not complete; check the password, volumes, and output folder.
+已解压 {1} 个文件到 {2}	Extracted {1} file(s) to {2}
+已应用改名：{1}	Rename applied: {1}
+；等 {1} 项	; {1} more item(s)
+需要密码才能查看目录	Password required to view listing
+无法读取压缩包目录	Cannot read archive listing
+预览操作失败，请检查压缩包、引擎和目标目录。	Preview failed; check the archive, engine, and target folder.
+选择无效。	Invalid selection.
+无法读取预览配置。	Cannot read preview configuration.

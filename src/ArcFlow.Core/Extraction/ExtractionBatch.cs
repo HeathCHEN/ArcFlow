@@ -392,7 +392,22 @@ namespace ArcFlow.Core.Extraction
             return Transfer(null, stagingDir, outputDir, cancel, LockName);
         }
 
+        public static ExtractionResult CommitPreviewFile(string sourceFile, string outputDir, string targetName, Func<bool> cancel = null)
+        {
+            if (String.IsNullOrWhiteSpace(sourceFile)) throw new ArgumentNullException("sourceFile");
+            if (!string.IsNullOrEmpty(targetName) && (targetName != Path.GetFileName(targetName)
+                || targetName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || !OutputRules.ValidOutputName(targetName)))
+                throw new IOException("无效的输出文件名：" + targetName);
+            return TransferCore(null, null, outputDir, cancel, LockName, sourceFile, targetName ?? "");
+        }
+
         internal static ExtractionResult Transfer(IEnumerable<string> sources, string stagingDir, string outputDir, Func<bool> cancel, string lockName)
+        {
+            return TransferCore(sources, stagingDir, outputDir, cancel, lockName, null, null);
+        }
+
+        private static ExtractionResult TransferCore(IEnumerable<string> sources, string stagingDir, string outputDir,
+            Func<bool> cancel, string lockName, string singleSource, string targetName)
         {
             var ctx = Start(new ExtractionRequest { OutputDir = outputDir, Cancel = cancel });
             ctx.Result.Sources.Clear();
@@ -403,8 +418,27 @@ namespace ArcFlow.Core.Extraction
                     gate.Enter(false, ctx.IsCancelled);
                     if (stagingDir == null)
                     {
-                        ctx.Result.Sources = sources.Select(p => Path.GetFullPath(p)).ToList();
-                        ctx.CopyItems(ctx.Result.Sources, outputDir, true);
+                        if (singleSource != null)
+                        {
+                            ctx.Check();
+                            var source = Path.GetFullPath(singleSource);
+                            if (!File.Exists(source)) throw new IOException("待提交文件不存在：" + source);
+                            OutputCommit.CheckPath(source);
+                            OutputCommit.CheckPath(outputDir);
+                            Directory.CreateDirectory(outputDir);
+                            var name = string.IsNullOrEmpty(targetName) ? Path.GetFileName(source) : targetName;
+                            ctx.Result.Sources.Add(source);
+                            var outcome = OutputCommit.Move(source, Path.Combine(outputDir, name), ctx.IsCancelled);
+                            if (outcome.Kind == MoveKind.Failed || outcome.Kind == MoveKind.SamePath)
+                                ctx.AddFailure(source, name + " / " + outcome.Reason);
+                            else
+                                ctx.AddOutput(outcome.Destination);
+                        }
+                        else
+                        {
+                            ctx.Result.Sources = sources.Select(p => Path.GetFullPath(p)).ToList();
+                            ctx.CopyItems(ctx.Result.Sources, outputDir, true);
+                        }
                     }
                     else
                     {

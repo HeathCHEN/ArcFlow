@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -50,6 +51,22 @@ namespace ArcFlow.Settings
         internal static string T(string text, string language)
         {
             return Translate(text, language);
+        }
+
+        // Localize a "{1}"-style template first, then format its arguments so
+        // English and Chinese keep the same placeholders as the TSV sources.
+        internal static string Format(string template, params object[] args)
+        {
+            var translated = T(template);
+            if (string.IsNullOrEmpty(translated) || args == null) return translated;
+            return Regex.Replace(translated, @"\{(\d+)\}", match =>
+            {
+                int index;
+                if (!Int32.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out index)
+                    || index < 1 || index > args.Length)
+                    return match.Value;
+                return args[index - 1] == null ? "" : Convert.ToString(args[index - 1], CultureInfo.InvariantCulture);
+            });
         }
 
         internal static void SetCurrent(string language)

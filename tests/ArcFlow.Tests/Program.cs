@@ -175,6 +175,7 @@ namespace ArcFlow.Tests
             RunCase(TestTaskLog, "tasklog-smartzip416.log", "sample.zip");
             RunCase(TestConfigLegacyMigrationParity, "SmartZip416-legacy-input.ini", "SmartZip416-legacy-expected.ini");
             RunCase(TestConfigSmartZipAutoMigration);
+            RunCase(TestPreviewProjection);
             foreach (var module in new[] { "Watch", "Extraction", "Config", "Volume", "Preview", "Settings", "Pipeline", "Coverage" })
                 RunRepair(module);
         }
@@ -210,6 +211,7 @@ namespace ArcFlow.Tests
             RunCase(TestFallbackEnginesReal);
             RunCase(TestFallbackIntegration);
             RunRepair("PreviewEngine");
+            RunCase(TestPreviewProjectionHost);
             RunCase(TestFlowPreviewHostLive);
             if (!cliReady) return;
             RunCase(TestCliDetect, "sample.zip", "nested.zip", "polyglot.zip.mp4", "secret-aes.zip", "split");
