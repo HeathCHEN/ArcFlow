@@ -66,6 +66,7 @@ namespace ArcFlow.Settings
         private IntPtr windowHandle;
         private readonly TextBlock status = Text("");
         private readonly DispatcherTimer statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        private readonly DispatcherTimer watchPollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         private Border statusCard;
         private readonly TextBlock version = Text("");
         private readonly TextBlock buildTime = Text("");
@@ -181,6 +182,9 @@ namespace ArcFlow.Settings
             statusCard.MaxWidth = 1040;
             statusCard.Visibility = Visibility.Collapsed;
             statusTimer.Tick += (sender, args) => SetStatus("");
+            watchPollTimer.Tick += (sender, args) => Send("watch-poll");
+            Closed += (sender, args) => watchPollTimer.Stop();
+            watchPollTimer.Start();
             AutomationProperties.SetName(statusCard, "操作状态");
             DockPanel.SetDock(statusCard, Dock.Top);
             content.Children.Add(statusCard);
@@ -462,7 +466,7 @@ namespace ArcFlow.Settings
                 SectionCards("乱码处理",
                     CollapsibleSettingCard(mojibakeToggle, mojibakeRow, "乱码修复工具路径设置", "展开或收起乱码修复工具路径")));
             var watchEnabledToggle = (CheckBox)Check("watchEnabled", "启用下载目录监视",
-                "开启并保存后立即在后台运行，登录 Windows 时自动启动；关闭后立即停止，下列从属设置将禁用。");
+                "开启并保存后立即在后台运行，并写入当前用户开机自启项（ArcFlowWatch）；登录 Windows 时自动启动。旧版 SmartZip 监视器（含 SmartZipWatch 启动项）由新版停止并接管；关闭后立即停止并移除启动项，下列从属设置将禁用。");
             var watchFoldersControl = WatchFoldersField("可添加多个已存在的文件夹。本地文件夹使用目录变更通知实时监视，UNC/网络路径自动降级为轮询；解压结果输出到对应文件夹。忽略空条目，重复路径仅保留一条。");
             var watchAutoToggle = (CheckBox)Check("watchAuto", "自动解压新下载的压缩包",
                 "关闭时仅提示「可以解压」，由用户决定是否立即解压。开启后按与右键「智能解压」相同的流程处理：自动改名避免冲突、尝试密码库/密码文件/字典文件、按常规页设置处理嵌套与分卷，并记录结果和原因。");

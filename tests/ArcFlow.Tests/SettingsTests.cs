@@ -118,8 +118,8 @@ namespace ArcFlow.Tests
 
             var firstMessages = new List<string[]>();
             var secondMessages = new List<string[]>();
-            var first = new SettingsStandaloneHost(appDir, values => firstMessages.Add(values));
-            var second = new SettingsStandaloneHost(appDir, values => secondMessages.Add(values));
+            var first = new SettingsStandaloneHost(appDir, values => firstMessages.Add(values), new MemoryRunKeyStore());
+            var second = new SettingsStandaloneHost(appDir, values => secondMessages.Add(values), new MemoryRunKeyStore());
             var id1 = Guid.NewGuid().ToString("N");
             var id2 = Guid.NewGuid().ToString("N");
             var req1 = new SettingsSaveRequest(id1, new Dictionary<string, string> { { "language", "en" } },
@@ -177,7 +177,7 @@ namespace ArcFlow.Tests
                 && SettingsStandaloneHost.ExternalSource(new ConfigSnapshot(extIni, externalDir,
                     "[set]\r\npassProbeEnabled=1\r\n[passwordVault]\r\nversion=1\r\n")) == "");
             var externalMessages = new List<string[]>();
-            var externalHost = new SettingsStandaloneHost(externalDir, values => externalMessages.Add(values));
+            var externalHost = new SettingsStandaloneHost(externalDir, values => externalMessages.Add(values), new MemoryRunKeyStore());
             externalHost.HandleUiMessage(new[] { "password-list" });
             Check("external password source is read-only and readable",
                 externalMessages.Any(m => m[0] == "password-protection-state" && m[1] == "" && m[2] == "1" && m[3] == "external")
@@ -207,7 +207,7 @@ namespace ArcFlow.Tests
             entry.Options.Add("--output=" + taskApp);
             TaskLogWriter.AppendEntry(taskApp, 100, null, entry);
             var taskMessages = new List<string[]>();
-            var taskHost = new SettingsStandaloneHost(taskApp, values => taskMessages.Add(values));
+            var taskHost = new SettingsStandaloneHost(taskApp, values => taskMessages.Add(values), new MemoryRunKeyStore());
             taskHost.HandleUiMessage(new[] { "refresh-tasks" });
             var tasksMessage = taskMessages.FirstOrDefault(m => m[0] == "tasks");
             var generation = tasksMessage != null && tasksMessage.Length > 1 ? tasksMessage[1] : "";
@@ -314,6 +314,7 @@ namespace ArcFlow.Tests
                 SettingsRequestTests(root);
                 SettingsHostTests(root);
                 SettingsShellAndLogTests(root);
+                WatchSettingsHostTests(root);
             }
             finally
             {

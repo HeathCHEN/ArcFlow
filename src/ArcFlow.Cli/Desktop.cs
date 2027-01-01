@@ -258,19 +258,34 @@ namespace ArcFlow.Cli
         {
             var iniPath = PathUtil.ConfigPath(AppDir);
             var config = ConfigService.Open(iniPath, new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision)).Snapshot();
+            var exe = WatchAutoStart.ResolveWatcherExe(AppDir);
             if (!config.GetBool("watchEnabled"))
             {
+                RemoveOwnStaleAutostart(exe);
                 WriteStderr("ArcFlow: 下载监视未启用。\n");
                 return 1;
             }
             if (!WatchStateStore.WatchDirsFromConfig(config).Any(Directory.Exists))
             {
+                RemoveOwnStaleAutostart(exe);
                 WriteStderr("ArcFlow: 没有可用的监视文件夹。\n");
                 return 1;
             }
             var engine = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
             using (var host = new WatchServiceHost(config, null, engine))
                 return RunWatchTray(host, AppDir, iniPath, config);
+        }
+
+        private static void RemoveOwnStaleAutostart(string exe)
+        {
+            try
+            {
+                // 仅当自启项确实指向本副本时可安全移除，避免旧副本启动时删掉新版本的自启项。
+                if (!WatchAutoStart.IsCurrentAutostart(exe)) return;
+                var result = WatchAutoStart.Sync(false, exe);
+                if (!result.Ok) WriteStderr("ArcFlow: " + result.Error + "\n");
+            }
+            catch (Exception ex) { WriteStderr("ArcFlow: 处理开机自启动项失败：" + ex.Message + "\n"); }
         }
 
         private static string WatchText(WatchNotification notice)
@@ -431,6 +446,12 @@ namespace ArcFlow.Cli
                     WriteStderr("ArcFlow: 未能启动下载监视（已有监视实例在运行或互斥量不可用）。\n");
                     return 1;
                 }
+                try
+                {
+                    var auto = WatchAutoStart.Sync(true, WatchAutoStart.ResolveWatcherExe(appDir));
+                    if (!auto.Ok) WriteStderr("ArcFlow: " + auto.Error + "\n");
+                }
+                catch (Exception ex) { WriteStderr("ArcFlow: 写入开机自启动项失败：" + ex.Message + "\n"); }
                 poll.Tick += (sender, args) =>
                 {
                     if (host.State == WatchHostState.Stopped) Application.ExitThread();

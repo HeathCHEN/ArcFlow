@@ -26,7 +26,7 @@ namespace ArcFlow.Tests
                 !WatchOwnership.RequestStop(fake, Path.Combine(root, "other"), 0));
             fake.Legacy = true;
             Check("watch refuses legacy stop", !WatchOwnership.StopOwnerProcess(fake));
-            WatchOwnership.StopLegacyWatcher();
+            WatchOwnership.StopLegacyWatcher(new FakeLegacyWatcherControl());
             WatchManyEntries(root);
             WatchPromptAndErrors(root);
             WatchLegacyState(root);
@@ -38,6 +38,7 @@ namespace ArcFlow.Tests
             WatchLogBounds(root);
             WatchStagingAndScanErrors(root);
             WatchHostConfigBackoff(root);
+            TestWatchAutoStartAndOwnership(root);
         }
 
         private static string WatchFolder(string root, string name)
@@ -737,8 +738,7 @@ namespace ArcFlow.Tests
                     && host.Store.ModeInfo().AppliedVersion == host.AppliedVersion, 8000);
                 Check("watch host recovers after config restored", recovered && host.State == WatchHostState.Running);
                 var prompted = SpinWait.SpinUntil(() =>
-                    File.Exists(host.Store.RecordsPath)
-                    && File.ReadAllText(host.Store.RecordsPath, Encoding.UTF8).Contains("可以解压"), 6000);
+                    WatchReadTextShared(host.Store.RecordsPath).Contains("可以解压"), 6000);
                 Check("watch host scans after config recovery", prompted);
                 var versionAfter = host.AppliedVersion;
                 File.WriteAllText(ini, WatchIni(dirA, "watchAuto=0"), new UTF8Encoding(false));
@@ -748,6 +748,13 @@ namespace ArcFlow.Tests
                 Check("watch host manual refresh still works", refreshed);
                 Check("watch host stops after backoff test", host.TryStop(3000));
             }
+        }
+
+        private static string WatchReadTextShared(string path)
+        {
+            try { return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : ""; }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
         }
     }
 }

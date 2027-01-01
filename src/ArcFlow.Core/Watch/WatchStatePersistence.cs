@@ -330,8 +330,14 @@ namespace ArcFlow.Core.Watch
             if (valid.Count == 0)
                 return (english ? "Enabled, but watched folders do not exist: " : "已启用，但监视文件夹不存在：")
                     + JoinWatchDirs(missing);
+            if (owner != null && WatchOwnership.IsLegacySmartZipOwner(owner))
+                return english
+                    ? "Running: download watch is provided by legacy SmartZip " + (string.IsNullOrEmpty(owner.Version) ? "unknown version" : owner.Version)
+                        + "; saving settings or starting ArcFlow will take over."
+                    : "运行中：由旧版 SmartZip " + (string.IsNullOrEmpty(owner.Version) ? "未知版本" : owner.Version)
+                        + " 提供下载监视；保存设置或启动 ArcFlow 时将自动接管。";
             if (owner != null && !string.IsNullOrEmpty(owner.Version)
-                && WatchOwnership.CompareVersion(currentVersion, currentBuild, owner.Version, owner.Build) < 0)
+                && WatchOwnership.CompareOwnership(currentVersion, currentBuild, owner) < 0)
             {
                 return english
                     ? "Running: download watch is provided by newer ArcFlow " + owner.Version + "; this version does not start a duplicate watcher."

@@ -20,6 +20,8 @@ namespace ArcFlow.Core.Watch
         private readonly WatchStateStore store;
         private readonly string mutexName;
         private readonly bool registerOwner;
+        private readonly bool claimGlobalOwnership;
+        private readonly ILegacyWatcherControl legacyControl;
         private readonly object gate = new object();
         private readonly AutoResetEvent wake = new AutoResetEvent(false);
         private readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
@@ -47,13 +49,16 @@ namespace ArcFlow.Core.Watch
         }
 
         public WatchServiceHost(ConfigSnapshot config, string dataDir, string sevenZipExe, string mutexName = null, bool registerOwner = true)
-            : this(config, dataDir, sevenZipExe, mutexName, registerOwner, ExtractionService.Extract) { }
+            : this(config, dataDir, sevenZipExe, mutexName, registerOwner, ExtractionService.Extract, null) { }
 
         public WatchServiceHost(ConfigSnapshot config, string dataDir, string sevenZipExe, string mutexName,
-            bool registerOwner, Func<ExtractionRequest, ExtractionResult> extract)
+            bool registerOwner, Func<ExtractionRequest, ExtractionResult> extract, ILegacyWatcherControl legacyControl = null)
         {
             this.mutexName = string.IsNullOrEmpty(mutexName) ? WatchOwnership.MutexName : mutexName;
             this.registerOwner = registerOwner;
+            this.claimGlobalOwnership = registerOwner && string.Equals(this.mutexName, WatchOwnership.MutexName,
+                StringComparison.OrdinalIgnoreCase);
+            this.legacyControl = legacyControl;
             core = new WatchServiceCore(config, dataDir, sevenZipExe, extract);
             core.StopRequested = IsStopping;
             core.Paused = () => Paused;
@@ -180,14 +185,34 @@ namespace ArcFlow.Core.Watch
         private void Run()
         {
             var acquired = false;
+            var legacyAcquired = false;
             var published = false;
             Mutex mutex = null;
+            Mutex legacyMutex = null;
             var traceReason = "监听已停止";
             try
             {
                 mutex = new Mutex(false, mutexName);
-                try { acquired = mutex.WaitOne(0); }
-                catch (AbandonedMutexException) { acquired = true; }
+                if (claimGlobalOwnership)
+                {
+                    string claimFailure;
+                    string claimNote;
+                    if (!ClaimGlobalOwnership(mutex, out legacyMutex, out legacyAcquired, out claimFailure, out claimNote))
+                    {
+                        if (!string.IsNullOrEmpty(claimFailure))
+                        {
+                            try { store.Log(claimFailure); } catch { }
+                        }
+                        return;
+                    }
+                    acquired = true;
+                    if (!string.IsNullOrEmpty(claimNote)) store.Log(claimNote);
+                }
+                else
+                {
+                    try { acquired = mutex.WaitOne(0); }
+                    catch (AbandonedMutexException) { acquired = true; }
+                }
                 if (!acquired || IsStopping()) return;
                 core.RefreshConfig();
                 if (!core.Enabled || store.EnsureDir() == "") return;
@@ -246,9 +271,20 @@ namespace ArcFlow.Core.Watch
                     }
                     if (live != null) live.Reset();
                     store.Log("目录监视已停止");
+                    if (legacyAcquired && legacyMutex != null)
+                    {
+                        try { legacyMutex.ReleaseMutex(); } catch { }
+                        legacyAcquired = false;
+                    }
                     mutex.ReleaseMutex();
                 }
                 if (mutex != null) mutex.Dispose();
+                if (legacyMutex != null)
+                {
+                    if (legacyAcquired)
+                        try { legacyMutex.ReleaseMutex(); } catch { }
+                    legacyMutex.Dispose();
+                }
                 if (stopped != null) stopped.Set();
                 foreach (var signal in new[] { remoteStop, remoteRefresh, live, stopped })
                     if (signal != null) signal.Dispose();
@@ -260,6 +296,111 @@ namespace ArcFlow.Core.Watch
                     if (disposed) wake.Dispose();
                     Monitor.PulseAll(gate);
                 }
+            }
+        }
+
+        private static bool TryAcquireMutex(Mutex mutex, int timeoutMilliseconds, out bool acquired)
+        {
+            acquired = false;
+            try { acquired = mutex.WaitOne(timeoutMilliseconds); }
+            catch (AbandonedMutexException) { acquired = true; }
+            return acquired;
+        }
+
+        private static void ReleaseMutexQuietly(Mutex mutex, bool acquired)
+        {
+            if (mutex == null) return;
+            if (acquired)
+                try { mutex.ReleaseMutex(); } catch { }
+            try { mutex.Dispose(); } catch { }
+        }
+
+        /// <summary>
+        /// 在仲裁互斥量内取得全局监视所有权：较新 ArcFlow 或 ArcFlow 品牌可停止旧版/旧品牌 watcher 并接管；
+        /// 同版本或更新版本正在运行时直接退出，不产生双 watcher。全程不按进程名批量杀进程。
+        /// </summary>
+        private bool ClaimGlobalOwnership(Mutex mainMutex, out Mutex legacyMutex, out bool legacyAcquired,
+            out string failure, out string note)
+        {
+            legacyMutex = null;
+            legacyAcquired = false;
+            failure = "";
+            note = "";
+            Mutex arbiter = null;
+            var arbiterAcquired = false;
+            Mutex legacyArbiter = null;
+            var legacyArbiterAcquired = false;
+            try
+            {
+                arbiter = new Mutex(false, WatchOwnership.ArbiterMutexName);
+                if (!TryAcquireMutex(arbiter, 15000, out arbiterAcquired) || !arbiterAcquired)
+                {
+                    failure = "无法取得下载监视仲裁锁（busy），本实例不重复启动";
+                    return false;
+                }
+                legacyArbiter = new Mutex(false, WatchOwnership.LegacySmartZipArbiterMutexName);
+                // 旧版 SmartZip 只在启动瞬间持有其仲裁锁；等待它完成启动判定，避免同时接管/被接管。
+                TryAcquireMutex(legacyArbiter, 15000, out legacyArbiterAcquired);
+
+                var currentPid = Process.GetCurrentProcess().Id;
+                var owner = WatchOwnership.CurrentOwner();
+                if (owner != null && owner.Pid == currentPid) owner = null;
+                if (owner != null)
+                {
+                    var comparison = WatchOwnership.CompareOwnership(ProductInfo.Release, ProductInfo.ConfigRevision, owner);
+                    if (comparison <= 0)
+                    {
+                        failure = "已有相同或更新版本的下载监视在运行（" + WatchOwnership.OwnerText(owner) + "），本实例不重复启动";
+                        return false;
+                    }
+                    if (!WatchOwnership.StopForTakeOver(owner, legacyControl, 3000))
+                    {
+                        failure = "无法停止旧版/其他安装的下载监视（" + WatchOwnership.OwnerText(owner) + "），本实例不重复启动";
+                        return false;
+                    }
+                    var deadline = DateTime.UtcNow.AddMilliseconds(3000);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        var remaining = WatchOwnership.CurrentOwner();
+                        if (remaining == null || remaining.Pid != owner.Pid) break;
+                        Thread.Sleep(50);
+                    }
+                    note = "已停止旧监视实例（" + WatchOwnership.OwnerText(owner) + "）并接管";
+                }
+
+                // 同时持有旧版互斥量，防止旧 SmartZip 在本进程运行期间再次启动形成双 watcher。
+                legacyMutex = new Mutex(false, WatchOwnership.LegacySmartZipMutexName);
+                var legacyDeadline = DateTime.UtcNow.AddMilliseconds(3000);
+                while (true)
+                {
+                    TryAcquireMutex(legacyMutex, 0, out legacyAcquired);
+                    if (legacyAcquired) break;
+                    if (DateTime.UtcNow >= legacyDeadline)
+                    {
+                        failure = "旧版或相同监视实例仍持有监视互斥量，本实例不重复启动";
+                        return false;
+                    }
+                    Thread.Sleep(50);
+                }
+                bool mainAcquired;
+                TryAcquireMutex(mainMutex, 0, out mainAcquired);
+                if (!mainAcquired)
+                {
+                    failure = "监视互斥量已被相同或更新版本持有，本实例不重复启动";
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failure = "取得下载监视所有权失败：" + ex.Message;
+                return false;
+            }
+            finally
+            {
+                if (legacyArbiterAcquired) ReleaseMutexQuietly(legacyArbiter, true);
+                else ReleaseMutexQuietly(legacyArbiter, false);
+                ReleaseMutexQuietly(arbiter, arbiterAcquired);
             }
         }
 

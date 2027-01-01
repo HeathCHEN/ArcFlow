@@ -6654,7 +6654,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-开启并保存后立即在后台运行，登录 Windows 时自动启动；关闭后立即停止，下列从属设置将禁用。	When enabled and saved, runs in the background immediately and starts automatically at Windows sign-in; when disabled, stops immediately and the dependent settings below are disabled.
+开启并保存后立即在后台运行，并写入当前用户开机自启项（ArcFlowWatch）；登录 Windows 时自动启动。旧版 SmartZip 监视器（含 SmartZipWatch 启动项）由新版停止并接管；关闭后立即停止并移除启动项，下列从属设置将禁用。	When enabled and saved, runs in the background immediately and registers the current user's sign-in entry (ArcFlowWatch); starts automatically at Windows sign-in. A legacy SmartZip watcher (including its SmartZipWatch entry) is stopped and taken over by ArcFlow; when disabled, stops immediately and removes the sign-in entry, and the dependent settings below are disabled.
 
 
 

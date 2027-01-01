@@ -654,7 +654,7 @@ namespace ArcFlow.Tests
             var ini = Path.Combine(appDir, "ArcFlow.ini");
             ConfigService.Open(ini, new ConfigOptions(appDir, true, 174, false));
             var messages = new List<string[]>();
-            var host = new SettingsStandaloneHost(appDir, values => { lock (messages) messages.Add(values); });
+            var host = new SettingsStandaloneHost(appDir, values => { lock (messages) messages.Add(values); }, new MemoryRunKeyStore());
             host.Start();
             string[][] flows;
             lock (messages) flows = messages.Where(m => m[0] == "flow-state").ToArray();

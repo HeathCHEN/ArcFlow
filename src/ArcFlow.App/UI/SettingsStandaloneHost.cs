@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using ArcFlow.Core;
@@ -26,6 +27,11 @@ namespace ArcFlow.Settings
         private readonly string appDir;
         private readonly string iniPath;
         private readonly Action<string[]> send;
+        private readonly IRunKeyStore watchRunStore;
+        private readonly Func<WatchOwnerInfo> watchOwnerReader;
+        private readonly Func<WatchOwnerInfo, bool, int, bool> watchOwnerStopper;
+        private readonly Func<WatchOwnerInfo, bool> watchRefresher;
+        private readonly Action watchStarter;
         private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
         private Task watchWork = Task.FromResult(0);
         private int watchGeneration;
@@ -40,15 +46,34 @@ namespace ArcFlow.Settings
         private readonly Dictionary<string, string> flowStateCache = new Dictionary<string, string>(StringComparer.Ordinal);
 
         public SettingsStandaloneHost(string appDir, Action<string[]> send)
+            : this(appDir, send, null, null, null, null, null) { }
+
+        public SettingsStandaloneHost(string appDir, Action<string[]> send, IRunKeyStore watchRunStore,
+            Func<WatchOwnerInfo> watchOwnerReader = null,
+            Func<WatchOwnerInfo, bool, int, bool> watchOwnerStopper = null,
+            Action watchStarter = null,
+            Func<WatchOwnerInfo, bool> watchRefresher = null)
         {
             this.appDir = appDir;
             this.iniPath = PathUtil.ConfigPath(appDir);
             this.send = send;
+            this.watchRunStore = watchRunStore ?? new RegistryRunKeyStore();
+            this.watchOwnerReader = watchOwnerReader ?? (() => WatchOwnership.CurrentOwner());
+            this.watchOwnerStopper = watchOwnerStopper ?? StopWatchOwner;
+            this.watchStarter = watchStarter ?? StartWatcherProcess;
+            this.watchRefresher = watchRefresher ?? (owner => WatchOwnership.RequestRefresh(owner, appDir));
         }
 
         private ConfigSnapshot LoadSnapshot()
         {
             return OpenConfig().Snapshot();
+        }
+
+        private ConfigSnapshot LoadSnapshotReadOnly()
+        {
+            return File.Exists(iniPath)
+                ? new ConfigSnapshot(iniPath, appDir, IniDocument.Load(iniPath).ToText())
+                : new ConfigSnapshot(iniPath, appDir, "");
         }
 
         private ConfigService OpenConfig()
@@ -380,6 +405,24 @@ namespace ArcFlow.Settings
             }, TaskScheduler.Default);
         }
 
+        // 定时状态刷新：只读快照并排在当前生命周期操作之后，不打断保存/重启/接管的回执。
+        private void QueueWatchStatusPoll()
+        {
+            if (!watchWork.IsCompleted) return;
+            var generation = watchGeneration;
+            watchWork = watchWork.ContinueWith(previous =>
+            {
+                string status;
+                try { status = ApplyWatchSettings(LoadSnapshotReadOnly(), "watch-status"); }
+                catch { return; }
+                dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (generation != watchGeneration) return;
+                    Emit("watch-status", status);
+                }));
+            }, TaskScheduler.Default);
+        }
+
         internal static bool OwnsWatcher(WatchOwnerInfo owner, string directory)
         {
             return owner != null && !owner.Legacy && string.Equals(owner.Exe,
@@ -388,48 +431,187 @@ namespace ArcFlow.Settings
 
         private string ApplyWatchSettings(ConfigSnapshot snapshot, string operation)
         {
-            var owner = WatchOwnership.ReadOwner();
-            if (owner != null && !OwnsWatcher(owner, appDir))
-                return "检测到其他安装或旧版监视实例，无法确认本次配置已生效。未停止该实例。";
             var enabled = snapshot.GetBool("watchEnabled", false);
             var dirs = WatchStateStore.WatchDirsFromConfig(snapshot);
             var run = enabled && dirs.Any(Directory.Exists);
             var maintenance = operation == "watch-clear" || operation == "watch-prune";
+            var statusOnly = operation == "watch-status";
+            var startup = operation == "startup";
             var store = CreateWatchStore(snapshot);
-            var note = "";
-            if (owner != null && (maintenance || operation == "watch-restart" || !run && operation == "apply"))
+            var notes = new List<string>();
+            var owner = watchOwnerReader();
+            var sameInstallation = owner != null && OwnsWatcher(owner, appDir);
+            var legacyBrand = owner != null && WatchOwnership.IsLegacySmartZipOwner(owner);
+            var comparison = owner == null ? 1 : WatchOwnership.CompareOwnership(ProductInfo.Release, ProductInfo.ConfigRevision, owner);
+            var ownerNewer = owner != null && !legacyBrand && comparison < 0;
+            var canTakeOver = owner != null && (legacyBrand || comparison > 0);
+            var canStop = owner != null && !ownerNewer;
+
+            if (statusOnly)
+                return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+
+            // startup 仅做只读检查；只有配置开启且当前没有监视实例时才按既有行为启动监视。
+            // 禁用/未配置时不因打开设置而改写开机自启项。
+            // 较新版本或另一安装的同版本监视已在运行时，保留其登录自启项，不由本版本覆盖。
+            var ownerBlocksAutostart = owner != null && !sameInstallation && !canTakeOver;
+            var skipAutostart = (startup && !run) || ownerBlocksAutostart;
+            if (!skipAutostart)
             {
-                if (!WatchOwnership.RequestStop(owner, appDir, 3000))
-                    return "尚未确认监视已停止，可能仍在处理任务。未清理记录或重启，请稍后重试。";
-                owner = null;
+                try
+                {
+                    var exe = WatchAutoStart.ResolveWatcherExe(appDir);
+                    var auto = WatchAutoStart.Sync(run, exe, watchRunStore);
+                    if (!auto.Ok)
+                        notes.Add(string.IsNullOrEmpty(auto.Error) ? "开机自启设置失败。" : auto.Error);
+                    else if (auto.LegacyRemoved && !string.IsNullOrEmpty(auto.Message)) notes.Add(auto.Message);
+                    else if (auto.LegacyConflict && !string.IsNullOrEmpty(auto.Message)) notes.Add(auto.Message);
+                }
+                catch (Exception ex)
+                {
+                    notes.Add("开机自启设置失败：" + ex.Message);
+                }
             }
+
+            if (startup && run && owner != null)
+            {
+                if (legacyBrand) notes.Add("检测到旧版 SmartZip 监视正在运行，保存设置或重新登录时将自动接管。");
+                else if (ownerNewer) notes.Add("检测到较新的 ArcFlow 监视正在运行，本版本不重复启动。");
+                return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+            }
+
             if (maintenance)
             {
-                try { note = MaintainWatchState(store, operation == "watch-clear") + " "; }
-                catch (Exception ex) { note = "清理监视记录失败，请重试。 " + ex.Message + " "; }
+                if (owner != null && !canStop)
+                    return "较新的 ArcFlow 监视正在运行，本版本不停止该实例，也未清理监视记录。";
+                if (owner != null)
+                {
+                    if (!watchOwnerStopper(owner, sameInstallation, 3000))
+                        return NoteText(notes) + "尚未确认监视已停止，可能仍在处理任务。未清理记录或重启，请稍后重试。";
+                    owner = null;
+                }
+                try { notes.Add(MaintainWatchState(store, operation == "watch-clear")); }
+                catch (Exception ex) { notes.Add("清理监视记录失败，请重试。 " + ex.Message); }
             }
-            if (!run && owner != null)
-                return "当前配置已关闭监视或没有可用目录，监视进程仍存在。请检查并重启监视。";
-            if (run && owner == null && operation != "watch-status")
+
+            if (!run)
             {
-                if (WatchOwnership.ReadOwner() != null) return note + "监视实例已变化，请重新检查。";
-                StartWatcherProcess();
-                return note + "已请求启动监视，等待后台确认。请刷新状态查看生效代次。";
+                if (owner != null)
+                {
+                    if (!canStop)
+                    {
+                        notes.Add("检测到较新的 ArcFlow 监视仍在运行，本版本不停止该实例。");
+                        return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+                    }
+                    if (!watchOwnerStopper(owner, sameInstallation, 3000))
+                        return NoteText(notes) + "尚未确认监视已停止，可能仍在处理任务。请稍后重试。";
+                    owner = null;
+                    if (!startup) notes.Add("已停止下载监视。");
+                }
+                return BuildWatchStatus(snapshot, store, dirs, owner, notes);
             }
-            if (owner != null && operation == "apply")
-            {
-                if (!WatchOwnership.RequestRefresh(owner, appDir))
-                    return note + "刷新请求未送达，无法确认后台使用了新配置。请重试或重启监视。";
-                note += "刷新请求已送达，生效情况请以后台代次为准。 ";
-            }
+
+            var previousPid = 0;
             if (owner != null)
             {
-                var mode = store.ModeInfo();
-                return note + "监视运行中，后台生效代次：" + (mode.AppliedVersion > 0 ? mode.AppliedVersion.ToString() : "待确认")
-                    + "。监视方式：" + (string.IsNullOrEmpty(mode.Mode) ? "待确认" : mode.Mode) + "。";
+                if (ownerNewer)
+                {
+                    notes.Add("检测到较新的 ArcFlow 监视正在运行，本版本不重复启动。");
+                    return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+                }
+                if (sameInstallation)
+                {
+                    if (operation != "watch-restart")
+                    {
+                        if (operation == "apply")
+                        {
+                            if (!watchRefresher(owner))
+                                return NoteText(notes) + "刷新请求未送达，无法确认后台使用了新配置。请重试或重启监视。";
+                            notes.Add("刷新请求已送达，生效情况请以后台代次为准。");
+                        }
+                        return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+                    }
+                    previousPid = owner.Pid;
+                    if (!watchOwnerStopper(owner, true, 3000))
+                        return NoteText(notes) + "尚未确认监视已停止，可能仍在处理任务。未重启，请稍后重试。";
+                    notes.Add("已停止原监视实例。");
+                    owner = null;
+                }
+                else if (canTakeOver)
+                {
+                    previousPid = owner.Pid;
+                    if (!watchOwnerStopper(owner, false, 3000))
+                        return NoteText(notes) + "无法停止旧版或其他安装的监视实例（" + WatchOwnership.OwnerText(owner)
+                            + "），未启动重复监视，请稍后重试。";
+                    notes.Add(legacyBrand ? "已停止旧版 SmartZip 监视并准备接管。" : "已停止旧版/其他安装的 ArcFlow 监视并准备接管。");
+                    owner = null;
+                }
+                else
+                {
+                    notes.Add("检测到其他安装的同版本 ArcFlow 监视正在运行，未重复启动。");
+                    return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+                }
             }
-            return note + WatchStateStore.StatusText(false, enabled, snapshot.GetBool("watchAuto"), snapshot.GetInt("watchInterval", 15),
-                snapshot.GetBool("watchSilent", true), false, null, null, ProductInfo.Release, ProductInfo.ConfigRevision, dirs);
+
+            if (owner == null)
+            {
+                try { watchStarter(); }
+                catch (Exception ex)
+                {
+                    return NoteText(notes) + "无法启动后台监视：" + ex.Message;
+                }
+                var started = WaitForStartedOwner(previousPid, 5000);
+                if (started != null)
+                {
+                    notes.Add("已启动下载监视。");
+                    return BuildWatchStatus(snapshot, store, dirs, started, notes);
+                }
+                var current = watchOwnerReader();
+                if (current != null) return BuildWatchStatus(snapshot, store, dirs, current, notes);
+                notes.Add("已请求启动监视，尚未确认后台实例运行，请稍后刷新状态。");
+                return BuildWatchStatus(snapshot, store, dirs, null, notes);
+            }
+            return BuildWatchStatus(snapshot, store, dirs, owner, notes);
+        }
+
+        private static string NoteText(List<string> notes)
+        {
+            if (notes == null || notes.Count == 0) return "";
+            var text = string.Join(" ", notes.Select(n => (n ?? "").Trim()).Where(n => n != ""));
+            return text == "" ? "" : text + " ";
+        }
+
+        private string BuildWatchStatus(ConfigSnapshot snapshot, WatchStateStore store, List<string> dirs,
+            WatchOwnerInfo owner, List<string> notes)
+        {
+            var running = owner != null;
+            var status = WatchStateStore.StatusText(false, snapshot.GetBool("watchEnabled"),
+                snapshot.GetBool("watchAuto"), snapshot.GetInt("watchInterval", 15),
+                snapshot.GetBool("watchSilent", true), running, owner,
+                running ? store.ModeInfo() : null, ProductInfo.Release, ProductInfo.ConfigRevision, dirs,
+                running ? store.ProgressInfo() : null);
+            var note = NoteText(notes);
+            return note == "" ? status : status + " " + note;
+        }
+
+        private bool StopWatchOwner(WatchOwnerInfo owner, bool sameInstallation, int timeoutMilliseconds)
+        {
+            if (owner == null) return true;
+            if (sameInstallation && !owner.Legacy && !owner.IsLegacySmartZip)
+                return WatchOwnership.RequestStop(owner, appDir, timeoutMilliseconds);
+            return WatchOwnership.StopForTakeOver(owner, null, timeoutMilliseconds);
+        }
+
+        private WatchOwnerInfo WaitForStartedOwner(int previousPid, int timeoutMilliseconds)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(0, timeoutMilliseconds));
+            while (true)
+            {
+                var current = watchOwnerReader();
+                if (current != null && !current.IsLegacySmartZip && current.Pid > 0 && current.Pid != previousPid)
+                    return current;
+                if (DateTime.UtcNow >= deadline) return null;
+                Thread.Sleep(100);
+            }
         }
 
         private void StartWatcherProcess()
@@ -528,6 +710,9 @@ namespace ArcFlow.Settings
                     case "watch-clear":
                     case "watch-prune":
                         QueueWatch(data[0]);
+                        break;
+                    case "watch-poll":
+                        QueueWatchStatusPoll();
                         break;
                     case "classic-menu":
                         {
