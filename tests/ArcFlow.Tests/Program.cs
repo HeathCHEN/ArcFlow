@@ -160,6 +160,7 @@ namespace ArcFlow.Tests
             RunCase(TestConfigFreshParity, "SmartZip416-fresh.ini");
             RunCase(TestConfigServiceAndSnapshot, "SmartZip416-legacy-input.ini");
             RunCase(TestProbeCache);
+            RunCase(TestFallbackUnit);
             RunCase(TestPreviewCache, "split");
             RunCase(TestWatchStateStore);
             RunCase(TestWatchVolumes);
@@ -206,6 +207,8 @@ namespace ArcFlow.Tests
             if (!engineReady) return;
             RunCase(TestWatchServiceCore, "sample.zip", "secret-aes.zip", "split");
             RunCase(TestFallbackExtraction, "sample-rar5.rar");
+            RunCase(TestFallbackEnginesReal);
+            RunCase(TestFallbackIntegration);
             RunRepair("PreviewEngine");
             RunCase(TestFlowPreviewHostLive);
             if (!cliReady) return;

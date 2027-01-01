@@ -194,6 +194,23 @@ namespace ArcFlow.Cli
                 case "password-prompt":
                     statusLabel.Text = "等待输入密码：" + (progress.FrameLabel ?? "");
                     break;
+                case "fallback-list":
+                case "fallback-list-done":
+                    statusLabel.Text = "备用引擎检查压缩包：" + (progress.StepId ?? "")
+                        + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : "：" + progress.FrameLabel);
+                    bar.Style = ProgressBarStyle.Marquee;
+                    break;
+                case "fallback-verify":
+                    statusLabel.Text = "备用引擎验证密码：" + (progress.StepId ?? "");
+                    break;
+                case "fallback-extract":
+                    statusLabel.Text = "正在用备用引擎解压：" + (progress.StepId ?? "")
+                        + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : "：" + progress.FrameLabel);
+                    bar.Style = ProgressBarStyle.Marquee;
+                    break;
+                case "fallback-extract-done":
+                    statusLabel.Text = "备用引擎处理完成：" + (progress.StepId ?? "");
+                    break;
             }
         }
 

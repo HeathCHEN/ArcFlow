@@ -88,7 +88,13 @@ namespace ArcFlow.Core.Execution
 
         internal static SevenZipRunResult RunEngine(string exe, string args, Func<bool> cancel)
         {
-            return Execute(exe, args, true, null, cancel, args.StartsWith("l ", StringComparison.Ordinal));
+            var capture = args.StartsWith("l ", StringComparison.Ordinal)
+                || args.StartsWith("t ", StringComparison.Ordinal)
+                || args.StartsWith("x ", StringComparison.Ordinal)
+                || args.StartsWith("lb ", StringComparison.Ordinal)
+                || args.StartsWith("lt ", StringComparison.Ordinal)
+                || args.StartsWith("-tvf ", StringComparison.Ordinal);
+            return Execute(exe, args, true, null, cancel, capture);
         }
 
         internal static AttemptKind Classify(SevenZipRunResult run)

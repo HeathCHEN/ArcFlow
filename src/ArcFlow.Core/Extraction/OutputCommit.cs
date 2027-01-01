@@ -175,9 +175,30 @@ namespace ArcFlow.Core.Extraction
         // Only the caller that successfully reserved a private staging directory may clean it.
         internal static void Clean(string staging)
         {
-            if (String.IsNullOrEmpty(staging) || !Directory.Exists(staging)) return;
-            CheckTree(staging, null);
-            Directory.Delete(staging, true);
+            if (String.IsNullOrEmpty(staging) || (!Directory.Exists(staging) && !File.Exists(staging))) return;
+            DeleteTreeSafe(staging);
+        }
+
+        // 删除自己管辖的暂存树时绝不跟随重解析点：链接本身直接删除，避免清理阶段被指向外部目录。
+        private static void DeleteTreeSafe(string path)
+        {
+            var attributes = File.GetAttributes(path);
+            var directory = (attributes & FileAttributes.Directory) != 0;
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                if (directory) Directory.Delete(path, false);
+                else File.Delete(path);
+                return;
+            }
+            if (directory)
+            {
+                foreach (var item in Directory.GetFileSystemEntries(path)) DeleteTreeSafe(item);
+                Directory.Delete(path, false);
+                return;
+            }
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            File.Delete(path);
         }
 
         internal static MoveOutcome Move(string source, string destination, Func<bool> cancel)

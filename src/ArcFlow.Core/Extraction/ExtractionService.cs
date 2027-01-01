@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
+using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
 using ArcFlow.Core.Flow;
@@ -72,6 +73,12 @@ namespace ArcFlow.Core.Extraction
         // Interactive hooks. Null in headless/silent mode; callers only wire them when UI is allowed.
         public Func<PasswordPromptRequest, string> PasswordPrompt;
         public Func<VaultUnlockRequest, VaultCredential> VaultUnlock;
+        // P1-4 密码库运行期维护（autoAddPass/次数/排序/裁剪）统一接入点：
+        // 任何引擎确认可用密码后都会回调 (password, source)，这里不落盘/不写明文日志。
+        public Action<string, string> PasswordSuccess;
+        // 多选/worker 等场景可强制串行试密码（旧版 PasswordProbeLimit 的 worker/queued 规则）。
+        public bool SerialPasswordProbe;
+        internal ProbeCacheStore ProbeCacheStore;
 
         internal ExtractionRequest Snapshot()
         {
@@ -228,6 +235,62 @@ namespace ArcFlow.Core.Extraction
             if (publish == null) return;
             try { publish(PipelineProgress.Mark("password-prompt", frame)); }
             catch { }
+        }
+
+        internal void NotifyFallbackProgress(ExtractionFrameContext frame, FallbackProgress progress)
+        {
+            if (progress == null) return;
+            if (progress.Stage == "password" && progress.Total > 0)
+                NotifyPasswordTry(frame, progress.Index, progress.Total);
+            var publish = Request.Progress;
+            if (publish == null) return;
+            try
+            {
+                switch (progress.Stage)
+                {
+                    case "list":
+                    case "list-done":
+                    case "verify":
+                    case "extract":
+                    case "extract-done":
+                        publish(PipelineProgress.Mark("fallback-" + progress.Stage, frame, progress.Engine ?? ""));
+                        break;
+                }
+            }
+            catch { }
+        }
+
+        internal string AcceptPassword(string password, string source)
+        {
+            if (string.IsNullOrEmpty(password)) return password;
+            try
+            {
+                if (Passwords != null) Passwords.RecordSuccess(password);
+                if (Request.PasswordSuccess != null) Request.PasswordSuccess(password, source ?? "");
+            }
+            catch (Exception ex)
+            {
+                AddStep("密码回写回调失败：" + ex.Message);
+            }
+            return password;
+        }
+
+        internal Dictionary<string, string> FallbackRenameExtMap()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!Request.RulesOn) return map;
+            foreach (var item in Config.GetList("renameExt"))
+            {
+                var key = Regex.Replace(item ?? "", "<--->.*", "");
+                var value = Regex.Replace(item ?? "", ".+<--->", "");
+                if (string.IsNullOrEmpty(key)) continue;
+                map[key.ToLowerInvariant()] = (value ?? "").ToLowerInvariant();
+            }
+            if (Request.RenameExt != null)
+                foreach (var kv in Request.RenameExt)
+                    if (!string.IsNullOrEmpty(kv.Key))
+                        map[kv.Key.ToLowerInvariant()] = (kv.Value ?? "").ToLowerInvariant();
+            return map;
         }
 
         internal void FailFrame(ExtractionFrameContext frame, string reason)
@@ -928,6 +991,55 @@ namespace ArcFlow.Core.Extraction
             return true;
         }
 
+        private static bool IsRarFrame(ExtractionFrameContext frame)
+        {
+            var fmt = (frame.DetectedFormat ?? "").ToUpperInvariant();
+            if (fmt.StartsWith("RAR", StringComparison.Ordinal)) return true;
+            try
+            {
+                var magic = EmbeddedArchive.NativeMagic(frame.Input);
+                if (magic == "RAR4" || magic == "RAR5") return true;
+                var detected = ArchiveDetect.MagicFormat(frame.Input);
+                return detected.StartsWith("RAR", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        private static FallbackResult RunFallbackDown(ExtractionTaskContext ctx, ExtractionFrameContext frame, string exe, string knownPassword)
+        {
+            var request = new FallbackRequest
+            {
+                Config = ctx.Config,
+                Archive = frame.Input,
+                Root = frame.TmpRoot,
+                KnownPassword = knownPassword ?? "",
+                Candidates = ctx.Passwords != null ? new List<string>(ctx.Passwords.PrimaryCandidates) : new List<string>(),
+                Mode = ctx.Request.FallbackMode ?? "",
+                DetectedFormat = frame.DetectedFormat ?? "",
+                RulesOn = ctx.Request.RulesOn,
+                RenameExtMap = ctx.FallbackRenameExtMap(),
+                SevenZipExe = exe ?? "",
+                Run = ctx.Run,
+                Cancel = ctx.IsCancelled,
+                AddStep = step => ctx.AddStep(step),
+                PasswordAccepted = (pw, source) => ctx.AcceptPassword(pw, string.IsNullOrEmpty(source) ? "fallback" : source),
+                Progress = progress => ctx.NotifyFallbackProgress(frame, progress),
+                UseProbeCache = false
+            };
+            return FallbackExtraction.TryRun(request);
+        }
+
+        private static bool ShouldFallbackAfterSevenZip(SevenZipRunResult result, FailureKind xKind)
+        {
+            if (!result.Started || result.Cancelled || result.ExitCode == 0 || result.ExitCode == 255) return false;
+            // 旧版在 7-Zip 解压未成功（含退出码 1 警告/退出码 2 致命）时都会尝试备用引擎；
+            // 命令行参数错误（7）/内存不足（8）等不静默换策略。
+            if (result.ExitCode == 1 || result.ExitCode == 2) return true;
+            return xKind == FailureKind.WrongPassword || xKind == FailureKind.Truncated
+                || xKind == FailureKind.UnsupportedFormat || xKind == FailureKind.Crc
+                || xKind == FailureKind.Permission || xKind == FailureKind.NoOutput;
+        }
+
         private static void ExtractDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.Check();
@@ -939,31 +1051,128 @@ namespace ArcFlow.Core.Extraction
             ctx.AddStep("7-Zip 探测: " + frame.DisplayPath);
             var listing = Invoke(ctx, exe, "l -slt" + options + input);
             if (!listing.Started) { ctx.FailFrame(frame, "无法启动 7-Zip：" + listing.Error); return; }
+            var listingText = (listing.Output ?? "") + "\n" + (listing.Diagnostics ?? "");
+            string listingReason;
+            var listingKind = FailureClassifier.ClassifySevenZip(listingText, listing.ExitCode, out listingReason);
             var content = EmbeddedArchive.SplitVolumeInfo(frame.Input);
-            var encrypted = ZipProbe.ParseZipEncryption(frame.Input) != null || (content != null && content.HeaderEncrypted) ||
-                Regex.IsMatch(listing.Output + "\n" + listing.Diagnostics, "(?i)Encrypted = \\+|wrong password|enter password|cannot open encrypted|encrypted archive");
+            var encrypted = ZipProbe.ParseZipEncryption(frame.Input) != null || (content != null && content.HeaderEncrypted)
+                || listingKind == FailureKind.WrongPassword
+                || Regex.IsMatch(listingText, "(?i)Encrypted = \\+|wrong password|enter password|cannot open encrypted|encrypted archive");
+            // 解压前先按列表拒绝链接/硬链接包（旧版只在回退分支检查，且 7z 主路径完全缺失）。
+            if (ArchiveLinkGuard.Contains7zLinks(listing.Output ?? ""))
+            {
+                ctx.FailFrame(frame, "压缩包包含链接或硬链接条目，已拒绝（防止写出暂存区外）");
+                return;
+            }
             var password = "";
+            var failureReason = "";
+            var failureKind = FailureKind.None;
+            var listingUnreadable = !encrypted && listing.ExitCode != 0;
+            if (listingUnreadable)
+            {
+                if (listingKind == FailureKind.Cancelled)
+                {
+                    ctx.Cancelled = true;
+                    throw new OperationCanceledException();
+                }
+                failureKind = listingKind != FailureKind.None ? listingKind : FailureKind.UnsupportedFormat;
+                if (listingReason != "") failureReason = listingReason;
+                else failureReason = listingKind == FailureKind.None
+                    ? (listing.ExitCode == 2 ? FailureClassifier.UnsupportedReason
+                        : "无法读取压缩包（7-Zip 退出码 " + listing.ExitCode + "）")
+                    : FailureClassifier.UnsupportedReason;
+            }
+
+            PasswordProbeResult probe = null;
             if (encrypted)
             {
                 if (ctx.Passwords.Issue == "密码库已锁定，无可用密码" && ctx.Request.VaultUnlock != null)
                     UnlockVaultForFrame(ctx, frame);
                 ctx.AddStep("密码候选: " + ctx.Passwords.CandidateCount + " 个");
-                var candidates = ctx.Passwords.Candidates;
-                for (var ci = 0; ci < candidates.Count; ci++)
+                var probeRequest = new PasswordProbeRequest
                 {
-                    ctx.NotifyPasswordTry(frame, ci + 1, candidates.Count);
-                    var candidate = candidates[ci];
-                    var pass = " " + PathUtil.QuoteArg("-p" + candidate);
-                    var test = Invoke(ctx, exe, "t -y" + options + pass + input);
-                    if (SevenZipRunner.Classify(test) != AttemptKind.Succeeded) continue;
-                    password = candidate;
-                    options += pass;
-                    ctx.Passwords.RecordSuccess(candidate);
-                    break;
+                    EngineLabel = "7-Zip",
+                    SevenZipExe = exe,
+                    Archive = frame.Input,
+                    Options = options,
+                    Primary = ctx.Passwords.PrimaryCandidates,
+                    Extra = ctx.Passwords.ExtraCandidates,
+                    Run = ctx.Run,
+                    Cancel = ctx.IsCancelled,
+                    AddStep = step => ctx.AddStep(step),
+                    Progress = progress => ctx.NotifyPasswordTry(frame, progress.Index, progress.Total),
+                    MaxThreads = PasswordProbe.ProbeLimit(ctx.Config, ctx.Request.SerialPasswordProbe),
+                    Cache = ctx.Request.ProbeCacheStore,
+                    UseProbeCache = true
+                };
+                probe = PasswordProbe.Run(probeRequest);
+                if (probe.Cancelled)
+                {
+                    ctx.Cancelled = true;
+                    throw new OperationCanceledException();
                 }
-                if (password != "")
+                if (probe.Password != "")
+                {
+                    password = probe.Password;
+                    options += " " + PathUtil.QuoteArg("-p" + password);
+                    ctx.AcceptPassword(password, "7-Zip");
                     ctx.AddStep("密码匹配: 7-Zip");
-                else if (ctx.Request.PasswordPrompt != null)
+                }
+                else
+                {
+                    failureKind = probe.Failure;
+                    failureReason = probe.Reason;
+                }
+            }
+
+            // 旧版条件：列目录不可读（needPass=3）或密码探测未命中时，先把候选密码/文件交给回退引擎，
+            // 而不是在 7-Zip 失败处直接返回（加密 RAR/退出码非 2 的场景由此恢复）。
+            if (listingUnreadable || (encrypted && password == ""))
+            {
+                FallbackResult fallback = null;
+                if (String.IsNullOrEmpty(ctx.Request.CodePage))
+                {
+                    fallback = RunFallbackDown(ctx, frame, exe, password);
+                    if (fallback.Kind == AttemptKind.Cancelled)
+                    {
+                        ctx.Cancelled = true;
+                        throw new OperationCanceledException();
+                    }
+                    if (fallback.Kind == AttemptKind.Succeeded)
+                    {
+                        frame.TmpDir = fallback.Output;
+                        if (!string.IsNullOrEmpty(fallback.ExtractedPassword)) password = fallback.ExtractedPassword;
+                        frame.ExtractedPassword = password;
+                        ctx.AddStep("回退引擎解压: " + frame.DisplayPath);
+                        if (!string.IsNullOrEmpty(fallback.Engine)) ctx.AddStep("回退引擎: " + fallback.Engine);
+                        frame.ExtractSucceeded = true;
+                        ctx.AddStep("[0] 解压 <--> " + frame.DisplayPath);
+                        return;
+                    }
+                    if (fallback.Error != "") ctx.AddStep("回退引擎失败: " + fallback.Error);
+                }
+                else
+                {
+                    ctx.AddStep("回退引擎不支持指定代码页，未尝试回退");
+                }
+                var rarFrame = IsRarFrame(frame);
+                if (listingUnreadable)
+                {
+                    var ext = Path.GetExtension(frame.Input ?? "").TrimStart('.').ToLowerInvariant();
+                    if (ext == "mp4" && !ArchiveDetect.IsArchiveFile(frame.Input))
+                    {
+                        ctx.FailFrame(frame, "这是 MP4 视频，不是压缩包（文件后缀可能被改错）");
+                        return;
+                    }
+                    var primary = failureReason != "" ? failureReason : FailureClassifier.UnsupportedReason;
+                    var final = FailureClassifier.Combine(primary,
+                        fallback != null ? fallback.Error : "",
+                        fallback != null ? fallback.Failure : FailureKind.None, rarFrame);
+                    ctx.FailFrame(frame, final != "" ? final : primary);
+                    return;
+                }
+
+                if (ctx.Request.PasswordPrompt != null && (probe == null || !probe.Continue))
                 {
                     var attempts = 0;
                     var lastError = "";
@@ -991,7 +1200,7 @@ namespace ArcFlow.Core.Extraction
                         {
                             password = typedPassword;
                             options += pass;
-                            ctx.Passwords.RecordSuccess(typedPassword);
+                            ctx.AcceptPassword(typedPassword, "手动输入");
                             ctx.AddStep("密码匹配: 手动输入");
                             break;
                         }
@@ -1006,14 +1215,23 @@ namespace ArcFlow.Core.Extraction
                 }
                 else
                 {
-                    var reason = ctx.Passwords.Issue == "密码库已锁定，无可用密码"
-                        ? (candidates.Count == 0 ? "密码库已锁定，无可用密码"
-                            : "密码错误或压缩包已加密（密码库已锁定，无可用密码）")
-                        : "密码错误或压缩包已加密";
-                    ctx.FailFrame(frame, reason);
+                    if (ctx.Passwords.Issue == "密码库已锁定，无可用密码")
+                    {
+                        var reason = ctx.Passwords.CandidateCount == 0
+                            ? "密码库已锁定，无可用密码"
+                            : "密码错误或压缩包已加密（密码库已锁定，无可用密码）";
+                        ctx.FailFrame(frame, reason);
+                        return;
+                    }
+                    var primary = failureReason != "" ? failureReason : "密码错误或压缩包已加密";
+                    var final = FailureClassifier.Combine(primary,
+                        fallback != null ? fallback.Error : "",
+                        fallback != null ? fallback.Failure : FailureKind.None, rarFrame);
+                    ctx.FailFrame(frame, final != "" ? final : primary);
                     return;
                 }
             }
+
             if (!frame.IsNested && (ctx.Request.Precheck ?? ctx.Config.GetBool("extractPrecheck", true))
                 && frame.Group.Members.Sum(m => m.Size) >= 20L * 1024 * 1024)
             {
@@ -1028,28 +1246,67 @@ namespace ArcFlow.Core.Extraction
             frame.ExitCode = result.ExitCode;
             if (!frame.IsNested) ctx.Result.EngineExitCode = result.ExitCode;
             var kind = SevenZipRunner.Classify(result);
-            if (kind == AttemptKind.RetryableFailure)
+            if (kind == AttemptKind.Cancelled)
+            {
+                ctx.Cancelled = true;
+                throw new OperationCanceledException();
+            }
+            var xText = (result.Output ?? "") + "\n" + (result.Diagnostics ?? "");
+            var xReason = "";
+            var xKind = FailureKind.None;
+            if (kind != AttemptKind.Succeeded)
+            {
+                xKind = FailureClassifier.ClassifySevenZip(xText, result.ExitCode, out xReason);
+                if (xKind == FailureKind.Cancelled)
+                {
+                    ctx.Cancelled = true;
+                    throw new OperationCanceledException();
+                }
+            }
+            FallbackResult fallbackAfter = null;
+            if (kind != AttemptKind.Succeeded && ShouldFallbackAfterSevenZip(result, xKind))
             {
                 if (!String.IsNullOrEmpty(ctx.Request.CodePage))
                     ctx.AddStep("回退引擎不支持指定代码页，未尝试回退");
                 else
                 {
-                    string output, error;
-                    kind = FallbackExtraction.TryEngines(ctx.Config, frame.Input, frame.TmpRoot, password, ctx.Request.FallbackMode,
-                        ctx.Run, ctx.IsCancelled, out output, out error);
-                    if (kind == AttemptKind.Cancelled) throw new OperationCanceledException();
-                    if (kind == AttemptKind.Succeeded)
+                    fallbackAfter = RunFallbackDown(ctx, frame, exe, password);
+                    if (fallbackAfter.Kind == AttemptKind.Cancelled)
                     {
-                        frame.TmpDir = output;
-                        ctx.AddStep("回退引擎解压: " + frame.DisplayPath);
+                        ctx.Cancelled = true;
+                        throw new OperationCanceledException();
                     }
-                    else if (error != "") ctx.AddStep("回退引擎失败: " + error);
+                    if (fallbackAfter.Kind == AttemptKind.Succeeded)
+                    {
+                        frame.TmpDir = fallbackAfter.Output;
+                        if (!string.IsNullOrEmpty(fallbackAfter.ExtractedPassword)) password = fallbackAfter.ExtractedPassword;
+                        kind = AttemptKind.Succeeded;
+                        ctx.AddStep("回退引擎解压: " + frame.DisplayPath);
+                        if (!string.IsNullOrEmpty(fallbackAfter.Engine)) ctx.AddStep("回退引擎: " + fallbackAfter.Engine);
+                    }
+                    else if (fallbackAfter.Error != "") ctx.AddStep("回退引擎失败: " + fallbackAfter.Error);
                 }
             }
             if (kind != AttemptKind.Succeeded)
             {
-                ctx.FailFrame(frame, result.Error != "" ? "无法启动 7-Zip：" + result.Error :
-                    "解压失败（7-Zip 返回值 " + result.ExitCode + "）");
+                if (!result.Started)
+                {
+                    ctx.FailFrame(frame, result.Error != "" ? "无法启动 7-Zip：" + result.Error : "无法启动 7-Zip");
+                    return;
+                }
+                var primary = xKind == FailureKind.Other || xKind == FailureKind.None
+                    ? "解压失败（7-Zip 返回值 " + result.ExitCode + "）"
+                    : (xReason != "" ? xReason : "解压失败（7-Zip 返回值 " + result.ExitCode + "）");
+                var final = FailureClassifier.Combine(primary,
+                    fallbackAfter != null ? fallbackAfter.Error : "",
+                    fallbackAfter != null ? fallbackAfter.Failure : FailureKind.None, IsRarFrame(frame));
+                ctx.FailFrame(frame, final != "" ? final : primary);
+                return;
+            }
+            var extractedLink = ArchiveLinkGuard.FindExtractedLink(frame.TmpDir);
+            if (extractedLink != null)
+            {
+                ctx.FailFrame(frame, "压缩包包含链接或硬链接条目，已拒绝（防止写出暂存区外）");
                 return;
             }
             frame.ExtractSucceeded = true;

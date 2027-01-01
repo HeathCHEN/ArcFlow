@@ -14,8 +14,14 @@ namespace ArcFlow.Core.Passwords
     public sealed class PasswordSession
     {
         private readonly List<string> candidates = new List<string>();
+        private readonly List<string> primary = new List<string>();
+        private readonly List<string> extras = new List<string>();
         private readonly HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        private bool inExtras;
         public ReadOnlyCollection<string> Candidates { get; private set; }
+        // 密码库/命令行/上次密码候选（旧版 this.password）；额外密码文件/字典候选（旧版 PassExtraFiles）。
+        public ReadOnlyCollection<string> PrimaryCandidates { get; private set; }
+        public ReadOnlyCollection<string> ExtraCandidates { get; private set; }
         public SuccessHistory Used { get; private set; }
         public PasswordLibraryData LibraryInfo { get; private set; }
         public string Issue { get; private set; }
@@ -24,6 +30,8 @@ namespace ArcFlow.Core.Passwords
         public PasswordSession()
         {
             Candidates = candidates.AsReadOnly();
+            PrimaryCandidates = primary.AsReadOnly();
+            ExtraCandidates = extras.AsReadOnly();
             Used = new SuccessHistory(new List<string>());
             Issue = "";
         }
@@ -47,16 +55,20 @@ namespace ArcFlow.Core.Passwords
         {
             if (string.IsNullOrEmpty(value) || !seen.Add(value)) return false;
             candidates.Add(value);
+            if (inExtras) extras.Add(value); else primary.Add(value);
             return true;
         }
 
         private void IncludeExtraPasswordFiles(ConfigSnapshot config)
         {
+            inExtras = true;
             try
             {
+                var remaining = 2000000;
                 var ini = IniDocument.FromText(config.ConfigPath, config.ToText());
                 foreach (var file in PasswordLibrary.PassExtraFiles(ini, config.AppDir))
                 {
+                    if (remaining <= 0) break;
                     if (string.IsNullOrEmpty(file) || !File.Exists(file)) continue;
                     string text;
                     try { text = TextFile.ReadAuto(file); }
@@ -66,24 +78,28 @@ namespace ArcFlow.Core.Passwords
                         try
                         {
                             var info = PasswordLibrary.ParsePasswordLibrary(text);
-                            foreach (var value in info.Values) Include(value);
+                            foreach (var value in info.Values)
+                            {
+                                if (remaining <= 0) break;
+                                if (Include(value)) remaining--;
+                            }
                         }
                         catch { }
                         continue;
                     }
                     var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-                    var count = 0;
                     foreach (var raw in lines)
                     {
-                        if (count >= 2000000) break;
+                        if (remaining <= 0) break;
                         var line = raw;
                         if (line.Length > 0 && line[0] == '\uFEFF') line = line.Substring(1);
                         if (!PasswordLibrary.PasswordIsSane(line)) continue;
-                        if (Include(line)) count++;
+                        if (Include(line)) remaining--;
                     }
                 }
             }
             catch { }
+            finally { inExtras = false; }
         }
 
         public static PasswordSession Create(ConfigSnapshot config, string commandPassword, VaultCredential credential = null)

@@ -348,8 +348,8 @@ namespace ArcFlow.Tests
             var attempt = FallbackExtraction.TryEngines(f.Request.Config, f.Request.SourcePath, f.Root, "", "both",
                 (exe, args, cancel) => { count++; first = args; return new SevenZipRunResult { Started = true, Cancelled = true }; },
                 null, out output, out error);
-            Check("X bsdtar first and fallback cancellation stops chain", attempt == AttemptKind.Cancelled && count == 1
-                && first.StartsWith("-xf ", StringComparison.Ordinal));
+            Check("X bsdtar first preview and fallback cancellation stops chain", attempt == AttemptKind.Cancelled && count == 1
+                && first.StartsWith("-tvf ", StringComparison.Ordinal));
         }
     }
 }
