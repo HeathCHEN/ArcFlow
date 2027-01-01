@@ -1,4 +1,4 @@
-# Settings reads shell state. This opt-in suite must run on a disposable interactive Windows VM.
+﻿# Settings reads shell state. This opt-in suite must run on a disposable interactive Windows VM.
 param([string]$Artifacts = '', [switch]$IsolatedDesktop, [switch]$Strict)
 $ErrorActionPreference = 'Stop'
 if (!$IsolatedDesktop) { throw 'Use -IsolatedDesktop only in a disposable Windows VM with a separate user profile.' }
