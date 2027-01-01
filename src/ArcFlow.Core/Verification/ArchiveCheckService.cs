@@ -49,12 +49,14 @@ namespace ArcFlow.Core.Verification
         private readonly PasswordSession passwords;
         private readonly string sevenZipExe;
         private readonly Func<bool> cancel;
+        private readonly Util.DebugLog debugLog;
 
         public ArchiveCheckService(ConfigSnapshot config, PasswordSession passwords, string sevenZipExe, Func<bool> cancel = null)
         {
             this.passwords = passwords;
             this.sevenZipExe = sevenZipExe;
             this.cancel = cancel;
+            this.debugLog = new Util.DebugLog(config);
         }
 
         private static bool HasName(List<string> names, string name)
@@ -179,6 +181,8 @@ namespace ArcFlow.Core.Verification
             var run = runner.RunCapture(sevenZipExe,
                 "t -bsp1 " + Util.PathUtil.QuoteArg("-p" + (password ?? "")) + " " + Util.PathUtil.QuoteArg(path),
                 true, out stdout, out stderr, null, cancel);
+            debugLog.LogEngine("t -bsp1 " + Util.PathUtil.QuoteArg("-p" + (password ?? "")) + " " + Util.PathUtil.QuoteArg(path),
+                (stdout ?? "") + "\n" + (stderr ?? ""), run.ExitCode);
             return AnalyzeTestOutput((stdout ?? "") + "\n" + (stderr ?? ""), run.ExitCode);
         }
 

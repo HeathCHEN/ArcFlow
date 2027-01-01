@@ -20,6 +20,12 @@ namespace ArcFlow.Settings
         [STAThread]
         private static void Main(string[] args)
         {
+            try
+            {
+                var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
+                if (appDir != "") ArcFlow.Core.Maintenance.MaintenanceService.RunStartup(appDir);
+            }
+            catch { }
             if (args.Length >= 2 && args[0] == "--preview")
             {
                 RunStandalonePreview(args.Skip(1).ToArray());

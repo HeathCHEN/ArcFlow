@@ -21,6 +21,7 @@ namespace ArcFlow.Core.Preview
         private readonly string exe;
         private readonly int codePage;
         private readonly Func<bool> cancel;
+        private string detectedCodePage = "";
         private PasswordSession passwords;
         private readonly PreviewListingCache cache;
         private readonly PreviewProjectionOptions projection;
@@ -120,6 +121,8 @@ namespace ArcFlow.Core.Preview
                 return unlocked;
             }, cancel);
             if (!nested) CheckSource();
+            if (!nested && listing != null && !string.IsNullOrEmpty(listing.DetectedCodePage))
+                detectedCodePage = listing.DetectedCodePage;
             if (listing != null) listings[path] = listing;
             return listing;
         }
@@ -202,11 +205,17 @@ namespace ArcFlow.Core.Preview
                 Nesting = config.GetBool("nesting"), NestingMuilt = config.GetBool("nestingMuilt"),
                 DeleteIntermediate = false, DelSource = false, DelWhenHasPass = false, DelAfterCopy = false,
                 CopyTo = config.GetBool("copyTo"), CopyToDir = config.ResolvePath("copyToDir"),
+                CopyCancelCleanup = config.GetBool("copyCancelCleanup", true),
                 MojibakeFix = config.GetBool("mojibakeFix", true), FallbackMode = "off",
                 RulesOn = projection.RulesOn, Excludes = new List<string>(projection.Excludes ?? new List<string>()),
                 RenameExt = new Dictionary<string, string>(projection.RenameExt ?? new Dictionary<string, string>(), StringComparer.Ordinal),
+                MojibakeExe = config.ResolvePath("mojibakeExe"),
+                SuccessPercent = config.GetInt("successPercent", 90),
+                ResultNotify = config.GetBool("resultNotify", true),
+                OpenFolderAfter = config.GetBool("openFolderAfter", false),
                 Password = Candidates(Archive).FirstOrDefault() ?? "",
-                CodePage = codePage == 0 ? "" : codePage.ToString(CultureInfo.InvariantCulture), Cancel = cancel
+                CodePage = detectedCodePage != "" ? detectedCodePage :
+                    (codePage == 0 ? "" : codePage.ToString(CultureInfo.InvariantCulture)), Cancel = cancel
             };
         }
 

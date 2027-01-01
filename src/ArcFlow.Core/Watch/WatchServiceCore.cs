@@ -325,6 +325,9 @@ namespace ArcFlow.Core.Watch
                 DelSource = Config.GetBool("delSource", false),
                 DelWhenHasPass = Config.GetBool("delWhenHasPass", false),
                 MojibakeFix = Config.GetBool("mojibakeFix", true),
+                SuccessPercent = Config.GetInt("successPercent", 90),
+                ResultNotify = Config.GetBool("resultNotify", true),
+                OpenFolderAfter = Config.GetBool("openFolderAfter", false),
                 CopyCancelCleanup = Config.GetBool("copyCancelCleanup", true),
                 RulesOn = true,
                 NonBlocking = true,
@@ -406,9 +409,12 @@ namespace ArcFlow.Core.Watch
             else result.Failed.Add(first);
             Store.Log((ok ? "自动解压完成: " : "自动解压" + label + ": ") + first + (reason == "" ? "" : " / " + reason));
             Emit("done", first, (ok ? "解压完成：" : label + "：") + name + (reason == "" ? "" : " / " + reason), ok, chain, productPath);
-            if (request.CopyTo && (copying || extracted.Copies.Count > 0 || extracted.Skips.Count > 0))
+            if (request.CopyTo && (copying || extracted.Copies.Count > 0 || extracted.Skips.Count > 0
+                || extracted.CopySkipped || extracted.MojibakeSkippedCopy))
             {
-                var copyStatus = cancelled ? "复制取消" : extracted.Skips.Count > 0 ? "复制跳过" : copied ? "复制完成" : "复制未完成";
+                var copyStatus = cancelled ? "复制取消"
+                    : (extracted.Skips.Count > 0 || extracted.CopySkipped || extracted.MojibakeSkippedCopy) ? "复制跳过"
+                    : copied ? "复制完成" : "复制未完成";
                 Emit("copy", first, copyStatus + "：" + name, copied, chain, copyPath);
             }
         }

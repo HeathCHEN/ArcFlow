@@ -137,8 +137,12 @@ namespace ArcFlow.Tests
                 && FlowFindStep(extract2, "copy-outputs").Detail.Contains("C:\\out copy")
                 && FlowFindStep(extract2, "copy-outputs").Detail.Contains("复制后删除原产物：开"),
                 "detail mismatch");
-            Check("flow config extract enabled count changes with switches",
-                FlowCountSteps(extract2, "已启用") != FlowCountSteps(extract, "已启用"),
+            Check("flow config extract switches change enabled steps",
+                FlowFindStep(extract, "mojibake-auto").Status == "已启用"
+                && FlowFindStep(extract, "mojibake-tool").Status == "已启用"
+                && FlowFindStep(extract2, "mojibake-tool").Status == "未启用"
+                && FlowFindStep(extract2, "copy-outputs").Status == "已启用"
+                && FlowFindStep(extract, "copy-outputs").Status == "未启用",
                 "before=" + FlowCountSteps(extract, "已启用") + " after=" + FlowCountSteps(extract2, "已启用"));
 
             var preview = FlowConfigBuilder.Build(FlowTraceStore.PreviewKind, defaults);
@@ -654,7 +658,8 @@ namespace ArcFlow.Tests
             var ini = Path.Combine(appDir, "ArcFlow.ini");
             ConfigService.Open(ini, new ConfigOptions(appDir, true, 174, false));
             var messages = new List<string[]>();
-            var host = new SettingsStandaloneHost(appDir, values => { lock (messages) messages.Add(values); }, new MemoryRunKeyStore());
+            var host = new SettingsStandaloneHost(appDir, values => { lock (messages) messages.Add(values); }, new MemoryRunKeyStore(),
+                () => null, (owner, same, timeout) => false, () => { }, owner => true);
             host.Start();
             string[][] flows;
             lock (messages) flows = messages.Where(m => m[0] == "flow-state").ToArray();

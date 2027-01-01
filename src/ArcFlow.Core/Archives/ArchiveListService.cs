@@ -33,12 +33,14 @@ namespace ArcFlow.Core.Archives
         public int TotalEntries;
         public int ReturnedEntries;
         public bool Truncated;
+        public string DetectedCodePage = "";
         public List<ArchiveListEntry> Entries = new List<ArchiveListEntry>();
     }
 
     public sealed class ArchiveListResult
     {
         public string Status = "failed";
+        public string DetectedCodePage = "";
         public List<ArchiveListIssue> Issues = new List<ArchiveListIssue>();
         public ArchiveListing Listing;
     }
@@ -98,7 +100,8 @@ namespace ArcFlow.Core.Archives
                 result.Issues.Add(new ArchiveListIssue { Path = target, Message = vol.Reason });
             else
             {
-                var data = ArchiveDetect.ReadDetectListing(sevenZipExe, target, passwords, codePage);
+                string detectedCodePage;
+                var data = ArchiveDetect.ReadListingWithAutoCodePage(sevenZipExe, target, passwords, codePage, out detectedCodePage);
                 if (data == null || !data.Readable)
                 {
                     reason = data != null && data.Locked
@@ -118,8 +121,10 @@ namespace ArcFlow.Core.Archives
                     listing = new ArchiveListing
                     {
                         Archive = target, Readable = true, Encrypted = data.Encrypted,
-                        Locked = false, Incomplete = data.Incomplete, TotalEntries = data.Entries.Count
+                        Locked = false, Incomplete = data.Incomplete, TotalEntries = data.Entries.Count,
+                        DetectedCodePage = detectedCodePage ?? ""
                     };
+                    result.DetectedCodePage = detectedCodePage ?? "";
                     foreach (var entry in data.Entries)
                     {
                         if (entry.Folder) listing.Folders++;

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 
@@ -229,6 +230,7 @@ namespace ArcFlow.Cli
                 case "nested-mark": return "嵌套解压";
                 case "output-final-rename": return "重命名结果";
                 case "mojibake-auto": return "修复乱码文件名";
+                case "mojibake-tool": return "调用乱码处理软件";
                 case "copy-outputs": return "复制结果";
                 default: return "";
             }
@@ -264,6 +266,25 @@ namespace ArcFlow.Cli
                 return (VaultCredential)form.Invoke(new Func<VaultCredential>(() => ShowVaultUnlock(request)));
             }
             catch { return null; }
+        }
+
+        public bool ConfirmMojibake(MojibakeConfirmRequest request)
+        {
+            // 无窗口/已关闭时按旧版静默模式语义直接自动重命名。
+            if (form.IsDisposed || !form.IsHandleCreated) return true;
+            try
+            {
+                return (bool)form.Invoke(new Func<bool>(() => ShowMojibakeConfirm(request)));
+            }
+            catch { return true; }
+        }
+
+        private bool ShowMojibakeConfirm(MojibakeConfirmRequest request)
+        {
+            var message = request == null ? "" : (request.Message ?? "");
+            if (message == "" && request != null) message = MojibakeService.BuildConfirmMessage(request.Plan);
+            return MessageBox.Show(form, message, "ArcFlow - 乱码文件名",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
         }
 
         private VaultCredential ShowVaultUnlock(VaultUnlockRequest request)

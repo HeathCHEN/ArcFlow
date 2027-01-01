@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -13,6 +14,7 @@ using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Util;
+using ArcFlow.Core.Watch;
 
 namespace ArcFlow.Core.Extraction
 {
@@ -67,6 +69,16 @@ namespace ArcFlow.Core.Extraction
         public string AsExt = "";
         public bool? Precheck;
         public bool? EmbeddedAuto;
+        public int SuccessPercent = 90;
+        public string MojibakeExe = "";
+        public bool ResultNotify = true;
+        public bool OpenFolderAfter;
+        // 交互确认（null = 静默/无头，按旧版直接自动还原）；测试可注入。
+        public Func<MojibakeConfirmRequest, bool> MojibakeConfirm;
+        // 外部乱码处理工具运行器（null = 真实启动并等待后自动关闭）；测试可注入。
+        public Func<MojibakeToolRequest, MojibakeToolResult> MojibakeTool;
+        // SHChangeNotify 通知接收器（null = WatchStateStore.ShellNotifyChange）；测试可注入。
+        public Action<int, string, string> ShellNotify;
         public bool NonBlocking;
         public Func<bool> CanRecycle;
         public Action<PipelineProgress> Progress;
@@ -120,6 +132,11 @@ namespace ArcFlow.Core.Extraction
         public string TempRoot = "";
         public int ExitCode = -1;
         public string ExtractedPassword = "";
+        public bool EmptyExtraction;
+        public bool MojibakeSkippedCopy;
+        public bool CopySkipped;
+        public bool SuccessPercentApplied;
+        public int ToleratedExitCode;
         public string TaskId = "";
         public DateTime StartTime;
         public long StartQpc;
@@ -164,6 +181,8 @@ namespace ArcFlow.Core.Extraction
         public string LastTopLevel = "";
         public string LastFile = "";
         public long TotalBytes;
+        public bool EmptySuccess;
+        public int RawFileCount;
     }
 
     public sealed class ExtractionTaskContext
@@ -179,6 +198,7 @@ namespace ArcFlow.Core.Extraction
         public readonly List<string> PendingDeleteSources = new List<string>();
         internal EngineRun Run = SevenZipRunner.RunEngine;
         internal Action<string> Recycle = ExtractionService.Recycle;
+        internal bool AllowRecycle = true;
         internal readonly List<FileStamp> Intermediate = new List<FileStamp>();
         internal readonly List<FileStamp> Copied = new List<FileStamp>();
         internal readonly List<FileStamp> Products = new List<FileStamp>();
@@ -191,6 +211,11 @@ namespace ArcFlow.Core.Extraction
         public bool CopyFailed;
         public bool CopySkipped;
         public bool Cancelled;
+        internal readonly DebugLog DebugLog;
+        internal string MojibakeState = "";
+        internal bool MojibakeSkippedCopy;
+        internal bool EmptyExtractionSeen;
+        internal readonly Stopwatch Clock = Stopwatch.StartNew();
 
         public ExtractionTaskContext(ExtractionRequest request)
         {
@@ -202,6 +227,28 @@ namespace ArcFlow.Core.Extraction
                 | (request.NestingMuilt ? NestingMode.Top : NestingMode.Off);
             Policy = request.DelSource ? SourcePolicy.Recycle :
                 request.DelWhenHasPass ? SourcePolicy.IfPassword : SourcePolicy.Keep;
+            DebugLog = new DebugLog(Config);
+        }
+
+        internal void NotifyShell(int eventId, string item1, string item2 = null)
+        {
+            if (string.IsNullOrEmpty(item1)) return;
+            try
+            {
+                if (Request.ShellNotify != null) Request.ShellNotify(eventId, item1, item2 ?? "");
+                else WatchStateStore.ShellNotifyChange(eventId, item1, item2);
+            }
+            catch { }
+        }
+
+        internal void RefreshDirectory(string dir)
+        {
+            try
+            {
+                if (Request.ShellNotify != null) ExplorerRefresh.RefreshDirectory(dir, Request.ShellNotify);
+                else ExplorerRefresh.RefreshDirectory(dir);
+            }
+            catch { }
         }
 
         internal bool IsCancelled()
@@ -316,9 +363,10 @@ namespace ArcFlow.Core.Extraction
                 if (!Result.Copies.Any(c => OutputCommit.Same(c.Source, local)) && !Result.Outputs.Contains(local)) Result.Outputs.Add(local);
             Result.Cancelled = Cancelled;
             Result.Success = Committed && !Cancelled && Result.Errors.Count == 0 && Result.Skips.Count == 0;
-            Result.Status = Cancelled ? "cancelled" : Result.Success ? "ok" :
+            Result.Status = Cancelled ? "cancelled"
+                : Result.Success ? (Result.MojibakeSkippedCopy ? "partial" : "ok") :
                 Result.Outputs.Count > 0 ? "partial" : Result.Errors.Count > 0 ? "failed" : "skipped";
-            Result.ExitCode = Result.Success ? 0 : 1;
+            Result.ExitCode = Result.Success && Result.Status == "ok" ? 0 : 1;
             Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp();
             Result.DurationMs = (long)((Result.EndQpc - Result.StartQpc) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
         }
@@ -329,6 +377,7 @@ namespace ArcFlow.Core.Extraction
             var value = step.Length > 2000 ? step.Substring(0, 2000) : step;
             if (Result.Steps.Count > 0 && Result.Steps[Result.Steps.Count - 1] == value) return;
             Result.Steps.Add(value);
+            try { DebugLog.Log(value, 5, 0, Clock.ElapsedMilliseconds); } catch { }
         }
 
         public void AddOutput(string path)
@@ -382,7 +431,9 @@ namespace ArcFlow.Core.Extraction
 
         private void Filter(string dir, List<Regex> filters, ExtractionFrameContext frame)
         {
-            foreach (var item in Directory.GetFileSystemEntries(dir))
+            var items = Directory.GetFileSystemEntries(dir);
+            Array.Sort(items, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in items)
             {
                 Check();
                 var name = Path.GetFileName(item);
@@ -406,13 +457,99 @@ namespace ArcFlow.Core.Extraction
             }
         }
 
+        private static int CountFilesSafe(string dir)
+        {
+            var count = 0;
+            string[] items;
+            try { items = Directory.GetFileSystemEntries(dir); }
+            catch { return 0; }
+            foreach (var item in items)
+            {
+                var attributes = File.GetAttributes(item);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if ((attributes & FileAttributes.Directory) != 0) count += CountFilesSafe(item);
+                else if (File.Exists(item)) count++;
+            }
+            return count;
+        }
+
+        private void DeleteMatchedPath(ExtractionFrameContext frame, string item)
+        {
+            Check();
+            if (AllowRecycle)
+            {
+                try
+                {
+                    Recycle(item);
+                }
+                catch (Exception ex)
+                {
+                    AddFailure(item, "删除匹配 deleteExp 的文件失败：" + ex.Message);
+                    return;
+                }
+                // 测试/兼容回收回调可能只记录不真正删除；这里清理暂存目录中的残留，
+                // 真实回收站删除成功时该路径已不存在。
+                if (OutputCommit.Exists(item))
+                {
+                    try
+                    {
+                        if (Directory.Exists(item)) Directory.Delete(item, true);
+                        else File.Delete(item);
+                    }
+                    catch (Exception ex) { AddFailure(item, "删除匹配 deleteExp 的文件失败：" + ex.Message); }
+                }
+            }
+            else
+            {
+                try
+                {
+                    if (Directory.Exists(item)) Directory.Delete(item, true);
+                    else File.Delete(item);
+                }
+                catch (Exception ex) { AddFailure(item, "删除匹配 deleteExp 的文件失败：" + ex.Message); }
+            }
+            try { DebugLog.Log("删除: " + item + "（匹配 deleteExp）", 1, 0, Clock.ElapsedMilliseconds); } catch { }
+        }
+
+        private void ApplyDeleteExp(ExtractionFrameContext frame, List<Regex> expressions)
+        {
+            if (expressions == null || expressions.Count == 0) return;
+            ApplyDeleteExpDir(frame, frame.TmpDir, expressions);
+        }
+
+        private void ApplyDeleteExpDir(ExtractionFrameContext frame, string dir, List<Regex> expressions)
+        {
+            if (!Directory.Exists(dir)) return;
+            var items = Directory.GetFileSystemEntries(dir);
+            Array.Sort(items, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in items)
+            {
+                Check();
+                var name = Path.GetFileName(item);
+                if (expressions.Any(rule => rule.IsMatch(name)))
+                {
+                    AddStep("删除: " + item + "（匹配 deleteExp）");
+                    DeleteMatchedPath(frame, item);
+                    continue;
+                }
+                var attributes = File.GetAttributes(item);
+                if ((attributes & FileAttributes.Directory) != 0 && (attributes & FileAttributes.ReparsePoint) == 0)
+                    ApplyDeleteExpDir(frame, item, expressions);
+            }
+        }
+
         public void PrepareOutputPlan(ExtractionFrameContext frame)
         {
             OutputCommit.CheckTree(frame.TmpDir, IsCancelled);
             var filters = Rules.Select(p => new Regex("^" + Regex.Escape(p).Replace(@"\*", ".*").Replace(@"\?", ".") + "$",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))).ToList();
+            frame.RawFileCount = CountFilesSafe(frame.TmpDir);
             if (Request.RulesOn)
-                filters.AddRange(OutputRules.ParseDeleteRegexes(Config, true));
+            {
+                // 旧版 OutputRules 阶段把 deleteExp 匹配项移入回收站；排除规则则通过 7z -x 参数
+                // 在解压阶段跳过（回退引擎产物再由 Filter 兜底清理，且不落最终产物）。
+                ApplyDeleteExp(frame, OutputRules.ParseDeleteRegexes(Config, true));
+            }
             frame.FileCount = 0;
             frame.LastFile = "";
             frame.TotalBytes = 0;
@@ -628,6 +765,9 @@ namespace ArcFlow.Core.Extraction
             foreach (var stamp in Intermediate)
                 if (OutputCommit.Within(stamp.Path, path)) stamp.Path = move.Destination + stamp.Path.Substring(path.Length);
             AddStep("改名: " + path + " -> " + move.Destination);
+            try { DebugLog.Log("改名: " + path + " -> " + move.Destination, 2, 0, Clock.ElapsedMilliseconds); } catch { }
+            if (Request.ShellNotify != null) ExplorerRefresh.NotifyRenamed(path, move.Destination, Request.ShellNotify);
+            else ExplorerRefresh.NotifyRenamed(path, move.Destination);
             return move.Destination;
         }
 
@@ -644,10 +784,19 @@ namespace ArcFlow.Core.Extraction
         public void CopyOutputsToTarget()
         {
             if (!Request.CopyTo || Result.Errors.Count > 0 || Result.Skips.Count > 0) return;
+            if (MojibakeSkippedCopy || MojibakeState == "tool" || MojibakeState == "handled")
+            {
+                CopySkipped = true;
+                Result.CopySkipped = true;
+                Result.MojibakeSkippedCopy = true;
+                return;
+            }
             var pending = Result.LocalOutputs.Where(p => !OmitIntermediate(p)).ToList();
+            if (pending.Count == 0) return;
             if (pending.Count > 0 && pending.All(IsArchiveLikeOutput))
             {
                 CopySkipped = true;
+                Result.CopySkipped = true;
                 foreach (var src in pending) Skip(src, "解压结果仍为压缩包，已跳过复制");
                 return;
             }
@@ -728,6 +877,8 @@ namespace ArcFlow.Core.Extraction
                     if (OutputCommit.Exists(root)) Result.Outputs.Add(root);
                 }
             }
+            if (!CopyFailed && !Cancelled)
+                RefreshDirectory(target);
         }
 
         private void RegisterCopy(CopyRecord record, bool standalone)
@@ -766,6 +917,7 @@ namespace ArcFlow.Core.Extraction
             // Business actions run explicitly after all children, never in the unwind path.
             p.Add("output-final-rename", 44, (c, f) => c.FinalizeOutputRenames(), null, (c, f) => f.IsFinalize);
             p.Add("mojibake-auto", 104, MojibakeAutoDown, null, (c, f) => f.IsFinalize && c.Request.MojibakeFix);
+            p.Add("mojibake-tool", 106, MojibakeToolDown, null, (c, f) => f.IsFinalize && c.Request.MojibakeFix);
             p.Add("copy-outputs", 110, (c, f) => c.CopyOutputsToTarget(), null, (c, f) => f.IsFinalize && c.Request.CopyTo);
             return p;
         }
@@ -773,10 +925,114 @@ namespace ArcFlow.Core.Extraction
         private static void MojibakeAutoDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.Check();
-            var renamed = 0;
-            foreach (var item in MojibakeService.BuildMojibakePlan(ctx.Result.LocalOutputs))
-                if (!ctx.OmitIntermediate(item.Old) && ctx.Rename(item.Old, item.New) != item.Old) renamed++;
-            if (renamed > 0) ctx.AddStep("自动还原乱码文件名: " + renamed + " 项");
+            ctx.MojibakeState = "clean";
+            if (!ctx.Request.MojibakeFix) return;
+            var outputs = ctx.Result.LocalOutputs.Where(p => !ctx.OmitIntermediate(p)).ToList();
+            if (outputs.Count == 0) outputs = ctx.Result.LocalOutputs.ToList();
+            if (!MojibakeService.HasMojibake(outputs)) return;
+            var plan = MojibakeService.BuildMojibakePlan(outputs);
+            var confirmed = true;
+            if (plan.Count > 0 && ctx.Request.MojibakeConfirm != null)
+            {
+                try
+                {
+                    confirmed = ctx.Request.MojibakeConfirm(new MojibakeConfirmRequest
+                    {
+                        Archive = ctx.Request.SourcePath,
+                        Plan = plan,
+                        Message = MojibakeService.BuildConfirmMessage(plan)
+                    });
+                }
+                catch { confirmed = true; }
+            }
+            if (plan.Count > 0 && confirmed)
+            {
+                var renamed = 0;
+                foreach (var item in plan)
+                {
+                    ctx.Check();
+                    if (!OutputCommit.Exists(item.Old)) continue;
+                    if (OutputCommit.Exists(item.New))
+                    {
+                        ctx.AddStep("跳过重命名（目标已存在）: " + item.New);
+                        continue;
+                    }
+                    try
+                    {
+                        if (ctx.Rename(item.Old, item.New) != item.Old) renamed++;
+                    }
+                    catch (Exception ex)
+                    {
+                        ctx.AddStep("重命名失败: " + item.Old + " -> " + item.New + " / " + ex.Message);
+                    }
+                }
+                if (renamed > 0)
+                {
+                    ctx.AddStep("自动还原乱码文件名: " + renamed + " 项");
+                    if (!MojibakeService.HasMojibake(ctx.Result.LocalOutputs))
+                    {
+                        ctx.MojibakeState = "fixed";
+                        return;
+                    }
+                }
+            }
+            // 无法自动判断、用户拒绝自动重命名或自动还原后仍有残留：改为调用外部乱码处理软件。
+            ctx.MojibakeState = "tool";
+        }
+
+        private static void MojibakeToolDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            ctx.Check();
+            if (ctx.MojibakeState != "tool") return;
+            if (ctx.Request.CopyTo)
+            {
+                ctx.MojibakeSkippedCopy = true;
+                ctx.CopySkipped = true;
+                ctx.Result.MojibakeSkippedCopy = true;
+                ctx.Result.CopySkipped = true;
+            }
+            var exe = ctx.Request.MojibakeExe ?? "";
+            if (exe == "" && ctx.Config != null) exe = ctx.Config.ResolvePath("mojibakeExe");
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            {
+                ctx.AddFailure("", "检测到解压结果疑似乱码，但未找到日文乱码处理软件：" + (string.IsNullOrEmpty(exe) ? "(未设置)" : exe));
+                ctx.MojibakeState = "handled";
+                return;
+            }
+            var target = ctx.Result.LocalOutputs.FirstOrDefault(p => OutputCommit.Exists(p))
+                ?? ctx.Result.Outputs.FirstOrDefault(p => OutputCommit.Exists(p))
+                ?? ctx.Request.OutputDir;
+            if (string.IsNullOrEmpty(target) || !OutputCommit.Exists(target))
+                target = Path.GetDirectoryName(ctx.Request.SourcePath) ?? "";
+            var request = new MojibakeToolRequest
+            {
+                Exe = exe, Target = target,
+                Silent = ctx.Request.MojibakeConfirm == null,
+                Cancel = ctx.IsCancelled
+            };
+            MojibakeToolResult toolResult;
+            try
+            {
+                toolResult = ctx.Request.MojibakeTool != null
+                    ? ctx.Request.MojibakeTool(request)
+                    : MojibakeService.RunTool(request);
+                if (toolResult == null) toolResult = new MojibakeToolResult { Error = "调用日文乱码处理软件失败：未返回结果" };
+            }
+            catch (Exception ex)
+            {
+                toolResult = new MojibakeToolResult { Error = "调用日文乱码处理软件失败：" + ex.Message };
+            }
+            if (!string.IsNullOrEmpty(toolResult.Error))
+            {
+                ctx.AddFailure("", toolResult.Error);
+            }
+            else if (toolResult.Started)
+            {
+                ctx.AddStep("调用日文乱码处理软件: " + Path.GetFileName((target ?? "").TrimEnd('\\')));
+                if (toolResult.Closed) ctx.AddStep("已自动关闭日文乱码处理软件");
+            }
+            if (ctx.Request.CopyTo) ctx.AddStep("检测到乱码，已跳过自动复制");
+            ctx.MojibakeState = "handled";
         }
 
         private static void FrameSetupDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
@@ -850,6 +1106,8 @@ namespace ArcFlow.Core.Extraction
         {
             ctx.Check();
             var run = ctx.Run(exe, args, ctx.IsCancelled);
+            try { ctx.DebugLog.LogEngine(args, (run.Output ?? "") + "\n" + (run.Diagnostics ?? ""), run.ExitCode); }
+            catch { }
             // 7-Zip also returns 255 on EOF at the password prompt when reading
             // encrypted headers. Only the read-only probe may report this as input required.
             ctx.Check();
@@ -957,7 +1215,13 @@ namespace ArcFlow.Core.Extraction
                 RulesOn = ctx.Request.RulesOn,
                 RenameExtMap = ctx.FallbackRenameExtMap(),
                 SevenZipExe = exe ?? "",
-                Run = ctx.Run,
+                Run = (tool, args, cancel) =>
+                {
+                    var run = ctx.Run(tool, args, cancel);
+                    try { ctx.DebugLog.LogEngine(args, (run.Output ?? "") + "\n" + (run.Diagnostics ?? ""), run.ExitCode); }
+                    catch { }
+                    return run;
+                },
                 Cancel = ctx.IsCancelled,
                 AddStep = step => ctx.AddStep(step),
                 PasswordAccepted = (pw, source) => ctx.AcceptPassword(pw, string.IsNullOrEmpty(source) ? "fallback" : source),
@@ -976,6 +1240,54 @@ namespace ArcFlow.Core.Extraction
             return xKind == FailureKind.WrongPassword || xKind == FailureKind.Truncated
                 || xKind == FailureKind.UnsupportedFormat || xKind == FailureKind.Crc
                 || xKind == FailureKind.Permission || xKind == FailureKind.NoOutput;
+        }
+
+        internal static long DirectoryBytes(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return 0;
+            long total = 0;
+            try
+            {
+                foreach (var item in Directory.GetFileSystemEntries(dir))
+                {
+                    var attributes = File.GetAttributes(item);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if ((attributes & FileAttributes.Directory) != 0) total = checked(total + DirectoryBytes(item));
+                    else total = checked(total + new FileInfo(item).Length);
+                }
+            }
+            catch { }
+            return total;
+        }
+
+        internal static bool CanTolerateBySuccessPercent(ExtractionTaskContext ctx, ExtractionFrameContext frame,
+            SevenZipRunResult result, FailureKind kind, out string reason)
+        {
+            reason = "";
+            if (!result.Started || result.Cancelled) return false;
+            if (result.ExitCode <= 0 || result.ExitCode == 255) return false;
+            // 明确失败/安全拒绝不能被 successPercent 掩盖。
+            if (kind == FailureKind.WrongPassword || kind == FailureKind.NoPassword
+                || kind == FailureKind.Truncated || kind == FailureKind.LinkRejected
+                || kind == FailureKind.UnsupportedFormat || kind == FailureKind.MissingEngine
+                || kind == FailureKind.Cancelled || kind == FailureKind.DiskFull
+                || kind == FailureKind.Permission) return false;
+            if (!Directory.Exists(frame.TmpDir)) return false;
+            var extracted = DirectoryBytes(frame.TmpDir);
+            if (extracted <= 0) return false;
+            long sourceSize = frame.Group != null
+                ? frame.Group.Members.Sum(m => m.Size)
+                : (File.Exists(frame.Archive) ? new FileInfo(frame.Archive).Length : 0);
+            if (sourceSize <= 0) return false;
+            var threshold = ctx.Request.SuccessPercent;
+            if (threshold < 0) threshold = 0;
+            if (threshold > 100) threshold = 100;
+            var percent = extracted * 100.0 / sourceSize;
+            if (extracted < sourceSize && percent <= threshold) return false;
+            reason = "7-Zip 返回值 " + result.ExitCode + "，已解出 " + extracted + " / " + sourceSize
+                + " 字节（" + percent.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
+                + "%），达到 successPercent=" + threshold + "%，按成功处理";
+            return true;
         }
 
         private static void ExtractDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
@@ -1200,6 +1512,20 @@ namespace ArcFlow.Core.Extraction
                     ctx.Cancelled = true;
                     throw new OperationCanceledException();
                 }
+                string toleranceReason;
+                if (CanTolerateBySuccessPercent(ctx, frame, result, xKind, out toleranceReason))
+                {
+                    ctx.AddStep("successPercent 容忍: " + toleranceReason);
+                    ctx.Result.SuccessPercentApplied = true;
+                    ctx.Result.ToleratedExitCode = result.ExitCode;
+                    kind = AttemptKind.Succeeded;
+                }
+            }
+            var extractedLink = kind == AttemptKind.Succeeded ? ArchiveLinkGuard.FindExtractedLink(frame.TmpDir) : null;
+            if (extractedLink != null)
+            {
+                ctx.FailFrame(frame, "压缩包包含链接或硬链接条目，已拒绝（防止写出暂存区外）");
+                return;
             }
             FallbackResult fallbackAfter = null;
             if (kind != AttemptKind.Succeeded && ShouldFallbackAfterSevenZip(result, xKind))
@@ -1232,16 +1558,15 @@ namespace ArcFlow.Core.Extraction
                     ctx.FailFrame(frame, result.Error != "" ? "无法启动 7-Zip：" + result.Error : "无法启动 7-Zip");
                     return;
                 }
-                var primary = xKind == FailureKind.Other || xKind == FailureKind.None
-                    ? "解压失败（7-Zip 返回值 " + result.ExitCode + "）"
-                    : (xReason != "" ? xReason : "解压失败（7-Zip 返回值 " + result.ExitCode + "）");
+                var primary = xReason != "" && xKind != FailureKind.Other
+                    ? xReason : "解压失败（7-Zip 返回值 " + result.ExitCode + "）";
                 var final = FailureClassifier.Combine(primary,
                     fallbackAfter != null ? fallbackAfter.Error : "",
                     fallbackAfter != null ? fallbackAfter.Failure : FailureKind.None, IsRarFrame(frame));
                 ctx.FailFrame(frame, final != "" ? final : primary);
                 return;
             }
-            var extractedLink = ArchiveLinkGuard.FindExtractedLink(frame.TmpDir);
+            extractedLink = ArchiveLinkGuard.FindExtractedLink(frame.TmpDir);
             if (extractedLink != null)
             {
                 ctx.FailFrame(frame, "压缩包包含链接或硬链接条目，已拒绝（防止写出暂存区外）");
@@ -1256,7 +1581,23 @@ namespace ArcFlow.Core.Extraction
         {
             ctx.Check();
             ctx.PrepareOutputPlan(frame);
-            if (frame.TopLevelCount == 0) { ctx.FailFrame(frame, "解压完成但没有得到任何文件"); return; }
+            if (frame.TopLevelCount == 0)
+            {
+                // 引擎成功且确实没有任何文件（空压缩包/只包含空文件夹）按旧版记为成功；
+                // 若解出了文件却被规则删除/过滤，仍按“未得到任何文件”失败，避免掩盖规则误删。
+                if (frame.ExtractSucceeded && frame.RawFileCount == 0)
+                {
+                    frame.EmptySuccess = true;
+                    frame.Placed = true;
+                    frame.Stop = true;
+                    ctx.EmptyExtractionSeen = true;
+                    if (!frame.IsNested) ctx.Result.EmptyExtraction = true;
+                    ctx.AddStep("解压完成: 压缩包为空或只包含空文件夹（没有文件）");
+                    return;
+                }
+                ctx.FailFrame(frame, "解压完成但没有得到任何文件");
+                return;
+            }
             ctx.AddStep("输出: " + frame.FileCount + " 个文件 / " + frame.TotalBytes + " 字节");
         }
 

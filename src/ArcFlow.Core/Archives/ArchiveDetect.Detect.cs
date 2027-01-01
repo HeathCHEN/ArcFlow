@@ -409,17 +409,30 @@ namespace ArcFlow.Core.Archives
                     && (!int.TryParse(options.CodePage, NumberStyles.None, CultureInfo.InvariantCulture, out cp) || cp <= 0))
                     listing = new DetectListingData { Error = "无效的代码页编号" };
                 else
-                    listing = ReadDetectListing(options.SevenZipExe, vol.First, options.Passwords, cp);
+                {
+                    string autoCodePage;
+                    listing = ReadListingWithAutoCodePage(options.SevenZipExe, vol.First, options.Passwords, cp, out autoCodePage);
+                    if (checkEncoding && autoCodePage != "")
+                    {
+                        var encoding = BuildEncodingInfo(listing, options.CodePage);
+                        encoding.Garbled = true;
+                        encoding.DetectedCodePage = autoCodePage;
+                        encoding.RecommendedCodePage = autoCodePage;
+                        encoding.Reason = "检测到疑似 GBK 乱码文件名，已按 UTF-8 重试成功，建议使用 --code-page=" + autoCodePage;
+                        item.Encoding = encoding;
+                    }
+                }
                 if (checkEncoding)
                 {
-                    item.Encoding = BuildEncodingInfo(listing, options.CodePage);
+                    if (item.Encoding == null || !item.Encoding.Checked)
+                        item.Encoding = BuildEncodingInfo(listing, options.CodePage);
                     if (!string.IsNullOrEmpty(options.CodePage) && !item.Encoding.Readable && status == "ok")
                     {
                         status = "partial";
                         reason = item.Encoding.Reason;
                         item.Errors.Add(new DetectError { Path = path, Message = reason });
                     }
-                    if (cp == 0 && item.Encoding.Garbled)
+                    if (cp == 0 && item.Encoding.Garbled && item.Encoding.DetectedCodePage == "")
                     {
                         var retry = ReadDetectListing(options.SevenZipExe, vol.First, options.Passwords, 65001);
                         var encoding = BuildEncodingInfo(retry, "");
@@ -427,7 +440,8 @@ namespace ArcFlow.Core.Archives
                         {
                             listing = retry;
                             encoding.DetectedCodePage = encoding.RecommendedCodePage = "65001";
-                            encoding.Reason = "按 UTF-8 重新列目录后未发现疑似乱码文件名";
+                            encoding.Garbled = true;
+                            encoding.Reason = "检测到疑似 GBK 乱码文件名，已按 UTF-8 重试成功，建议使用 --code-page=65001";
                             item.Encoding = encoding;
                         }
                     }
@@ -506,6 +520,38 @@ namespace ArcFlow.Core.Archives
                 }
                 data = current;
                 if (!current.Locked) break;
+            }
+            return data;
+        }
+
+        internal static bool HasGarbledListingEntries(DetectListingData data)
+        {
+            if (data == null || !data.Readable) return false;
+            foreach (var entry in data.Entries)
+            {
+                var name = Path.GetFileName((entry.Path ?? "").Replace('/', '\\'));
+                if (MojibakeService.IsGarbledName(name)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 旧版 ReadPreviewListing：未显式指定 --code-page 时，若默认列目录出现疑似乱码，
+        /// 自动用 UTF-8（-mcp=65001）重试；成功则返回修复后的目录并记录 detectedCodePage。
+        /// list / preview / detect 共用，显式 --code-page 不触发自动重试。
+        /// </summary>
+        internal static DetectListingData ReadListingWithAutoCodePage(string sevenZipExe, string target,
+            PasswordSession passwords, int codePage, out string detectedCodePage)
+        {
+            detectedCodePage = "";
+            var data = ReadDetectListing(sevenZipExe, target, passwords, codePage);
+            if (codePage != 0 || data == null || !data.Readable || data.Locked) return data;
+            if (!HasGarbledListingEntries(data)) return data;
+            var retry = ReadDetectListing(sevenZipExe, target, passwords, 65001);
+            if (retry != null && retry.Readable && !retry.Locked && !HasGarbledListingEntries(retry))
+            {
+                detectedCodePage = "65001";
+                return retry;
             }
             return data;
         }

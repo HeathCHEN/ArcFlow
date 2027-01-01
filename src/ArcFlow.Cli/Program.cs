@@ -10,6 +10,7 @@ using ArcFlow.Core.Archives;
 using ArcFlow.Core.Compression;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Maintenance;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
@@ -72,6 +73,8 @@ namespace ArcFlow.Cli
                 return LaunchSettings("--standalone");
             if (args.Length == 1 && args[0] == "--task-list") return LaunchSettings("--task-list");
             EnsureConsoleForCli();
+            try { MaintenanceService.RunStartup(AppDir); }
+            catch { }
             CliArguments cli;
             try { cli = CliArguments.Parse(args); }
             catch (Exception ex) { return Invalid(ex.Message); }
@@ -98,7 +101,8 @@ namespace ArcFlow.Cli
                     case "list": return RunList(cli, config);
                     case "t": return RunCheck(cli, config);
                     case "copy":
-                        var copy = ExtractionService.Copy(cli.Sources, cli.Get("to"));
+                        var copy = ExtractionService.Copy(cli.Sources, cli.Get("to"), null,
+                            config.GetBool("copyCancelCleanup", true), config);
                         copy.LogOptions = cli.LogOptions;
                         return Finish(cli, config, "copy", new[] { copy });
                     case "a": case "o":
@@ -196,8 +200,10 @@ namespace ArcFlow.Cli
               .Append(",\"bytes\":").Append(listing.Bytes)
               .Append(",\"totalEntries\":").Append(listing.TotalEntries)
               .Append(",\"returnedEntries\":").Append(listing.ReturnedEntries)
-              .Append(",\"truncated\":").Append(listing.Truncated ? "true" : "false")
-              .Append(",\"entries\":[");
+              .Append(",\"truncated\":").Append(listing.Truncated ? "true" : "false");
+            if (!string.IsNullOrEmpty(listing.DetectedCodePage))
+                sb.Append(",\"detectedCodePage\":").Append(ArchiveDetect.JsonString(listing.DetectedCodePage));
+            sb.Append(",\"entries\":[");
             for (var i = 0; i < listing.Entries.Count; i++)
             {
                 if (i > 0) sb.Append(",");
@@ -393,6 +399,7 @@ namespace ArcFlow.Cli
                     request.Progress = session.UpdateProgress;
                     request.PasswordPrompt = session.PromptPassword;
                     request.VaultUnlock = session.UnlockVault;
+                    request.MojibakeConfirm = session.ConfirmMojibake;
                 }
                 return session.Run(() => (IList<ExtractionResult>)ExtractionService.ExtractBatch(
                     requests, requests.Count == groups.Count));
@@ -508,6 +515,7 @@ namespace ArcFlow.Cli
                     try { ShowOutcome(cli, config, status, logs); }
                     catch (Exception ex) { WriteStderr("ArcFlow: 显示任务结果失败：" + ex.Message + "\n"); }
             }
+            try { MaintenanceService.CleanupPreviewCacheTemp(); } catch { }
             return code != 0 ? code : status == "ok" ? 0 : 1;
         }
     }

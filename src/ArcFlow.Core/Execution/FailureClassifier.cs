@@ -12,6 +12,7 @@ namespace ArcFlow.Core.Execution
         UnsupportedFormat,
         Crc,
         Permission,
+        DiskFull,
         MissingEngine,
         Timeout,
         Cancelled,
@@ -31,6 +32,7 @@ namespace ArcFlow.Core.Execution
         internal const string UnsupportedReason = "无法读取压缩包（不是压缩包、格式不支持或文件已损坏）";
         internal const string CrcReason = "压缩包数据损坏（CRC 校验失败）";
         internal const string PermissionReason = "权限不足或目标文件被占用";
+        internal const string DiskFullReason = "磁盘空间不足";
         internal const string NoOutputReason = "未能解压出任何文件（可能是密码错误、格式不支持或压缩包已损坏）";
 
         public static FailureKind ClassifyText(string text, out string reason)
@@ -43,20 +45,25 @@ namespace ArcFlow.Core.Execution
                 reason = WrongPasswordReason;
                 return FailureKind.WrongPassword;
             }
-            if (Regex.IsMatch(text, @"(?i)unexpected end of archive|unexpected end|truncated (?:archive|file|zip|tar)"))
+            if (Regex.IsMatch(text, @"(?i)unexpected end of archive|unexpected end|truncated (?:archive|file|zip|tar)|missing volume|缺少分卷"))
             {
                 reason = TruncatedReason;
                 return FailureKind.Truncated;
             }
-            if (Regex.IsMatch(text, @"(?i)cannot open the file as archive|can not open the file as archive|cannot open encrypted archive|is not rar archive|unrecognized archive format|unknown archive format|unsupported method|not supported|headers error"))
+            if (Regex.IsMatch(text, @"(?i)there is not enough space on the disk|not enough space|no space left on device|disk full|磁盘空间不足|磁盘已满"))
             {
-                reason = UnsupportedReason;
-                return FailureKind.UnsupportedFormat;
+                reason = DiskFullReason;
+                return FailureKind.DiskFull;
             }
             if (Regex.IsMatch(text, @"(?i)data error|crc failed|crc error|checksum error|checksum failed"))
             {
                 reason = CrcReason;
                 return FailureKind.Crc;
+            }
+            if (Regex.IsMatch(text, @"(?i)cannot open the file as archive|can not open the file as archive|cannot open encrypted archive|is not rar archive|unrecognized archive format|unknown archive format|unsupported method|not supported|headers error"))
+            {
+                reason = UnsupportedReason;
+                return FailureKind.UnsupportedFormat;
             }
             if (Regex.IsMatch(text, @"(?i)access is denied|permission denied|拒绝访问|being used by another process|cannot create|create file error|cannot open output file"))
             {

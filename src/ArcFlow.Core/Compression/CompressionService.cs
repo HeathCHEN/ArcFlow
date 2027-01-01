@@ -75,6 +75,7 @@ namespace ArcFlow.Core.Compression
                 LogOptions = new List<string>(request.LogOptions ?? new List<string>())
             };
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            var debugLog = new DebugLog(request.Config);
             try
             {
                 // Validate the complete selection before any invocation can use -sdel.
@@ -131,6 +132,7 @@ namespace ArcFlow.Core.Compression
                         var input = dir.TrimEnd('\\', '/') + "\\*";
                         var runArgs = "a " + PathUtil.QuoteArg(archive) + " " + args + " " + PathUtil.QuoteArg(input);
                         var run = runner.Run(exe, runArgs, true, null, request.Cancel);
+                        debugLog.LogEngine(runArgs, "", run.ExitCode);
                         ApplyRunResult(result, archive, run);
                         if (result.Cancelled || result.Errors.Count != 0) return result;
                     }
@@ -159,6 +161,7 @@ namespace ArcFlow.Core.Compression
                     foreach (var src in request.Sources) inputs += " " + PathUtil.QuoteArg(src.TrimEnd('\\', '/'));
                     var runArgs = "a " + PathUtil.QuoteArg(archive) + " " + args + inputs;
                     var run = runner.Run(exe, runArgs, true, null, request.Cancel);
+                    debugLog.LogEngine(runArgs, "", run.ExitCode);
                     ApplyRunResult(result, archive, run);
                 }
                 return result;

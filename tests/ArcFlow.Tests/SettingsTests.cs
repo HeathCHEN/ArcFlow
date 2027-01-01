@@ -111,6 +111,10 @@ namespace ArcFlow.Tests
 
         private static void SettingsHostTests(string root)
         {
+            // 隔离真实部署版 watcher/runtime：测试宿主不得读取或停止主机上真实运行的 ArcFlow 监视进程。
+            Func<string, Action<string[]>, SettingsStandaloneHost> isolated = (dir, send) =>
+                new SettingsStandaloneHost(dir, send, new MemoryRunKeyStore(),
+                    () => null, (owner, same, timeout) => false, () => { }, owner => true);
             var appDir = Path.Combine(root, "host-app");
             Directory.CreateDirectory(appDir);
             var ini = Path.Combine(appDir, "ArcFlow.ini");
@@ -118,8 +122,8 @@ namespace ArcFlow.Tests
 
             var firstMessages = new List<string[]>();
             var secondMessages = new List<string[]>();
-            var first = new SettingsStandaloneHost(appDir, values => firstMessages.Add(values), new MemoryRunKeyStore());
-            var second = new SettingsStandaloneHost(appDir, values => secondMessages.Add(values), new MemoryRunKeyStore());
+            var first = isolated(appDir, values => firstMessages.Add(values));
+            var second = isolated(appDir, values => secondMessages.Add(values));
             var id1 = Guid.NewGuid().ToString("N");
             var id2 = Guid.NewGuid().ToString("N");
             var req1 = new SettingsSaveRequest(id1, new Dictionary<string, string> { { "language", "en" } },
@@ -177,7 +181,7 @@ namespace ArcFlow.Tests
                 && SettingsStandaloneHost.ExternalSource(new ConfigSnapshot(extIni, externalDir,
                     "[set]\r\npassProbeEnabled=1\r\n[passwordVault]\r\nversion=1\r\n")) == "");
             var externalMessages = new List<string[]>();
-            var externalHost = new SettingsStandaloneHost(externalDir, values => externalMessages.Add(values), new MemoryRunKeyStore());
+            var externalHost = isolated(externalDir, values => externalMessages.Add(values));
             externalHost.HandleUiMessage(new[] { "password-list" });
             Check("external password source is read-only and readable",
                 externalMessages.Any(m => m[0] == "password-protection-state" && m[1] == "" && m[2] == "1" && m[3] == "external")
@@ -207,7 +211,7 @@ namespace ArcFlow.Tests
             entry.Options.Add("--output=" + taskApp);
             TaskLogWriter.AppendEntry(taskApp, 100, null, entry);
             var taskMessages = new List<string[]>();
-            var taskHost = new SettingsStandaloneHost(taskApp, values => taskMessages.Add(values), new MemoryRunKeyStore());
+            var taskHost = isolated(taskApp, values => taskMessages.Add(values));
             taskHost.HandleUiMessage(new[] { "refresh-tasks" });
             var tasksMessage = taskMessages.FirstOrDefault(m => m[0] == "tasks");
             var generation = tasksMessage != null && tasksMessage.Length > 1 ? tasksMessage[1] : "";

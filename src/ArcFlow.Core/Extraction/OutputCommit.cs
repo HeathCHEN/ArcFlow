@@ -186,12 +186,16 @@ namespace ArcFlow.Core.Extraction
             var directory = (attributes & FileAttributes.Directory) != 0;
             if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    try { File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly); } catch { }
                 if (directory) Directory.Delete(path, false);
                 else File.Delete(path);
                 return;
             }
             if (directory)
             {
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    try { File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly); } catch { }
                 foreach (var item in Directory.GetFileSystemEntries(path)) DeleteTreeSafe(item);
                 Directory.Delete(path, false);
                 return;
@@ -284,6 +288,7 @@ namespace ArcFlow.Core.Extraction
                 Reserve(destination, false);
                 foreach (var child in Directory.GetFileSystemEntries(source))
                     if (omit == null || !omit(child)) CopyTree(child, Path.Combine(destination, Path.GetFileName(child)), cancel, omit);
+                PreserveMetadata(source, destination, true, attributes);
                 return;
             }
             using (var input = File.OpenRead(source))
@@ -297,7 +302,39 @@ namespace ArcFlow.Core.Extraction
                     output.Write(buffer, 0, count);
                 }
             }
-            File.SetLastWriteTimeUtc(destination, File.GetLastWriteTimeUtc(source));
+            PreserveMetadata(source, destination, false, attributes);
+        }
+
+        // 旧版 NetworkCopy/Copy 保留创建时间、修改时间与属性（含只读）。
+        // 时间先设、属性（尤其只读）后设，避免只读目标拒绝时间写入。
+        private static void PreserveMetadata(string source, string destination, bool directory, FileAttributes sourceAttributes)
+        {
+            try
+            {
+                var creation = File.GetCreationTimeUtc(source);
+                var lastWrite = File.GetLastWriteTimeUtc(source);
+                var lastAccess = File.GetLastAccessTimeUtc(source);
+                if (directory)
+                {
+                    Directory.SetCreationTimeUtc(destination, creation);
+                    Directory.SetLastWriteTimeUtc(destination, lastWrite);
+                    Directory.SetLastAccessTimeUtc(destination, lastAccess);
+                }
+                else
+                {
+                    File.SetCreationTimeUtc(destination, creation);
+                    File.SetLastWriteTimeUtc(destination, lastWrite);
+                    File.SetLastAccessTimeUtc(destination, lastAccess);
+                }
+                var keep = sourceAttributes & ~(FileAttributes.ReparsePoint | (directory ? 0 : FileAttributes.Directory));
+                if (keep == 0) keep = FileAttributes.Normal;
+                File.SetAttributes(destination, keep);
+            }
+            catch
+            {
+                // 属性/时间复制失败不应破坏已复制的内容；尽量回写修改时间。
+                try { File.SetLastWriteTimeUtc(destination, File.GetLastWriteTimeUtc(source)); } catch { }
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ using ArcFlow.Core.Execution;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Extraction
 {
@@ -162,6 +163,7 @@ namespace ArcFlow.Core.Extraction
                             OutputCommit.Check(cancel);
                             ctx.Run = run;
                             ctx.Recycle = recycle;
+                            ctx.AllowRecycle = allowRecycle;
                             try
                             {
                                 var path = Path.GetFullPath(ctx.Request.SourcePath);
@@ -264,7 +266,7 @@ namespace ArcFlow.Core.Extraction
                 var observer = PipelineProgress.Chain(flow, PipelineProgress.Observe(request.Progress));
                 pipeline.Run(ctx, frame, observer);
                 ctx.Check();
-                if (!frame.Placed || ctx.Result.Errors.Count != 0) return;
+                if ((!frame.Placed && !ctx.EmptyExtractionSeen) || ctx.Result.Errors.Count != 0) return;
                 ctx.Result.ExtractedPassword = frame.ExtractedPassword;
                 pipeline.Run(ctx, new ExtractionFrameContext { IsFinalize = true }, observer);
                 ctx.Check();
@@ -276,7 +278,20 @@ namespace ArcFlow.Core.Extraction
                         ctx.Check();
                         if (!ctx.OmitIntermediate(path)) ctx.Products.Add(new FileStamp(path));
                     }
-                    if (ctx.Products.Count == 0) ctx.AddFailure(root.First, "没有可确认的最终产物");
+                    if (ctx.Products.Count == 0 && !ctx.Result.EmptyExtraction && !ctx.EmptyExtractionSeen)
+                        ctx.AddFailure(root.First, "没有可确认的最终产物");
+                    if (ctx.Products.Count == 0 && (ctx.Result.EmptyExtraction || ctx.EmptyExtractionSeen))
+                    {
+                        ctx.Result.EmptyExtraction = true;
+                        ctx.Result.LocalOutputs.Clear();
+                        ctx.Result.Outputs.Clear();
+                    }
+                }
+                if (ctx.Committed && ctx.Result.Errors.Count == 0 && ctx.Result.Skips.Count == 0)
+                {
+                    ctx.RefreshDirectory(ctx.Request.OutputDir);
+                    if (ctx.Request.CopyTo && ctx.Result.Copies.Count > 0)
+                        ctx.RefreshDirectory(ctx.Request.CopyToDir);
                 }
             }
             catch (OperationCanceledException) { ctx.Cancelled = true; throw; }
@@ -311,7 +326,8 @@ namespace ArcFlow.Core.Extraction
 
         private static void FinalizeBatch(List<ExtractionTaskContext> batch, bool allowRecycle, Func<bool> cancel)
         {
-            if (!allowRecycle || batch.Any(c => !c.Committed || c.Result.Errors.Count != 0 || c.Result.Skips.Count != 0))
+            if (!allowRecycle || batch.Any(c => !c.Committed || c.Result.Errors.Count != 0 || c.Result.Skips.Count != 0
+                || c.Result.Cancelled || c.Result.MojibakeSkippedCopy || c.Result.CopySkipped))
             {
                 foreach (var ctx in batch) ctx.AddStep("批次未全部提交，保留源包、中间包和本地产物");
                 return;
@@ -344,7 +360,7 @@ namespace ArcFlow.Core.Extraction
             foreach (var ctx in batch)
             {
                 OutputCommit.Check(cancel);
-                if (ctx.Products.Count == 0 || !ctx.Products.All(p => p.Matches()) ||
+                if ((ctx.Products.Count == 0 && !ctx.Result.EmptyExtraction) || !ctx.Products.All(p => p.Matches()) ||
                     !ctx.Root.Unchanged() ||
                     (ctx.Request.CopyTo && ctx.Result.Copies.Count != ctx.Copied.Count))
                 {
@@ -375,6 +391,12 @@ namespace ArcFlow.Core.Extraction
                     OutputCommit.Check(cancel);
                     ctx.Recycle(item.Path);
                     ctx.AddStep("回收: " + item.Path);
+                    if (!OutputCommit.Exists(item.Path))
+                    {
+                        ctx.DebugLog.Log("删除: " + item.Path, 1, 0, ctx.Clock.ElapsedMilliseconds);
+                        if (ctx.Request.ShellNotify != null) ExplorerRefresh.NotifyDeleted(item.Path, ctx.Request.ShellNotify);
+                        else ExplorerRefresh.NotifyDeleted(item.Path);
+                    }
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) { ctx.AddFailure(item.Path, "回收失败：" + ex.Message); return; }
@@ -383,7 +405,14 @@ namespace ArcFlow.Core.Extraction
 
         public static ExtractionResult Copy(IEnumerable<string> sources, string outputDir, Func<bool> cancel = null)
         {
-            return Transfer(sources, null, outputDir, cancel, LockName);
+            return Copy(sources, outputDir, cancel, true, null);
+        }
+
+        public static ExtractionResult Copy(IEnumerable<string> sources, string outputDir, Func<bool> cancel,
+            bool copyCancelCleanup, ArcFlow.Core.Config.ConfigSnapshot config = null,
+            Action<int, string, string> shellNotify = null)
+        {
+            return Transfer(sources, null, outputDir, cancel, LockName, copyCancelCleanup, config, shellNotify);
         }
 
         public static ExtractionResult CommitPreview(string stagingDir, string outputDir, Func<bool> cancel = null)
@@ -401,15 +430,24 @@ namespace ArcFlow.Core.Extraction
             return TransferCore(null, null, outputDir, cancel, LockName, sourceFile, targetName ?? "");
         }
 
-        internal static ExtractionResult Transfer(IEnumerable<string> sources, string stagingDir, string outputDir, Func<bool> cancel, string lockName)
+        internal static ExtractionResult Transfer(IEnumerable<string> sources, string stagingDir, string outputDir, Func<bool> cancel, string lockName,
+            bool copyCancelCleanup = true, ArcFlow.Core.Config.ConfigSnapshot config = null,
+            Action<int, string, string> shellNotify = null)
         {
-            return TransferCore(sources, stagingDir, outputDir, cancel, lockName, null, null);
+            return TransferCore(sources, stagingDir, outputDir, cancel, lockName, null, null,
+                copyCancelCleanup, config, shellNotify);
         }
 
         private static ExtractionResult TransferCore(IEnumerable<string> sources, string stagingDir, string outputDir,
-            Func<bool> cancel, string lockName, string singleSource, string targetName)
+            Func<bool> cancel, string lockName, string singleSource, string targetName,
+            bool copyCancelCleanup = true, ArcFlow.Core.Config.ConfigSnapshot config = null,
+            Action<int, string, string> shellNotify = null)
         {
-            var ctx = Start(new ExtractionRequest { OutputDir = outputDir, Cancel = cancel });
+            var ctx = Start(new ExtractionRequest
+            {
+                OutputDir = outputDir, Cancel = cancel, CopyCancelCleanup = copyCancelCleanup, Config = config,
+                ShellNotify = shellNotify
+            });
             ctx.Result.Sources.Clear();
             try
             {
@@ -453,6 +491,7 @@ namespace ArcFlow.Core.Extraction
                     ctx.Check();
                     if (ctx.Result.Sources.Count == 0) ctx.AddFailure(outputDir, "没有可提交的项目");
                     ctx.Committed = ctx.Result.Outputs.Count == ctx.Result.Sources.Count;
+                    if (ctx.Committed && stagingDir != null) ctx.RefreshDirectory(outputDir);
                 }
             }
             catch (OperationCanceledException) { ctx.Cancelled = true; ctx.Skip(outputDir, "操作已取消"); }

@@ -138,7 +138,8 @@ namespace ArcFlow.Cli
             var openFolder = cli.Flag("open-folder", config.GetBool("openFolderAfter"));
             if (ExtractionInteraction.ShouldOpenFolder(openFolder, status, anySuccess))
                 OpenExtractionFolders(config, logs);
-            if (!ExtractionInteraction.ShouldShowResultSummary(config.GetBool("resultNotify", true), status)) return;
+            var resultNotify = cli.Flag("notify", config.GetBool("resultNotify", true));
+            if (!ExtractionInteraction.ShouldShowResultSummary(resultNotify, status)) return;
             var text = BuildSummaryText(status, logs);
             ShowResultSummaryDialog("ArcFlow - 解压结果通知", text);
         }
@@ -151,7 +152,14 @@ namespace ArcFlow.Cli
             {
                 sb.AppendLine();
                 sb.AppendLine("原始文件：" + log.File);
-                sb.AppendLine("处理结果：" + log.Result);
+                var empty = log.Steps.Any(s => s.Contains("压缩包为空或只包含空文件夹"));
+                var mojibakeSkippedCopy = log.Steps.Any(s => s.Contains("检测到乱码，已跳过自动复制"));
+                if (empty)
+                    sb.AppendLine("处理结果：处理成功（压缩包为空或只包含空文件夹）");
+                else if (mojibakeSkippedCopy)
+                    sb.AppendLine("处理结果：处理成功，但复制未执行（检测到乱码，已调用日文乱码处理软件）");
+                else
+                    sb.AppendLine("处理结果：" + log.Result);
                 var outputs = log.Outputs.Where(p => !string.IsNullOrEmpty(p)).Take(10).ToList();
                 if (outputs.Count > 0)
                 {
@@ -159,6 +167,10 @@ namespace ArcFlow.Cli
                     foreach (var path in outputs)
                         sb.AppendLine("  " + path + (Directory.Exists(path) ? "（文件夹）" : ""));
                 }
+                else if (empty)
+                    sb.AppendLine("最终产物：无（压缩包为空或只包含空文件夹）");
+                else
+                    sb.AppendLine("最终产物：无");
                 if (log.Result != "成功")
                 {
                     var reasons = log.Steps.Where(s => s.StartsWith("失败:", StringComparison.Ordinal)

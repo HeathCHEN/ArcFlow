@@ -159,6 +159,7 @@ namespace ArcFlow.Core.Flow
                 case "nested-mark": return "nested";
                 case "output-final-rename":
                 case "mojibake-auto":
+                case "mojibake-tool":
                 case "copy-outputs":
                     return "final";
                 default:
@@ -264,6 +265,8 @@ namespace ArcFlow.Core.Flow
                     return "全部嵌套完成后重命名最终产物：" + RenameSummary(config);
                 case "mojibake-auto":
                     return "乱码检测 / 自动还原：" + (request.MojibakeFix ? "开" : "关");
+                case "mojibake-tool":
+                    return "乱码无法自动还原/用户拒绝时调用外部工具并跳过自动复制：" + (request.MojibakeFix ? "开" : "关");
                 case "copy-outputs":
                     if (!request.CopyTo) return "复制到目标目录：未启用";
                     return "复制到目标目录：" + (String.IsNullOrEmpty(request.CopyToDir) ? "未设置" : request.CopyToDir) +

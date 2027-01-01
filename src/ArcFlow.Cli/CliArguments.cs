@@ -257,10 +257,15 @@ namespace ArcFlow.Cli
                 AsExt = Get("as-ext"), Precheck = Flag("precheck", config.GetBool("extractPrecheck", true)),
                 EmbeddedAuto = config.GetBool("embeddedAuto", true), DeleteIntermediate = config.GetBool("delIntermediate", true),
                 CopyTo = copy != "off", CopyToDir = copy == "off" ? "" : copy,
+                CopyCancelCleanup = config.GetBool("copyCancelCleanup", true),
                 DelAfterCopy = Get("copy-source", config.GetBool("delAfterCopy") ? "delete" : "keep") == "delete",
                 DelSource = sourceMode == "delete", DelWhenHasPass = sourceMode == "delete-if-password",
                 FallbackMode = Get("fallback"), RulesOn = Flag("rules", true),
                 MojibakeFix = Flag("mojibake", config.GetBool("mojibakeFix", true)),
+                MojibakeExe = config.ResolvePath("mojibakeExe"),
+                SuccessPercent = config.GetInt("successPercent", 90),
+                ResultNotify = Flag("notify", config.GetBool("resultNotify", true)),
+                OpenFolderAfter = Flag("open-folder", config.GetBool("openFolderAfter")),
                 Excludes = new List<string>(excludes), RenameExt = new Dictionary<string, string>(renames),
                 LogOptions = LogOptions
             };

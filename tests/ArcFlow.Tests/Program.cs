@@ -169,6 +169,7 @@ namespace ArcFlow.Tests
             RunCase(TestWatchStatePersistence);
             RunCase(TestPreviewProbePolicy);
             RunCase(TestMojibake);
+            RunCase(TestExtractSemantics);
             RunCase(TestShellMenu);
             RunCase(TestExtractionInteraction);
             RunCase(TestPasswordVaultRemember);
@@ -220,6 +221,7 @@ namespace ArcFlow.Tests
             RunCase(TestCliList, "sample.zip", "multi.zip", "nested.zip", "secret-aes.zip", "split");
             RunCase(TestCliCheck, "sample.zip", "secret-aes.zip", "split");
             RunCase(TestCliOpen);
+            RunCase(TestExtractSemanticsEngine, "mojibake.zip", "sample.zip", "secret-aes.zip");
             RunRepair("Cli");
             RunRepair("CliCoverage");
             RunCase(TestPasswordPromptHook, "secret-header.7z");

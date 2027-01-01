@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Mojibake
 {
@@ -18,6 +21,31 @@ namespace ArcFlow.Core.Mojibake
         public int Applied;
         public List<string> Steps = new List<string>();
         public Dictionary<string, string> Renamed = new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+
+    public sealed class MojibakeConfirmRequest
+    {
+        public string Archive = "";
+        public List<MojibakePlanItem> Plan = new List<MojibakePlanItem>();
+        public string Message = "";
+    }
+
+    public sealed class MojibakeToolRequest
+    {
+        public string Exe = "";
+        public string Target = "";
+        public bool Silent = true;
+        public int MaxWaitMs = 600000;
+        public int StableMs = 4000;
+        public int PollMs = 300;
+        public Func<bool> Cancel;
+    }
+
+    public sealed class MojibakeToolResult
+    {
+        public bool Started;
+        public bool Closed;
+        public string Error = "";
     }
 
     /// <summary>SmartZip 4.16 src/SmartZip/Mojibake.ahk 的内置乱码名还原与重命名计划迁移。</summary>
@@ -125,14 +153,162 @@ namespace ArcFlow.Core.Mojibake
             if (!Directory.Exists(root)) return;
             try
             {
+                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return;
                 foreach (var path in Directory.GetFileSystemEntries(root))
                 {
                     if (seen.Contains(path)) continue;
-                    seen.Add(path);
-                    if (IsGarbledName(Path.GetFileName(path))) paths.Add(path);
+                    CollectMojibakePaths(path, paths, seen);
                 }
             }
             catch { }
+        }
+
+        public static bool HasMojibake(IEnumerable<string> outputs)
+        {
+            if (outputs == null) return false;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var output in outputs)
+            {
+                if (string.IsNullOrEmpty(output) || (!File.Exists(output) && !Directory.Exists(output))) continue;
+                var paths = new List<string>();
+                CollectMojibakePaths(output, paths, seen);
+                if (paths.Count > 0) return true;
+            }
+            return false;
+        }
+
+        public static string BuildConfirmMessage(IEnumerable<MojibakePlanItem> plan)
+        {
+            var list = plan == null ? new List<MojibakePlanItem>() : plan.ToList();
+            var sb = new StringBuilder();
+            sb.Append("检测到解压结果中有疑似乱码的文件名，可以按下面的结果重命名：\n\n");
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (i >= 10)
+                {
+                    sb.Append("……另有 ").Append(list.Count - 10).Append(" 项\n");
+                    break;
+                }
+                sb.Append(Path.GetFileName(list[i].Old)).Append("  →  ").Append(Path.GetFileName(list[i].New)).Append('\n');
+            }
+            sb.Append("\n是否立即重命名？\n选择“否”将打开日文乱码处理软件手动处理，并跳过本次自动复制。");
+            return sb.ToString();
+        }
+
+        public static string MojibakeTreeSignature(string root)
+        {
+            if (string.IsNullOrEmpty(root) || !File.Exists(root) && !Directory.Exists(root)) return "";
+            ulong hash = 14695981039346656037UL;
+            try
+            {
+                var entries = new List<FileInfo>();
+                Action<string> collect = null;
+                collect = path =>
+                {
+                    var info = new FileInfo(path);
+                    entries.Add(info);
+                    if (!Directory.Exists(path)) return;
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
+                    foreach (var child in Directory.GetFileSystemEntries(path)) collect(child);
+                };
+                if (Directory.Exists(root))
+                {
+                    collect(root);
+                }
+                else entries.Add(new FileInfo(root));
+                foreach (var info in entries.OrderBy(i => i.FullName, StringComparer.OrdinalIgnoreCase))
+                {
+                    var isDir = Directory.Exists(info.FullName);
+                    var mtime = isDir ? Directory.GetLastWriteTimeUtc(info.FullName) : info.LastWriteTimeUtc;
+                    var line = info.Name + "|" + (isDir ? "D" : info.Length.ToString()) + "|"
+                        + mtime.Ticks + "\n";
+                    foreach (var b in Encoding.UTF8.GetBytes(line))
+                    {
+                        hash ^= b;
+                        hash *= 1099511628211UL;
+                    }
+                }
+            }
+            catch { }
+            return hash.ToString("X16");
+        }
+
+        public static bool WaitAndCloseTool(Process process, string target, int maxWaitMs, int stableMs, int pollMs,
+            Func<bool> cancel = null)
+        {
+            if (process == null) return true;
+            var started = Environment.TickCount;
+            var initial = MojibakeTreeSignature(target);
+            var changedAt = 0;
+            var poll = Math.Max(10, pollMs);
+            try
+            {
+                while (true)
+                {
+                    if (process.HasExited) return true;
+                    var now = Environment.TickCount;
+                    if (maxWaitMs > 0 && unchecked(now - started) > maxWaitMs) break;
+                    if (cancel != null && cancel()) break;
+                    var signature = MojibakeTreeSignature(target);
+                    if (signature != initial)
+                    {
+                        if (changedAt == 0) changedAt = now;
+                        else if (unchecked(now - changedAt) > stableMs) break;
+                    }
+                    Thread.Sleep(poll);
+                }
+                for (var i = 0; i < 4; i++)
+                {
+                    if (process.HasExited) return true;
+                    try { process.CloseMainWindow(); } catch { }
+                    if (process.WaitForExit(180)) return true;
+                }
+                try { process.Kill(); } catch { }
+                process.WaitForExit(2000);
+                return process.HasExited;
+            }
+            catch
+            {
+                try { return process.HasExited; } catch { return false; }
+            }
+        }
+
+        public static MojibakeToolResult RunTool(MojibakeToolRequest request)
+        {
+            var result = new MojibakeToolResult();
+            if (request == null) return result;
+            if (string.IsNullOrEmpty(request.Exe) || !File.Exists(request.Exe))
+            {
+                result.Error = "检测到解压结果疑似乱码，但未找到日文乱码处理软件：" + (string.IsNullOrEmpty(request.Exe) ? "(未设置)" : request.Exe);
+                return result;
+            }
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = request.Exe,
+                    Arguments = PathUtil.QuoteArg(request.Target ?? ""),
+                    UseShellExecute = true,
+                    WorkingDirectory = Directory.Exists(request.Target) ? request.Target : Path.GetDirectoryName(request.Exe) ?? ""
+                };
+                if (request.Silent) psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (var process = Process.Start(psi))
+                {
+                    if (process == null)
+                    {
+                        result.Error = "调用日文乱码处理软件失败：未能启动进程";
+                        return result;
+                    }
+                    result.Started = true;
+                    result.Closed = WaitAndCloseTool(process, request.Target, request.MaxWaitMs, request.StableMs,
+                        request.PollMs, request.Cancel);
+                }
+            }
+            catch (Exception ex)
+            {
+                result.Error = "调用日文乱码处理软件失败：" + ex.Message;
+            }
+            return result;
         }
 
         public static int PathDepth(string path)

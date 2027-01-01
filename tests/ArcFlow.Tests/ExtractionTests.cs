@@ -27,6 +27,7 @@ namespace ArcFlow.Tests
             internal bool CancelExtract;
             internal int Code;
             internal string Listing = "";
+            internal string ExtractOutput = "";
 
             internal ExtractionFixture(string ini = "")
             {
@@ -54,6 +55,7 @@ namespace ArcFlow.Tests
                 Attempts++;
                 result.Cancelled = CancelExtract;
                 result.ExitCode = CancelExtract ? -1 : Code;
+                if (!string.IsNullOrEmpty(ExtractOutput)) result.Output = ExtractOutput;
                 var match = Regex.Match(args, "-o\"([^\"]+)\"");
                 if (!match.Success) throw new InvalidOperationException("缺少暂存路径");
                 Write(match.Groups[1].Value);
@@ -174,8 +176,10 @@ namespace ArcFlow.Tests
             inner.Write = dir => File.WriteAllText(Path.Combine(dir, inner.Attempts == 1 ? "inner.zip" : "drop.txt"), "test");
             result = inner.Execute();
             var child = Path.Combine(inner.Request.OutputDir, "inner.zip");
-            Check("X no recycle when nested layout emptied", inner.Attempts == 2 && !result.Success && result.EngineExitCode == 0
-                && result.ExitCode == 1 && inner.Recycled.Count == 0 && File.Exists(child) && result.LocalOutputs.Contains(child));
+            Check("X nested layout emptied keeps source and recycles only deleteExp item", inner.Attempts == 2 && !result.Success && result.EngineExitCode == 0
+                && result.ExitCode == 1 && inner.Recycled.Count == 1 && inner.Recycled[0].EndsWith("drop.txt")
+                && !inner.Recycled.Contains(inner.Request.SourcePath) && File.Exists(child)
+                && result.LocalOutputs.Contains(child));
             var nested = new ExtractionFixture();
             nested.Request.Nesting = true;
             nested.Request.CopyTo = true;

@@ -106,6 +106,12 @@ namespace ArcFlow.Core.Cache
                                     if (entry.Folder) result.Folders++;
                                     else { result.Files++; result.Bytes = checked(result.Bytes + entry.Size); }
                                 }
+                                // 新格式在条目后附带 detectedCodePage；旧缓存没有该字段则保持空。
+                                if (entries.BaseStream.Position < entries.BaseStream.Length)
+                                {
+                                    try { result.DetectedCodePage = entries.ReadString() ?? ""; }
+                                    catch { result.DetectedCodePage = ""; }
+                                }
                                 if (Fits(result)) return result;
                             }
                         }
@@ -136,6 +142,7 @@ namespace ArcFlow.Core.Cache
                         writer.Write(e.Time ?? "");
                         if (stream.Length > MaxBytes - 256) return listing;
                     }
+                    writer.Write(listing.DetectedCodePage ?? "");
                     data = stream.ToArray();
                 }
                 OutputCommit.CheckPath(store.CacheDir);
