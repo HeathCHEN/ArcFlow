@@ -27,6 +27,7 @@ namespace ArcFlow.Core.Watch
         public string Source = "";
         public string Message = "";
         public string Chain = "";
+        public string OutputPath = "";
         public bool Success;
         public bool Silent;
         public bool Notify;
@@ -242,7 +243,7 @@ namespace ArcFlow.Core.Watch
             FlowTrace.SetMeta("下载监视已启动");
         }
 
-        private void Emit(string kind, string source, string message, bool success, string chain)
+        private void Emit(string kind, string source, string message, bool success, string chain, string outputPath = "")
         {
             var handlers = Notification;
             if (handlers == null) return;
@@ -255,7 +256,7 @@ namespace ArcFlow.Core.Watch
                 {
                     handler(new WatchNotification
                     {
-                        Kind = kind, Source = source, Message = message, Chain = chain,
+                        Kind = kind, Source = source, Message = message, Chain = chain, OutputPath = outputPath ?? "",
                         Success = success, Silent = Config.GetBool("watchSilent", true), Notify = notify
                     });
                 }
@@ -293,12 +294,6 @@ namespace ArcFlow.Core.Watch
             var layer = 0;
             Action<string> progress = next =>
             {
-                if (!started)
-                {
-                    started = true;
-                    Store.Log("开始自动解压: " + first);
-                    Emit("start", first, "开始解压：" + name, true, chain);
-                }
                 if (phase == next && layer == frames.Count) return;
                 phase = next;
                 layer = frames.Count;
@@ -335,6 +330,12 @@ namespace ArcFlow.Core.Watch
                 CanRecycle = StillCurrent,
                 Progress = p =>
                 {
+                    if (p.EventName == "extract-start" && !started)
+                    {
+                        started = true;
+                        Store.Log("开始自动解压: " + first);
+                        Emit("start", first, "开始解压：" + name, true, chain);
+                    }
                     if (p.EventName == "run-start") progress(started ? "finishing" : "extracting");
                     if (p.EventName == "step-down-start" && p.StepId == "nested-mark")
                     {
@@ -383,13 +384,15 @@ namespace ArcFlow.Core.Watch
             FlowTrace.SetMeta("等待下一次扫描");
             result.Results.Add(extracted);
             var cancelled = extracted.Cancelled || extracted.Status == "cancelled";
-            if (!started && !cancelled) Emit("start", first, "开始解压：" + name, true, chain);
             var time = now.ToString("yyyy-MM-dd HH:mm:ss");
             RememberOutputs(state, extracted, time);
             unsaved = state;
             var output = extracted.Outputs.Concat(extracted.LocalOutputs).FirstOrDefault() ?? "";
             var partial = output != "" || extracted.Copies.Count > 0;
             var ok = !cancelled && extracted.Success && extracted.Skips.Count == 0 && extracted.Errors.Count == 0;
+            var copied = ok && extracted.Copies.Count != 0;
+            var productPath = ok ? PreferExisting(extracted.LocalOutputs, extracted.Copies.Select(c => c.Path), extracted.Outputs) : "";
+            var copyPath = copied ? PreferExisting(extracted.Copies.Select(c => c.Path), new[] { request.CopyToDir }) : "";
             var reason = ok ? "" : cancelled ? "已取消" :
                 extracted.Errors.Concat(extracted.Skips).Select(e => e.Message).FirstOrDefault() ?? "解压失败";
             var label = ok ? "已解压" : cancelled ? "已取消" : extracted.Status == "skipped" ? "跳过" : "失败";
@@ -400,13 +403,27 @@ namespace ArcFlow.Core.Watch
             else if (cancelled) result.Cancelled.Add(first);
             else result.Failed.Add(first);
             Store.Log((ok ? "自动解压完成: " : "自动解压" + label + ": ") + first + (reason == "" ? "" : " / " + reason));
-            Emit("done", first, (ok ? "解压完成：" : label + "：") + name + (reason == "" ? "" : " / " + reason), ok, chain);
+            Emit("done", first, (ok ? "解压完成：" : label + "：") + name + (reason == "" ? "" : " / " + reason), ok, chain, productPath);
             if (request.CopyTo && (copying || extracted.Copies.Count > 0 || extracted.Skips.Count > 0))
             {
-                var copied = ok && extracted.Copies.Count != 0;
                 var copyStatus = cancelled ? "复制取消" : extracted.Skips.Count > 0 ? "复制跳过" : copied ? "复制完成" : "复制未完成";
-                Emit("copy", first, copyStatus + "：" + name, copied, chain);
+                Emit("copy", first, copyStatus + "：" + name, copied, chain, copyPath);
             }
+        }
+
+        private static string PreferExisting(params IEnumerable<string>[] groups)
+        {
+            if (groups != null)
+                foreach (var group in groups)
+                    if (group != null)
+                        foreach (var path in group)
+                            if (!string.IsNullOrWhiteSpace(path) && (File.Exists(path) || Directory.Exists(path))) return path;
+            if (groups != null)
+                foreach (var group in groups)
+                    if (group != null)
+                        foreach (var path in group)
+                            if (!string.IsNullOrWhiteSpace(path)) return path;
+            return "";
         }
 
         public WatchStateFile LoadState() { return Store.LoadWatchState(); }

@@ -157,6 +157,7 @@ namespace ArcFlow.Cli
             var language = config.Get("language") ?? "";
             var english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
             Func<string, string, string> T = (zh, en) => english ? en : zh;
+            var balloonState = new WatchBalloonClickState();
             var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
             var menu = new System.Windows.Forms.ContextMenuStrip();
             var icon = new System.Windows.Forms.NotifyIcon();
@@ -171,8 +172,11 @@ namespace ArcFlow.Cli
                 {
                     var message = WatchText(notice);
                     if (notice.Notify)
+                    {
                         icon.ShowBalloonTip(4000, T("ArcFlow 下载监视", "ArcFlow download watch"), message,
                             notice.Success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                        balloonState.OnShown(notice);
+                    }
                     if (notice.Kind == "startup" || notice.Kind == "prompt") return;
                     if (notice.Silent)
                     {
@@ -244,6 +248,7 @@ namespace ArcFlow.Cli
                                 target ? T("已开启自动复制解压结果", "Auto-copying extracted results: on")
                                     : T("已关闭自动复制解压结果", "Auto-copying extracted results: off"),
                                 ToolTipIcon.Info);
+                            balloonState.OnShown(null);
                         }
                         catch { }
                     }
@@ -254,6 +259,7 @@ namespace ArcFlow.Cli
                             icon.ShowBalloonTip(2000, T("ArcFlow 下载监视", "ArcFlow download watch"),
                                 T("切换自动复制失败：", "Failed to toggle auto-copy: ") + ex.Message,
                                 ToolTipIcon.Warning);
+                            balloonState.OnShown(null);
                         }
                         catch { }
                     }
@@ -286,7 +292,10 @@ namespace ArcFlow.Cli
                 icon.DoubleClick += (sender, args) => LaunchSettings("--standalone");
                 updateTooltip();
                 icon.Visible = true;
-                icon.BalloonTipClicked += (sender, args) => LaunchSettings("--task-list");
+                icon.BalloonTipClicked += (sender, args) =>
+                {
+                    if (!OpenWatchLocation(balloonState.ResolveClick())) LaunchSettings("--task-list");
+                };
                 host.Notification += dispatch;
                 if (!host.Start())
                 {
@@ -310,6 +319,24 @@ namespace ArcFlow.Cli
                 icon.Visible = false;
                 icon.Dispose();
                 menu.Dispose();
+            }
+        }
+
+        private static bool OpenWatchLocation(WatchClickPlan plan)
+        {
+            if (plan == null || plan.Action != "location" || string.IsNullOrEmpty(plan.Folder)) return false;
+            try
+            {
+                var args = !string.IsNullOrEmpty(plan.SelectFile)
+                    ? "/select,\"" + plan.SelectFile + "\""
+                    : "\"" + plan.Folder + "\"";
+                using (Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = true })) { }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                WriteStderr("ArcFlow: 无法打开产物位置：" + ex.Message + "\n");
+                return false;
             }
         }
     }

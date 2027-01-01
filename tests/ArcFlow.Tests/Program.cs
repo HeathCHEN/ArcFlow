@@ -2146,15 +2146,26 @@ namespace ArcFlow.Tests
                 new UTF8Encoding(false));
             var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
             var service = new WatchServiceCore(config, dataDir, z7);
+            var notices = new List<WatchNotification>();
+            service.Notification += notices.Add;
             var sample = Path.Combine(wd, "sample.zip");
             File.Copy(Path.Combine(fx, "sample.zip"), sample);
             var t0 = new DateTime(2026, 1, 1, 0, 0, 0);
             var r = service.ScanOnce(t0);
             Check("watch scan stable wait initial", r.Processed.Count == 0 && !File.Exists(Path.Combine(outDir, "a.txt")));
+            Check("watch detected file emits no start before extraction", !notices.Any(n => n.Kind == "start"));
             r = service.ScanOnce(t0.AddSeconds(2));
             Check("watch scan stable wait before threshold", r.Processed.Count == 0);
+            Check("watch unstable file still emits no start", !notices.Any(n => n.Kind == "start"));
             r = service.ScanOnce(t0.AddSeconds(4));
             Check("watch scan extracts stable archive", r.Processed.Count == 1 && r.Processed[0] == sample && File.Exists(Path.Combine(outDir, "a.txt")) && new FileInfo(Path.Combine(outDir, "a.txt")).Length > 0, "processed=" + string.Join(",", r.Processed.ToArray()));
+            var sampleStarts = notices.Where(n => n.Kind == "start" && n.Source == sample).ToList();
+            var sampleDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source == sample);
+            Check("watch real extraction start/done notifications",
+                sampleStarts.Count == 1 && sampleDone != null && sampleDone.Success &&
+                sampleDone.OutputPath == Path.Combine(outDir, "a.txt") &&
+                notices.IndexOf(sampleStarts[0]) < notices.IndexOf(sampleDone),
+                "starts=" + sampleStarts.Count + " output=" + (sampleDone == null ? "null" : sampleDone.OutputPath));
             var state = service.LoadState();
             WatchStateItem item;
             Check("watch scan state done", state.Items.TryGetValue(WatchStateStore.PathKey(sample), out item) && item.Status == "done" && item.Output == Path.Combine(outDir, "a.txt") && state.Outputs.ContainsKey(WatchStateStore.PathKey(Path.Combine(outDir, "a.txt"))), state.Items.Count + " items");
@@ -2168,6 +2179,9 @@ namespace ArcFlow.Tests
             service.ScanOnce(t0.AddSeconds(21));
             r = service.ScanOnce(t0.AddSeconds(25));
             Check("watch scan failure recorded", r.Processed.Count == 0 && r.Failed.Count == 1 && r.Failed[0] == secret && !File.Exists(Path.Combine(outDir, "secret.txt")), "failed=" + string.Join(",", r.Failed.ToArray()));
+            Check("watch failed preflight emits no start",
+                !notices.Any(n => n.Kind == "start" && n.Source == secret) &&
+                notices.Any(n => n.Kind == "done" && n.Source == secret && !n.Success && n.OutputPath == ""));
             var state2 = service.LoadState();
             Check("watch failure state and record", state2.Items.ContainsKey(WatchStateStore.PathKey(secret)) && state2.Items[WatchStateStore.PathKey(secret)].Status == "failed" && File.ReadAllText(service.Store.RecordsPath, Encoding.UTF8).Contains("\t失败\t"));
 
@@ -2459,5 +2473,3 @@ namespace ArcFlow.Tests
         }
     }
 }
-
-

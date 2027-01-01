@@ -51,6 +51,13 @@ namespace ArcFlow.Core.Pipeline
             return publish == null ? null : new SnapshotObserver(publish);
         }
 
+        /// <summary>发布一个不属于 pipeline 步骤生命周期、但沿同一进度通道传递的明确事件。</summary>
+        public static PipelineProgress Mark(string eventName, PipelineFrame frame = null, string stepId = "")
+        {
+            if (string.IsNullOrEmpty(eventName)) throw new ArgumentException("eventName");
+            return new PipelineProgress(eventName, frame, stepId, null);
+        }
+
         /// <summary>把多个观察者组合成一个；任一观察者失败不影响其余观察者收到事件。</summary>
         public static IPipelineObserver Chain(params IPipelineObserver[] observers)
         {

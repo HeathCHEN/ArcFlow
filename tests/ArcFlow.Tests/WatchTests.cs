@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Watch;
 
 namespace ArcFlow.Tests
@@ -31,6 +32,8 @@ namespace ArcFlow.Tests
             WatchReloadAndOutputs(root);
             WatchMissingTail(root);
             WatchSlowStop(root);
+            WatchNotificationTests(root);
+            WatchClickPlanTests(root);
         }
 
         private static string WatchFolder(string root, string name)
@@ -196,8 +199,8 @@ namespace ArcFlow.Tests
             Check("watch busy retryable", busy.Pending.Contains(first) && core.LoadState().Items.Count == 0);
             var failed = core.ScanOnce(now.AddSeconds(13));
             Check("watch complete config refreshed", fresh && core.AppliedVersion > 1 && failed.Failed.Contains(first));
-            Check("watch notification policy", notices.Any(n => n.Kind == "start" && !n.Notify && !n.Silent)
-                && notices.Any(n => n.Kind == "done" && n.Notify && !n.Success && n.Chain == "source.zip"));
+            Check("watch notification policy", notices.All(n => n.Kind != "start")
+                && notices.Any(n => n.Kind == "done" && n.Notify && !n.Success && n.Chain == "source.zip" && n.OutputPath == ""));
             foreach (var path in new[] { local, copied, folder, inner })
                 Check("watch partial output retained " + Path.GetFileName(path), core.LoadState().Outputs.ContainsKey(WatchStateStore.PathKey(path)));
             for (var i = 0; i < 3; i++)
@@ -295,6 +298,213 @@ namespace ArcFlow.Tests
                 host.RequestScan();
                 Check("watch disposed rejects restart", !host.Start() && host.State == WatchHostState.Disposed);
             }
+        }
+
+        private static void WatchNotificationTests(string root)
+        {
+            var dir = WatchFolder(root, "notify-dir");
+            var data = WatchFolder(root, "notify-data");
+            var outDir = WatchFolder(root, "notify-out");
+            var copyDir = WatchFolder(root, "notify-copy");
+            var config = new ConfigSnapshot("", root, WatchIni(dir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=1\r\nwatchNotifyStartup=1\r\n" +
+                "watchNotifyExtractStart=1\r\nwatchNotifyExtractDone=1\r\ntargetDir=" + outDir +
+                "\r\ncopyTo=1\r\ncopyToDir=" + copyDir));
+            Func<ExtractionRequest, ExtractionResult> extract = request =>
+            {
+                var name = Path.GetFileName(request.SourcePath);
+                if (name == "probe-only.zip")
+                {
+                    request.Progress(PipelineProgress.Mark("run-start"));
+                    request.Progress(PipelineProgress.Mark("step-down-start", null, "embedded-extract"));
+                    request.Progress(PipelineProgress.Mark("step-down-done", null, "embedded-extract"));
+                    var failed = new ExtractionResult { Status = "failed" };
+                    failed.Errors.Add(new ExtractionIssue { Path = request.SourcePath, Message = "密码错误或压缩包已加密" });
+                    return failed;
+                }
+                if (name == "cancelled.zip") return new ExtractionResult { Status = "cancelled", Cancelled = true };
+                if (name == "skipped.zip")
+                {
+                    var skipped = new ExtractionResult { Status = "skipped" };
+                    skipped.Skips.Add(new ExtractionIssue { Path = request.SourcePath, Message = "已跳过" });
+                    return skipped;
+                }
+                if (name == "folder.zip")
+                {
+                    request.Progress(PipelineProgress.Mark("run-start"));
+                    request.Progress(PipelineProgress.Mark("extract-start"));
+                    request.Progress(PipelineProgress.Mark("extract-start"));
+                    var folder = WatchFolder(outDir, "folder-out");
+                    File.WriteAllText(Path.Combine(folder, "a.txt"), "x");
+                    var copied = Path.Combine(copyDir, "folder-copied.txt");
+                    File.WriteAllText(copied, "x");
+                    var ok = new ExtractionResult { Status = "ok", Success = true };
+                    ok.LocalOutputs.Add(folder);
+                    ok.Outputs.Add(folder);
+                    ok.Copies.Add(new CopyRecord { Source = folder, Path = copied });
+                    return ok;
+                }
+                if (name == "file.zip")
+                {
+                    request.Progress(PipelineProgress.Mark("extract-start"));
+                    var file = Path.Combine(outDir, "single.txt");
+                    File.WriteAllText(file, "x");
+                    var ok = new ExtractionResult { Status = "ok", Success = true };
+                    ok.LocalOutputs.Add(file);
+                    ok.Outputs.Add(file);
+                    return ok;
+                }
+                if (name == "copyskip.zip")
+                {
+                    request.Progress(PipelineProgress.Mark("extract-start"));
+                    request.Progress(PipelineProgress.Mark("step-down-start", null, "copy-outputs"));
+                    var skipped = new ExtractionResult { Status = "skipped" };
+                    skipped.Skips.Add(new ExtractionIssue { Path = request.SourcePath, Message = "解压结果仍为压缩包，已跳过复制" });
+                    return skipped;
+                }
+                return new ExtractionResult { Status = "failed" };
+            };
+            var core = new WatchServiceCore(config, data, "", extract);
+            var notices = new List<WatchNotification>();
+            core.Notification += notices.Add;
+            var now = DateTime.Now;
+            foreach (var name in new[] { "probe-only.zip", "cancelled.zip", "skipped.zip", "folder.zip", "file.zip", "copyskip.zip" })
+                WatchZip(dir, name);
+            core.ScanOnce(now);
+            Check("watch notify silent while waiting for stability",
+                !notices.Any(n => n.Kind == "start" || n.Kind == "done"));
+            core.ScanOnce(now.AddSeconds(4));
+
+            Check("watch notify no start before actual extraction",
+                !notices.Any(n => n.Kind == "start" && (n.Source.EndsWith("probe-only.zip") ||
+                    n.Source.EndsWith("cancelled.zip") || n.Source.EndsWith("skipped.zip"))));
+            var probeDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source.EndsWith("probe-only.zip"));
+            var cancelledDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source.EndsWith("cancelled.zip"));
+            var skippedDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source.EndsWith("skipped.zip"));
+            Check("watch notify failure/cancel/skip done has no location",
+                probeDone != null && !probeDone.Success && probeDone.OutputPath == "" &&
+                cancelledDone != null && !cancelledDone.Success && cancelledDone.OutputPath == "" &&
+                skippedDone != null && !skippedDone.Success && skippedDone.OutputPath == "");
+            var log = File.ReadAllText(core.Store.LogPath, Encoding.UTF8);
+            Check("watch log start only for real extraction",
+                !log.Contains("开始自动解压: " + Path.Combine(dir, "probe-only.zip")) &&
+                !log.Contains("开始自动解压: " + Path.Combine(dir, "cancelled.zip")) &&
+                log.Contains("开始自动解压: " + Path.Combine(dir, "folder.zip")));
+
+            var folderStarts = notices.Where(n => n.Kind == "start" && n.Source.EndsWith("folder.zip")).ToList();
+            var folderDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source.EndsWith("folder.zip"));
+            var folderCopy = notices.FirstOrDefault(n => n.Kind == "copy" && n.Source.EndsWith("folder.zip"));
+            Check("watch notify start once when extraction starts",
+                folderStarts.Count == 1 && folderStarts[0].Notify && folderStarts[0].Silent && folderDone != null &&
+                notices.IndexOf(folderStarts[0]) < notices.IndexOf(folderDone));
+            Check("watch notify done carries product location",
+                folderDone != null && folderDone.Success && folderDone.Notify &&
+                folderDone.OutputPath == Path.Combine(outDir, "folder-out"));
+            Check("watch notify copy carries copy location",
+                folderCopy != null && folderCopy.Success && folderCopy.Notify &&
+                folderCopy.OutputPath == Path.Combine(copyDir, "folder-copied.txt"));
+            var fileDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source.EndsWith("file.zip"));
+            Check("watch notify single file product location",
+                fileDone != null && fileDone.Success && fileDone.OutputPath == Path.Combine(outDir, "single.txt")
+                && !notices.Any(n => n.Kind == "copy" && n.Source.EndsWith("file.zip")));
+            var copySkip = notices.FirstOrDefault(n => n.Kind == "copy" && n.Source.EndsWith("copyskip.zip"));
+            var copySkipDone = notices.FirstOrDefault(n => n.Kind == "done" && n.Source.EndsWith("copyskip.zip"));
+            Check("watch notify failed copy keeps task-list fallback",
+                copySkip != null && !copySkip.Success && copySkip.OutputPath == "" &&
+                copySkipDone != null && !copySkipDone.Success && copySkipDone.OutputPath == "");
+
+            var toggleDir = WatchFolder(root, "notify-toggle");
+            var toggleData = WatchFolder(root, "notify-toggle-data");
+            var toggleOut = WatchFolder(root, "notify-toggle-out");
+            var toggleConfig = new ConfigSnapshot("", root, WatchIni(toggleDir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=1\r\nwatchNotifyExtractStart=0\r\n" +
+                "watchNotifyExtractDone=0\r\ntargetDir=" + toggleOut));
+            var toggleNotices = new List<WatchNotification>();
+            var toggleCore = new WatchServiceCore(toggleConfig, toggleData, "", request =>
+            {
+                request.Progress(PipelineProgress.Mark("extract-start"));
+                var file = Path.Combine(toggleOut, "toggled.txt");
+                File.WriteAllText(file, "x");
+                var ok = new ExtractionResult { Status = "ok", Success = true };
+                ok.LocalOutputs.Add(file);
+                ok.Outputs.Add(file);
+                return ok;
+            });
+            toggleCore.Notification += toggleNotices.Add;
+            WatchZip(toggleDir, "toggle.zip");
+            toggleCore.ScanOnce(now);
+            toggleCore.ScanOnce(now.AddSeconds(4));
+            Check("watch notify switches still gate start and done",
+                toggleNotices.Any(n => n.Kind == "start" && !n.Notify) &&
+                toggleNotices.Any(n => n.Kind == "done" && !n.Notify && n.OutputPath == Path.Combine(toggleOut, "toggled.txt")));
+
+            var mutedDir = WatchFolder(root, "notify-muted");
+            var mutedData = WatchFolder(root, "notify-muted-data");
+            var mutedOut = WatchFolder(root, "notify-muted-out");
+            var mutedConfig = new ConfigSnapshot("", root, WatchIni(mutedDir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=0\r\nwatchNotifyExtractStart=1\r\n" +
+                "watchNotifyExtractDone=1\r\ntargetDir=" + mutedOut));
+            var mutedNotices = new List<WatchNotification>();
+            var mutedCore = new WatchServiceCore(mutedConfig, mutedData, "", request =>
+            {
+                request.Progress(PipelineProgress.Mark("extract-start"));
+                var file = Path.Combine(mutedOut, "muted.txt");
+                File.WriteAllText(file, "x");
+                var ok = new ExtractionResult { Status = "ok", Success = true };
+                ok.LocalOutputs.Add(file);
+                ok.Outputs.Add(file);
+                return ok;
+            });
+            mutedCore.Notification += mutedNotices.Add;
+            WatchZip(mutedDir, "muted.zip");
+            mutedCore.ScanOnce(now);
+            mutedCore.ScanOnce(now.AddSeconds(4));
+            Check("watch master notify switch gates all",
+                mutedNotices.Any(n => n.Kind == "start" && !n.Notify) &&
+                mutedNotices.Any(n => n.Kind == "done" && !n.Notify));
+        }
+
+        private static void WatchClickPlanTests(string root)
+        {
+            var dir = WatchFolder(root, "click");
+            var file = Path.Combine(dir, "single.txt");
+            File.WriteAllText(file, "x");
+            var folder = WatchFolder(dir, "folder");
+            var missing = Path.Combine(dir, "missing.txt");
+            var dirPlan = WatchNotificationClick.Resolve("done", true, folder);
+            Check("watch click done folder opens location",
+                dirPlan.Action == "location" && dirPlan.Folder == folder && dirPlan.SelectFile == "");
+            var filePlan = WatchNotificationClick.Resolve("done", true, file);
+            Check("watch click done file selects file",
+                filePlan.Action == "location" && filePlan.Folder == dir && filePlan.SelectFile == file);
+            var copyPlan = WatchNotificationClick.Resolve("copy", true, file);
+            Check("watch click copy success opens copy location",
+                copyPlan.Action == "location" && copyPlan.Folder == dir && copyPlan.SelectFile == file);
+            var failure = WatchNotificationClick.Resolve("done", false, folder);
+            Check("watch click failure falls back to task list",
+                failure.Action == "task-list" && failure.Folder == "" && failure.SelectFile == "");
+            Check("watch click other kinds and missing paths fall back",
+                WatchNotificationClick.Resolve("start", true, file).Action == "task-list" &&
+                WatchNotificationClick.Resolve("startup", true, file).Action == "task-list" &&
+                WatchNotificationClick.Resolve("prompt", true, file).Action == "task-list" &&
+                WatchNotificationClick.Resolve("copy", false, file).Action == "task-list" &&
+                WatchNotificationClick.Resolve("done", true, missing).Action == "task-list" &&
+                WatchNotificationClick.Resolve("done", true, "").Action == "task-list" &&
+                WatchNotificationClick.Resolve((WatchNotification)null).Action == "task-list");
+            var injected = WatchNotificationClick.Resolve("done", true, @"X:\product\a.txt", p => false, p => p == @"X:\product\a.txt");
+            Check("watch click injected existence",
+                injected.Action == "location" && injected.Folder == @"X:\product" && injected.SelectFile == @"X:\product\a.txt");
+            var state = new WatchBalloonClickState();
+            state.OnShown(new WatchNotification { Kind = "done", Success = true, OutputPath = file });
+            var first = state.ResolveClick();
+            state.OnShown(new WatchNotification { Kind = "done", Success = true, OutputPath = folder });
+            var second = state.ResolveClick();
+            state.OnShown(null);
+            var cleared = state.ResolveClick();
+            Check("watch click follows most recent shown notification",
+                first.SelectFile == file && second.Folder == folder && second.SelectFile == "" && cleared.Action == "task-list");
+            var notice = new WatchNotification { Kind = "done", Success = true, OutputPath = file };
+            Check("watch click resolves notification directly", WatchNotificationClick.Resolve(notice).SelectFile == file);
         }
     }
 }

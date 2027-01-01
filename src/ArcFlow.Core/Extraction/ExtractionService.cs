@@ -187,6 +187,14 @@ namespace ArcFlow.Core.Extraction
 
         internal void Check() { OutputCommit.Check(IsCancelled); }
 
+        internal void NotifyExtractStart(ExtractionFrameContext frame)
+        {
+            var publish = Request.Progress;
+            if (publish == null) return;
+            try { publish(PipelineProgress.Mark("extract-start", frame)); }
+            catch { /* 进度观察者不能中断真实解压。 */ }
+        }
+
         internal void FailFrame(ExtractionFrameContext frame, string reason)
         {
             frame.Stop = true;
@@ -889,6 +897,8 @@ namespace ArcFlow.Core.Extraction
             }
             var args = "x" + input + " -aou -o" + PathUtil.QuoteArg(frame.TmpDir) + options;
             foreach (var pattern in ctx.Rules) args += " " + PathUtil.QuoteArg("-xr!" + pattern);
+            ctx.Check();
+            ctx.NotifyExtractStart(frame);
             var result = Invoke(ctx, exe, args);
             frame.ExitCode = result.ExitCode;
             if (!frame.IsNested) ctx.Result.EngineExitCode = result.ExitCode;

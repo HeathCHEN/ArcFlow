@@ -22,6 +22,7 @@ namespace ArcFlow.Tests
             internal readonly List<string> Calls = new List<string>();
             internal readonly ExtractionRequest Request;
             internal Action<string> Write;
+            internal Action<string> EngineBegin;
             internal int Attempts;
             internal bool CancelExtract;
             internal int Code;
@@ -47,6 +48,7 @@ namespace ArcFlow.Tests
             internal SevenZipRunResult Engine(string exe, string args, Func<bool> cancel)
             {
                 Calls.Add(args);
+                if (EngineBegin != null) EngineBegin(args);
                 var result = new SevenZipRunResult { Started = true, ExitCode = 0 };
                 if (!args.StartsWith("x ", StringComparison.Ordinal)) { result.Output = Listing; return result; }
                 Attempts++;
@@ -120,6 +122,35 @@ namespace ArcFlow.Tests
             cancelled.Request.Cancel = () => true;
             result = cancelled.Execute();
             Check("X cancelled before lock", result.Cancelled && cancelled.Calls.Count == 2);
+
+            var progressFixture = new ExtractionFixture();
+            var trace = new List<string>();
+            progressFixture.Request.Progress = p => trace.Add("event:" + p.EventName + ":" + p.StepId);
+            progressFixture.EngineBegin = args => trace.Add("engine:" + args.Split(' ')[0]);
+            var progressResult = progressFixture.Execute();
+            var xIndex = trace.IndexOf("engine:x");
+            var startIndex = trace.IndexOf("event:extract-start:");
+            Check("X extract-start only immediately before real x invocation",
+                progressResult.Success && trace.Contains("engine:l") && xIndex > 0 && startIndex == xIndex - 1
+                && trace.Count(t => t == "event:extract-start:") == 1,
+                string.Join("|", trace.ToArray()));
+            var missingEngine = new ExtractionFixture();
+            var missingEvents = new List<string>();
+            missingEngine.Request.Progress = p => missingEvents.Add(p.EventName);
+            missingEngine.Request.SevenZipExe = Path.Combine(missingEngine.Root, "missing-7z.exe");
+            var missingResult = missingEngine.Execute();
+            Check("X no extract-start when engine is missing",
+                !missingResult.Success && !missingEvents.Contains("extract-start"));
+            var probeCancel = new ExtractionFixture();
+            var probeEvents = new List<string>();
+            var cancelProbe = false;
+            probeCancel.Request.Progress = p => probeEvents.Add(p.EventName);
+            probeCancel.Request.Cancel = () => cancelProbe;
+            probeCancel.EngineBegin = args => { if (args.StartsWith("l ", StringComparison.Ordinal)) cancelProbe = true; };
+            var probeCancelResult = probeCancel.Execute();
+            Check("X no extract-start when cancelled during probe",
+                probeCancelResult.Cancelled && !probeEvents.Contains("extract-start") &&
+                probeCancel.Calls.All(a => !a.StartsWith("x ", StringComparison.Ordinal)));
             Eq("X non-retryable CLI error", AttemptKind.Failed, SevenZipRunner.Classify(new SevenZipRunResult { Started = true, ExitCode = 7 }));
             Eq("X unavailable engine", AttemptKind.Failed, SevenZipRunner.Classify(new SevenZipRunResult()));
             Eq("X interrupt exit code", AttemptKind.Cancelled, SevenZipRunner.Classify(new SevenZipRunResult { Started = true, ExitCode = 255 }));
