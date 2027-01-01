@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Watch
@@ -37,8 +38,26 @@ namespace ArcFlow.Core.Watch
     /// </summary>
     public sealed partial class WatchStateStore
     {
+        public const long DefaultLogMaxBytes = 2 * 1024 * 1024;
+        public const int DefaultLogArchiveKeep = 3;
+        public const double DefaultLogThrottleSeconds = 60;
+        public const long DefaultLegacyLogTailBytes = 16 * 1024 * 1024;
+        private const int LogThrottleMapLimit = 256;
+
         public readonly string DataDir;
         public readonly List<string> WatchDirs;
+        public long LogMaxBytes = DefaultLogMaxBytes;
+        public int LogArchiveKeep = DefaultLogArchiveKeep;
+        public double LogThrottleSeconds = DefaultLogThrottleSeconds;
+        public long LegacyLogTailBytes = DefaultLegacyLogTailBytes;
+        private readonly object logGate = new object();
+        private readonly Dictionary<string, LogRepeatInfo> logRepeats = new Dictionary<string, LogRepeatInfo>(StringComparer.Ordinal);
+
+        private sealed class LogRepeatInfo
+        {
+            public DateTime LastWriteUtc;
+            public long Suppressed;
+        }
 
         public WatchStateStore(string dataDir = null, IEnumerable<string> watchDirs = null)
         {
@@ -97,6 +116,16 @@ namespace ArcFlow.Core.Watch
             if (string.IsNullOrEmpty(path)) return false;
             var suffix = InProgressSuffix();
             return path.Length > suffix.Length && path.EndsWith(suffix, StringComparison.Ordinal);
+        }
+
+        public static bool IsArcFlowStagingName(string name)
+        {
+            return OutputCommit.IsTemporaryName(name);
+        }
+
+        public static bool IsArcFlowStagingPath(string path)
+        {
+            return OutputCommit.IsTemporaryPath(path);
         }
 
         public static string StripInProgressSuffix(string path)
@@ -249,7 +278,7 @@ namespace ArcFlow.Core.Watch
             var records = new List<WatchRecord>();
             if (!File.Exists(LogPath)) return records;
             string text;
-            try { text = File.ReadAllText(LogPath, new UTF8Encoding(false)); }
+            try { text = ReadLegacyLogText(); }
             catch { return records; }
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
             var started = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -323,6 +352,43 @@ namespace ArcFlow.Core.Watch
                 });
             }
             return records;
+        }
+
+        private string ReadLegacyLogText()
+        {
+            var encoding = new UTF8Encoding(false);
+            using (var stream = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var limit = LegacyLogTailBytes;
+                if (limit > 0 && stream.Length > limit)
+                {
+                    var tail = (int)Math.Min(limit, int.MaxValue);
+                    stream.Seek(stream.Length - tail, SeekOrigin.Begin);
+                    var buffer = new byte[tail];
+                    var total = 0;
+                    while (total < buffer.Length)
+                    {
+                        var read = stream.Read(buffer, total, buffer.Length - total);
+                        if (read <= 0) break;
+                        total += read;
+                    }
+                    // 超大历史日志只读取尾部并丢弃起始残行，避免迁移时整文件载入内存。
+                    var start = 0;
+                    while (start < total && buffer[start] != (byte)'\n') start++;
+                    if (start < total) start++;
+                    return encoding.GetString(buffer, start, total - start);
+                }
+                var length = (int)Math.Min(stream.Length, int.MaxValue);
+                var all = new byte[length];
+                var count = 0;
+                while (count < all.Length)
+                {
+                    var read = stream.Read(all, count, all.Length - count);
+                    if (read <= 0) break;
+                    count += read;
+                }
+                return encoding.GetString(all, 0, count);
+            }
         }
 
         public void EnsureRecordsMigrated()
@@ -427,14 +493,58 @@ namespace ArcFlow.Core.Watch
 
         public void Log(string text)
         {
+            text = text ?? "";
+            lock (logGate)
+            {
+                var message = text;
+                if (LogThrottleSeconds > 0 && !IsRecordLogMessage(text))
+                {
+                    LogRepeatInfo repeat;
+                    if (logRepeats.TryGetValue(text, out repeat))
+                    {
+                        if ((DateTime.UtcNow - repeat.LastWriteUtc).TotalSeconds < LogThrottleSeconds)
+                        {
+                            repeat.Suppressed++;
+                            return;
+                        }
+                        if (repeat.Suppressed > 0)
+                            message = text + "（已抑制 " + repeat.Suppressed + " 次重复）";
+                        repeat.LastWriteUtc = DateTime.UtcNow;
+                        repeat.Suppressed = 0;
+                    }
+                    else
+                    {
+                        if (logRepeats.Count >= LogThrottleMapLimit) logRepeats.Clear();
+                        logRepeats[text] = new LogRepeatInfo { LastWriteUtc = DateTime.UtcNow };
+                    }
+                }
+                WriteLogLineLocked(message);
+            }
+        }
+
+        private static bool IsRecordLogMessage(string text)
+        {
+            return text.StartsWith("开始自动解压", StringComparison.Ordinal)
+                || text.StartsWith("自动解压", StringComparison.Ordinal)
+                || text.StartsWith("跳过加密压缩包", StringComparison.Ordinal)
+                || text.StartsWith("无法读取压缩包", StringComparison.Ordinal)
+                || text.StartsWith("分卷还没到齐", StringComparison.Ordinal)
+                || text.StartsWith("解压时发现分卷未到齐", StringComparison.Ordinal)
+                || text.StartsWith("恢复已登记", StringComparison.Ordinal);
+        }
+
+        private void WriteLogLineLocked(string text)
+        {
             var dir = EnsureDir();
             if (dir == "") return;
-            var line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + (text ?? "") + "\n";
+            var line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + text + "\n";
+            var encoding = new UTF8Encoding(false);
+            if (!EnsureLogCapacityLocked(encoding.GetByteCount(line))) return;
             for (var attempt = 0; attempt < 20; attempt++)
             {
                 try
                 {
-                    File.AppendAllText(LogPath, line, new UTF8Encoding(false));
+                    File.AppendAllText(LogPath, line, encoding);
                     return;
                 }
                 catch
@@ -442,6 +552,60 @@ namespace ArcFlow.Core.Watch
                     if (attempt < 19) System.Threading.Thread.Sleep(25);
                 }
             }
+        }
+
+        private bool EnsureLogCapacityLocked(int incomingBytes)
+        {
+            if (LogMaxBytes <= 0) return true;
+            try
+            {
+                var info = new FileInfo(LogPath);
+                if (!info.Exists || info.Length <= 0) return true;
+                if (info.Length + incomingBytes <= LogMaxBytes) return true;
+                RotateLogLocked();
+                var current = new FileInfo(LogPath);
+                return !current.Exists || current.Length + incomingBytes <= LogMaxBytes;
+            }
+            catch { return false; }
+        }
+
+        private void RotateLogLocked()
+        {
+            if (!File.Exists(LogPath)) return;
+            var dir = Path.GetDirectoryName(LogPath) ?? DataDir;
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var archive = Path.Combine(dir, "watch.log." + stamp);
+            for (var i = 1; File.Exists(archive); i++)
+                archive = Path.Combine(dir, "watch.log." + stamp + "-" + i);
+            File.Move(LogPath, archive);
+            PruneLogArchivesLocked();
+        }
+
+        private void PruneLogArchivesLocked()
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(LogPath) ?? DataDir;
+                var keep = LogArchiveKeep < 0 ? 0 : LogArchiveKeep;
+                var oversizedThreshold = LogMaxBytes > 0 ? LogMaxBytes * 2 : DefaultLogMaxBytes * 2;
+                var archives = new List<string>();
+                foreach (var file in Directory.GetFiles(dir, "watch.log.*"))
+                {
+                    if (!Regex.IsMatch(Path.GetFileName(file), "^watch\\.log\\.\\d{8}-\\d{6}(?:-\\d+)?$")) continue;
+                    long length;
+                    try { length = new FileInfo(file).Length; } catch { continue; }
+                    // 超大历史日志（例如旧版 6.4GB 忙循环产物）单独保留，不参与轮转清理。
+                    if (length > oversizedThreshold) continue;
+                    archives.Add(file);
+                }
+                if (archives.Count <= keep) return;
+                archives.Sort((a, b) => string.CompareOrdinal(b, a));
+                for (var i = keep; i < archives.Count; i++)
+                {
+                    try { File.Delete(archives[i]); } catch { }
+                }
+            }
+            catch { }
         }
 
         public void WritePid()

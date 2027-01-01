@@ -26,8 +26,13 @@ namespace ArcFlow.Core.Watch
         private readonly HashSet<string> dirty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private Thread thread;
         private volatile WatchHostState state;
-        private bool disposed, fullScan, rebuild, degradedMode;
+        private bool disposed, fullScan, rebuild, degradedMode, refreshRequested;
         private EventWaitHandle remoteStop, remoteRefresh, live, stopped;
+
+        private const int FailureBackoffFirstMs = 3000;
+        private const int FailureBackoffSecondMs = 6000;
+        private const int FailureBackoffThirdMs = 12000;
+        private const int FailureBackoffMaxMs = 15000;
 
         public WatchHostState State { get { return state; } }
         public bool Paused { get { return state == WatchHostState.Paused; } }
@@ -106,6 +111,7 @@ namespace ArcFlow.Core.Watch
             {
                 if (!IsRunning || disposed) return;
                 fullScan = true;
+                refreshRequested = true;
                 wake.Set();
             }
         }
@@ -116,6 +122,8 @@ namespace ArcFlow.Core.Watch
             lock (gate)
             {
                 if (state != WatchHostState.Running || fullScan) return;
+                // ArcFlow 自己的输出暂存目录不是下载内容，忽略其事件以免扫描自身产物。
+                if (WatchStateStore.IsArcFlowStagingPath(path)) return;
                 try
                 {
                     if (dirty.Count >= 1024) fullScan = true;
@@ -260,6 +268,7 @@ namespace ArcFlow.Core.Watch
             var wait = registerOwner ? new WaitHandle[] { wake, remoteStop, remoteRefresh } : new WaitHandle[] { wake };
             var poll = DateTime.MinValue;
             var version = AppliedVersion;
+            var failures = 0;
             while (!IsStopping())
             {
                 try
@@ -286,14 +295,40 @@ namespace ArcFlow.Core.Watch
                         if (full || changed.Count != 0) core.Scan(DateTime.Now, full ? null : changed);
                         if (core.RefreshNeeded) { RequestRefresh(); continue; }
                     }
+                    failures = 0;
                 }
                 catch (Exception ex)
                 {
                     store.Log("监视异常：" + ex.Message);
-                    poll = DateTime.UtcNow.AddSeconds(3);
-                    // 配置或状态不可读时，已到期的稳定计时器不能导致忙循环。
-                    if (!IsStopping()) WaitHandle.WaitAny(wait, 3000);
-                    RequestScan();
+                    failures++;
+                    var backoff = FailureBackoffMs(failures);
+                    var deadline = DateTime.UtcNow.AddMilliseconds(backoff);
+                    lock (gate)
+                    {
+                        fullScan = true;
+                        refreshRequested = false;
+                    }
+                    // 配置或状态暂时不可读时按退避周期重试，不自行 Set wake，
+                    // 否则失败的 catch 会立即再次唤醒自己形成忙循环与日志刷屏。
+                    while (!IsStopping())
+                    {
+                        var remaining = (int)Math.Max(0, (deadline - DateTime.UtcNow).TotalMilliseconds);
+                        if (remaining <= 0) break;
+                        var caught = WaitHandle.WaitAny(wait, remaining);
+                        if (caught == 1) break;
+                        if (caught == 2) break;
+                        if (caught == 0)
+                        {
+                            bool retryNow;
+                            lock (gate)
+                            {
+                                retryNow = refreshRequested;
+                                refreshRequested = false;
+                            }
+                            // 等待期间的手动刷新/扫描可立即重试；普通文件事件不打断退避。
+                            if (retryNow) break;
+                        }
+                    }
                     continue;
                 }
                 if (IsStopping()) break;
@@ -306,6 +341,14 @@ namespace ArcFlow.Core.Watch
                 // 合并突发写入；兜底轮询的截止时间与增量事件独立。
                 if (signal == 0 && !IsStopping()) Thread.Sleep(80);
             }
+        }
+
+        private static int FailureBackoffMs(int failures)
+        {
+            if (failures <= 1) return FailureBackoffFirstMs;
+            if (failures == 2) return FailureBackoffSecondMs;
+            if (failures == 3) return FailureBackoffThirdMs;
+            return FailureBackoffMaxMs;
         }
 
         private void CloseWatchers()

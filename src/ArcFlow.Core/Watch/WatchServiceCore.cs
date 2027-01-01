@@ -186,6 +186,7 @@ namespace ArcFlow.Core.Watch
         {
             var result = new WatchScanResult();
             if (!Enabled || Interrupted) return result;
+            scanErrorHits.Clear();
             FlowTrace.EnsureStarted(Config);
             FlowTrace.SetStep("watch-notify-flush", "执行中");
             FlowTrace.SetStep("watch-prune", "执行中");
@@ -222,6 +223,7 @@ namespace ArcFlow.Core.Watch
                         pendingChanged = false;
                     }
                     if (unsaved != null) Flush();
+                    PruneScanErrors();
                     FlowTrace.SetStep("watch-cycle-cleanup", "回溯完成");
                     if (FlowTrace.StatusOf("watch-stable") != "等待")
                         FlowTrace.SetMeta("等待下一次扫描");

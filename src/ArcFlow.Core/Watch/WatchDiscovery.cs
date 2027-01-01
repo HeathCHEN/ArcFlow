@@ -14,6 +14,7 @@ namespace ArcFlow.Core.Watch
         private readonly Dictionary<string, DateTime> due = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly Func<string, string[]> listFiles;
         private readonly Dictionary<string, string> scanErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> scanErrorHits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         internal IEnumerable<string> DueDirectories(DateTime now)
         {
@@ -35,15 +36,30 @@ namespace ArcFlow.Core.Watch
 
         private void ScanError(string path, Exception ex)
         {
+            if (string.IsNullOrEmpty(path) || WatchStateStore.IsArcFlowStagingPath(path)) return;
+            scanErrorHits.Add(path);
             string old;
             if (scanErrors.TryGetValue(path, out old) && old == ex.Message) return;
             scanErrors[path] = ex.Message;
             Store.Log("无法扫描，轮询时重试：" + path + " / " + ex.Message);
         }
 
+        private void PruneScanErrors()
+        {
+            if (scanErrors.Count == 0) return;
+            foreach (var path in scanErrors.Keys.ToArray())
+            {
+                if (scanErrorHits.Contains(path)) continue;
+                try { File.GetAttributes(path); }
+                catch (FileNotFoundException) { scanErrors.Remove(path); }
+                catch (DirectoryNotFoundException) { scanErrors.Remove(path); }
+                catch { }
+            }
+        }
+
         private bool InScope(string dir)
         {
-            if (string.IsNullOrEmpty(dir)) return false;
+            if (string.IsNullOrEmpty(dir) || WatchStateStore.IsArcFlowStagingPath(dir)) return false;
             var key = WatchStateStore.PathKey(dir);
             foreach (var root in WatchDirs)
             {
@@ -73,19 +89,22 @@ namespace ArcFlow.Core.Watch
                 if (!outputs && Interrupted) yield break;
                 var dir = dirs.Pop();
                 if (!visited.Add(dir)) continue;
+                if (WatchStateStore.IsArcFlowStagingPath(dir)) continue;
                 string[] files;
                 try
                 {
                     if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
                     files = listFiles(dir);
                     scanErrors.Remove(dir);
+                    scanErrorHits.Remove(dir);
                 }
                 catch (Exception ex) { ScanError(dir, ex); continue; }
                 if (recursive)
                 {
                     try
                     {
-                        foreach (var sub in Directory.GetDirectories(dir)) dirs.Push(sub);
+                        foreach (var sub in Directory.GetDirectories(dir))
+                            if (!WatchStateStore.IsArcFlowStagingName(Path.GetFileName(sub))) dirs.Push(sub);
                     }
                     catch (Exception ex) { ScanError(dir, ex); }
                 }
@@ -94,7 +113,12 @@ namespace ArcFlow.Core.Watch
                 foreach (var file in files)
                 {
                     if (!outputs && Interrupted) yield break;
-                    try { if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue; }
+                    try
+                    {
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                        scanErrors.Remove(file);
+                        scanErrorHits.Remove(file);
+                    }
                     catch (Exception ex) { ScanError(file, ex); continue; }
                     regular.Add(file);
                 }

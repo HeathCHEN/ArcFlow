@@ -65,6 +65,8 @@ namespace ArcFlow.Core.Extraction
     internal static class OutputCommit
     {
         internal const int Limit = 1000;
+        internal const string TemporaryNamePrefix = "ArcFlow-";
+        internal const int TemporaryNameHexLength = 16;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
         private static extern bool CreateDirectoryW(string path, IntPtr security);
@@ -139,7 +141,35 @@ namespace ArcFlow.Core.Extraction
 
         internal static string Temporary(string parent)
         {
-            return Reserve(Path.Combine(parent, "ArcFlow-" + Guid.NewGuid().ToString("N").Substring(0, 16)), false);
+            return Reserve(Path.Combine(parent, TemporaryNamePrefix + Guid.NewGuid().ToString("N").Substring(0, TemporaryNameHexLength)), false);
+        }
+
+        internal static bool IsTemporaryName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            if (name.Length != TemporaryNamePrefix.Length + TemporaryNameHexLength) return false;
+            if (!name.StartsWith(TemporaryNamePrefix, StringComparison.OrdinalIgnoreCase)) return false;
+            for (var i = TemporaryNamePrefix.Length; i < name.Length; i++)
+            {
+                var c = name[i];
+                if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) continue;
+                return false;
+            }
+            return true;
+        }
+
+        internal static bool IsTemporaryPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string full;
+            try { full = Path.GetFullPath(path); }
+            catch { full = path; }
+            var root = "";
+            try { root = Path.GetPathRoot(full) ?? ""; } catch { }
+            var rest = full.Length > root.Length ? full.Substring(root.Length) : full;
+            foreach (var segment in rest.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries))
+                if (IsTemporaryName(segment)) return true;
+            return false;
         }
 
         // Only the caller that successfully reserved a private staging directory may clean it.
