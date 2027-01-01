@@ -17,6 +17,8 @@ namespace ArcFlow.Core.Execution
         public string Options = "";
         public IList<string> Primary = new List<string>();
         public IList<string> Extra = new List<string>();
+        // 目录名等非缓存候选：在密码库候选与字典候选之后按顺序尝试，不写入 ProbeCache。
+        public IList<string> Tail = new List<string>();
         public EngineRun Run = SevenZipRunner.RunEngine;
         public Func<bool> Cancel;
         public Action<string> AddStep;
@@ -126,7 +128,19 @@ namespace ArcFlow.Core.Execution
                     IsDictionary = false, Ordinal = i + 1
                 });
 
-            var extraJobs = new List<JobSpec>();
+            var tailJobs = new List<JobSpec>();
+            var tailOrdinal = primaryJobs.Count + extra.Count;
+            foreach (var candidate in request.Tail ?? new List<string>())
+            {
+                if (string.IsNullOrEmpty(candidate) || !seen.Add(candidate)) continue;
+                tailOrdinal++;
+                tailJobs.Add(new JobSpec
+                {
+                    Candidate = candidate, Hash = ProbeCacheStore.Hash64(candidate),
+                    IsDictionary = false, Ordinal = tailOrdinal
+                });
+            }
+            var total = primaryJobs.Count + extra.Count + tailJobs.Count;
             var skipped = 0;
             ProbeCacheData cache = null;
             if (request.UseProbeCache && extra.Count > 0)
@@ -138,25 +152,7 @@ namespace ArcFlow.Core.Execution
                 }
                 catch { cache = null; }
             }
-            var extraOrdinal = primaryJobs.Count;
-            foreach (var candidate in extra)
-            {
-                extraOrdinal++;
-                var hash = ProbeCacheStore.Hash64(candidate);
-                if (cache != null && ProbeCacheStore.Has(cache, hash))
-                {
-                    skipped++;
-                    continue;
-                }
-                extraJobs.Add(new JobSpec
-                {
-                    Candidate = candidate, Hash = hash, IsDictionary = true, Ordinal = extraOrdinal
-                });
-            }
-            var total = primaryJobs.Count + extra.Count;
             result.Skipped = skipped;
-            if (skipped > 0 && request.AddStep != null)
-                request.AddStep("密码续跑: 跳过 " + skipped + " 个试过的密码");
             if (total == 0)
             {
                 if (cache != null) { try { ProbeCacheStore.Flush(cache); } catch { } }
@@ -172,6 +168,27 @@ namespace ArcFlow.Core.Execution
             var limit = Math.Max(1, Math.Min(request.MaxThreads, Math.Max(1, total)));
             var primaryIndex = 0;
             var extraIndex = 0;
+            var extraDone = extra.Count == 0;
+            var tailIndex = 0;
+            Func<JobSpec> nextExtra = () =>
+            {
+                while (extraIndex < extra.Count)
+                {
+                    var candidate = extra[extraIndex++];
+                    var hash = ProbeCacheStore.Hash64(candidate);
+                    if (cache != null && ProbeCacheStore.Has(cache, hash))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    return new JobSpec
+                    {
+                        Candidate = candidate, Hash = hash, IsDictionary = true,
+                        Ordinal = primaryJobs.Count + extraIndex
+                    };
+                }
+                return null;
+            };
             var active = new List<ActiveJob>();
             try
             {
@@ -190,15 +207,24 @@ namespace ArcFlow.Core.Execution
                         while (active.Count < limit && primaryIndex < primaryJobs.Count)
                             StartJob(request, state, primaryJobs[primaryIndex++], active);
                     }
-                    else if (active.Count == 0 && extraIndex < extraJobs.Count)
+                    else if (active.Count == 0 && !extraDone)
                     {
-                        while (active.Count < limit && extraIndex < extraJobs.Count)
-                            StartJob(request, state, extraJobs[extraIndex++], active);
+                        while (active.Count < limit)
+                        {
+                            var job = nextExtra();
+                            if (job == null) { extraDone = true; break; }
+                            StartJob(request, state, job, active);
+                        }
+                    }
+                    else if (active.Count == 0 && extraDone && tailIndex < tailJobs.Count)
+                    {
+                        while (active.Count < limit && tailIndex < tailJobs.Count)
+                            StartJob(request, state, tailJobs[tailIndex++], active);
                     }
 
                     if (active.Count == 0)
                     {
-                        if (primaryIndex >= primaryJobs.Count && extraIndex >= extraJobs.Count) break;
+                        if (primaryIndex >= primaryJobs.Count && extraDone && tailIndex >= tailJobs.Count) break;
                         continue;
                     }
 
@@ -273,6 +299,9 @@ namespace ArcFlow.Core.Execution
             }
 
             result.Tried = completed;
+            result.Skipped = skipped;
+            if (skipped > 0 && request.AddStep != null)
+                request.AddStep("密码续跑: 跳过 " + skipped + " 个试过的密码");
             if (state.Cancelled || (request.Cancel != null && request.Cancel()))
             {
                 result.Cancelled = true;
@@ -281,7 +310,9 @@ namespace ArcFlow.Core.Execution
             }
             if (faulted && result.Password == "" && !result.Continue)
             {
-                var serial = RunSerial(request, primaryJobs, state);
+                var serialJobs = new List<JobSpec>(primaryJobs);
+                serialJobs.AddRange(tailJobs);
+                var serial = RunSerial(request, serialJobs, state);
                 serial.Skipped = skipped;
                 return serial;
             }

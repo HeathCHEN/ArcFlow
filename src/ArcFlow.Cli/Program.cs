@@ -69,6 +69,9 @@ namespace ArcFlow.Cli
         [STAThread]
         private static int Main(string[] args)
         {
+            // 旧版 --sz-vault-probe 兼容：外部 UNC 密码库只读探测子进程，只回写状态。
+            if (args.Length > 0 && args[0] == "--sz-vault-probe")
+                return RunVaultProbe(args);
             if (args.Length == 0 || (args.Length == 1 && (args[0] == "--settings" || args[0] == "--standalone")))
                 return LaunchSettings("--standalone");
             if (args.Length == 1 && args[0] == "--task-list") return LaunchSettings("--task-list");
@@ -93,8 +96,15 @@ namespace ArcFlow.Cli
                         if (cli.CodePage == 0 && !ChooseCodePage(cli)) return 1;
                         break;
                 }
-                var config = ConfigService.Open(PathUtil.ConfigPath(AppDir),
-                    new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision)).Snapshot();
+                var options = new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision);
+                var configService = ConfigService.Open(PathUtil.ConfigPath(AppDir), options);
+                var repair = PasswordLibraryStore.RepairPasswordDatabase(configService.ConfigPath, AppDir);
+                if (repair.Repaired)
+                {
+                    configService = ConfigService.Open(configService.ConfigPath, options);
+                    WriteStderr("ArcFlow: 已自动修复密码库，原文件已备份为 " + Path.GetFileName(repair.BackupPath) + "。\n");
+                }
+                var config = configService.Snapshot();
                 switch (cli.Command)
                 {
                     case "detect": return RunDetect(cli, config);
@@ -120,6 +130,26 @@ namespace ArcFlow.Cli
                 WriteStderr("ArcFlow: " + ex.Message + "\n");
                 return 1;
             }
+        }
+
+        private static int RunVaultProbe(string[] args)
+        {
+            var probePath = "";
+            var probeOut = "";
+            foreach (var arg in args)
+            {
+                if (arg.StartsWith("--sz-vault-path=", StringComparison.Ordinal))
+                    probePath = arg.Substring("--sz-vault-path=".Length);
+                else if (arg.StartsWith("--sz-vault-probe-out=", StringComparison.Ordinal))
+                    probeOut = arg.Substring("--sz-vault-probe-out=".Length);
+            }
+            var status = PasswordExternalProbe.ReadStatusForChild(probePath);
+            if (probeOut != "")
+            {
+                try { File.WriteAllText(probeOut, status, new UTF8Encoding(false)); }
+                catch { }
+            }
+            return status == "ok" ? 0 : 1;
         }
 
         private static int Invalid(string message)

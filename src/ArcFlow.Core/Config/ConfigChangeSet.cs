@@ -48,12 +48,8 @@ namespace ArcFlow.Core.Config
                 if (items.Count == 0) doc.Set(section, "1", "");
                 if (section.Equals("watchDirs", StringComparison.OrdinalIgnoreCase))
                     doc.Delete("set", "watchDir");
-                if (section.Equals("passFiles", StringComparison.OrdinalIgnoreCase))
-                {
-                    // An explicitly cleared list must not be repopulated on the next open.
-                    doc.Delete("set", "vaultPath");
-                    doc.Delete("set", "passDictFile");
-                }
+                // passFiles 的迁移/清理由保存流程调用 SetVaultLocation 与显式清空 passDictFile 完成，
+                // 这里不删除 vaultPath，保留 vaultPath 与 [passFiles] 独立配置（item 524）。
             });
             return this;
         }

@@ -194,6 +194,7 @@ namespace ArcFlow.Core.Extraction
         // the injected execution delegate and the batch-owned recycle plan.
         public readonly SevenZipRunner Runner = new SevenZipRunner();
         public PasswordSession Passwords;
+        internal PasswordMaintenance Maintenance;
         public readonly HashSet<string> KeepOutputNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public readonly List<string> PendingDeleteSources = new List<string>();
         internal EngineRun Run = SevenZipRunner.RunEngine;
@@ -319,6 +320,15 @@ namespace ArcFlow.Core.Extraction
             {
                 AddStep("密码回写回调失败：" + ex.Message);
             }
+            try
+            {
+                if (Maintenance != null)
+                {
+                    Maintenance.RecordSuccess(password, source ?? "");
+                    if (!string.IsNullOrEmpty(Maintenance.LastWarning)) AddStep(Maintenance.LastWarning);
+                }
+            }
+            catch { }
             return password;
         }
 
@@ -1347,6 +1357,7 @@ namespace ArcFlow.Core.Extraction
                     Options = options,
                     Primary = ctx.Passwords.PrimaryCandidates,
                     Extra = ctx.Passwords.ExtraCandidates,
+                    Tail = DirectoryPasswordCandidates(ctx.Config, frame.Archive),
                     Run = ctx.Run,
                     Cancel = ctx.IsCancelled,
                     AddStep = step => ctx.AddStep(step),
@@ -1575,6 +1586,26 @@ namespace ArcFlow.Core.Extraction
             frame.ExtractSucceeded = true;
             frame.ExtractedPassword = password;
             ctx.AddStep("[0] 解压 <--> " + frame.DisplayPath);
+        }
+
+        internal static IList<string> DirectoryPasswordCandidates(ConfigSnapshot config, string archive)
+        {
+            var result = new List<string>();
+            if (config == null || string.IsNullOrEmpty(archive)) return result;
+            var raw = (config.Get("set", "addDir2Pass", "") ?? "").Trim().ToLowerInvariant();
+            if (raw != "1" && raw != "true" && raw != "on") return result;
+            try
+            {
+                var full = Path.GetFullPath(archive);
+                var dir = Path.GetDirectoryName(full);
+                if (string.IsNullOrEmpty(dir)) return result;
+                dir = dir.TrimEnd('\\', '/');
+                if (dir.Length == 0 || dir.EndsWith(":", StringComparison.Ordinal)) return result;
+                var name = Path.GetFileName(dir);
+                if (!string.IsNullOrEmpty(name)) result.Add(name);
+            }
+            catch { }
+            return result;
         }
 
         private static void OutputRulesDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)

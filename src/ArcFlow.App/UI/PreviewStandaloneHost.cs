@@ -7,7 +7,9 @@ using System.Linq;
 using System.Threading;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Flow;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Preview;
 
 namespace ArcFlow.Settings
@@ -176,6 +178,7 @@ namespace ArcFlow.Settings
             var options = new PreviewProjectionOptions(config);
             projector = new PreviewProjector(options);
             engine = new PreviewEngine(config, password, codePage, Cancelled, Path.GetTempPath(), null, options);
+            engine.VaultUnlock = PromptVaultUnlock;
             engine.Workspace.Reap(DateTime.UtcNow);
             Emit("password", "1", "0", "0", Localization.T("正在读取目录，可取消自动尝试。"));
             var listing = engine.Load(path, false, false);
@@ -300,6 +303,56 @@ namespace ArcFlow.Settings
                 hint += " " + Localization.Format("已应用改名：{1}", text);
             }
             return hint;
+        }
+
+        private VaultCredential PromptVaultUnlock(VaultUnlockRequest request)
+        {
+            if (Cancelled()) return null;
+            VaultCredential result = null;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    using (var form = new System.Windows.Forms.Form
+                    {
+                        Text = "ArcFlow - 解锁密码库", Width = 420, Height = 220,
+                        StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen,
+                        FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog,
+                        MaximizeBox = false, MinimizeBox = false, TopMost = true
+                    })
+                    {
+                        var label = new System.Windows.Forms.Label
+                        {
+                            Text = "解锁后，ArcFlow 会尝试密码库中的记录。取消可跳过密码库。",
+                            Left = 16, Top = 16, Width = 372, Height = 40
+                        };
+                        var input = new System.Windows.Forms.TextBox
+                        {
+                            Left = 16, Top = 62, Width = 372, UseSystemPasswordChar = true, MaxLength = 256
+                        };
+                        var ok = new System.Windows.Forms.Button { Text = "解锁", Left = 230, Top = 112, Width = 76, DialogResult = System.Windows.Forms.DialogResult.OK };
+                        var cancel = new System.Windows.Forms.Button { Text = "取消", Left = 312, Top = 112, Width = 76, DialogResult = System.Windows.Forms.DialogResult.Cancel };
+                        form.Controls.Add(label);
+                        form.Controls.Add(input);
+                        form.Controls.Add(ok);
+                        form.Controls.Add(cancel);
+                        form.AcceptButton = ok;
+                        form.CancelButton = cancel;
+                        form.Shown += (s, e) => { input.Focus(); };
+                        if (form.ShowDialog() == System.Windows.Forms.DialogResult.OK && input.Text.Length > 0)
+                        {
+                            try { result = PasswordVault.Unlock(request.Vault, input.Text); }
+                            catch { result = null; }
+                        }
+                    }
+                }
+                catch { result = null; }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+            thread.Join();
+            return result;
         }
 
         private void AutoExpand(IEnumerable<PreviewItem> items)

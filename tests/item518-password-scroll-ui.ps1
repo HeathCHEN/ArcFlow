@@ -1,6 +1,7 @@
-﻿# item 518 UI regression: external read-only password library stays scrollable (scrollbar
-# thumb drag, wheel scrolling and inner->outer page wheel handoff) while editing stays
-# disabled; internal editable library keeps edit buttons enabled and scrollable.
+﻿# item 518 UI regression: external password library stays scrollable (scrollbar
+# thumb drag, wheel scrolling and inner->outer page wheel handoff); external main file
+# is writable again per legacy owner decision, so edit/add/protection controls stay
+# enabled while the list remains scrollable; internal editable library keeps working.
 param(
     [string]$Artifacts = '',
     [switch]$KeepTemp
@@ -229,7 +230,7 @@ try {
     [Environment]::SetEnvironmentVariable('ARCFLOW_DISABLE_LEGACY_DISCOVERY', '1')
     Close-LeftoverTestWindows
 
-    # External plain-text password file (read-only mode).
+    # External plain-text password file (writable, legacy behavior restored).
     $passFile = Join-Path $tmp 'external-passwords.txt'
     $lines = New-Object System.Collections.Generic.List[string]
     for ($i = 1; $i -le 28; $i++) { $lines.Add(('SynthPass{0:D2}' -f $i)) }
@@ -238,21 +239,21 @@ try {
     $app = New-TestApp 'app-external' ("`r`n[passFiles]`r`n1=$passFile`r`n")
     $session = Start-Settings $app
     $list = Wait-PasswordList $session 28 'SynthPass01'
-    Check 'readonly external list shows 28 passwords' ($list -ne $null)
+    Check 'external list shows 28 passwords' ($list -ne $null)
     $listRect = $list.Current.BoundingRectangle
     $listState = Get-ListState $list
-    Check 'readonly external list is enabled and scrollable' ($list.Current.IsEnabled -and $listState.Supported -and $listState.Scrollable -and $listState.ViewSize -gt 1 -and $listState.ViewSize -lt 100) (Get-Desc $list + ' ' + $listState.Percent + '/' + $listState.ViewSize)
+    Check 'external list is enabled and scrollable' ($list.Current.IsEnabled -and $listState.Supported -and $listState.Scrollable -and $listState.ViewSize -gt 1 -and $listState.ViewSize -lt 100) (Get-Desc $list + ' ' + $listState.Percent + '/' + $listState.ViewSize)
     $editButtons = Find-AllControls $list ([System.Windows.Automation.ControlType]::Button) '修改密码'
     $deleteButtons = Find-AllControls $list ([System.Windows.Automation.ControlType]::Button) '删除密码'
-    $editDisabled = $editButtons.Count -gt 0
-    foreach ($b in $editButtons) { if ($b.Current.IsEnabled) { $editDisabled = $false } }
-    $deleteDisabled = $deleteButtons.Count -gt 0
-    foreach ($b in $deleteButtons) { if ($b.Current.IsEnabled) { $deleteDisabled = $false } }
-    Check 'readonly external row edit/delete buttons stay disabled' ($editDisabled -and $deleteDisabled)
-    Check 'readonly external add/import/category buttons disabled, export enabled' (
-        !(Find-Control $session.Window ([System.Windows.Automation.ControlType]::Button) '新增密码').Current.IsEnabled -and
-        !(Find-Control $session.Window ([System.Windows.Automation.ControlType]::Button) '导入密码').Current.IsEnabled -and
-        !(Find-Control $session.Window ([System.Windows.Automation.ControlType]::CheckBox) '密码库保护').Current.IsEnabled -and
+    $editEnabled = $editButtons.Count -gt 0
+    foreach ($b in $editButtons) { if (!$b.Current.IsEnabled) { $editEnabled = $false } }
+    $deleteEnabled = $deleteButtons.Count -gt 0
+    foreach ($b in $deleteButtons) { if (!$b.Current.IsEnabled) { $deleteEnabled = $false } }
+    Check 'external row edit/delete buttons stay enabled' ($editEnabled -and $deleteEnabled)
+    Check 'external add/import/protection/export buttons enabled' (
+        (Find-Control $session.Window ([System.Windows.Automation.ControlType]::Button) '新增密码').Current.IsEnabled -and
+        (Find-Control $session.Window ([System.Windows.Automation.ControlType]::Button) '导入密码').Current.IsEnabled -and
+        (Find-Control $session.Window ([System.Windows.Automation.ControlType]::CheckBox) '密码库保护').Current.IsEnabled -and
         (Find-Control $session.Window ([System.Windows.Automation.ControlType]::Button) '导出密码').Current.IsEnabled)
 
     $outerBefore = Get-OuterBar $session.Window $listRect
@@ -264,7 +265,7 @@ try {
     $sx = [int]($listRect.X + $listRect.Width - 6)
     Drag-Point $sx ([int]($listRect.Y + 40)) $sx ([int]($listRect.Y + 160))
     $listAfterDrag = Get-ListState $list
-    Check 'readonly external list scrollbar drag changes offset' ($listAfterDrag.Percent -gt $listStart + 3)
+    Check 'external list scrollbar drag changes offset' ($listAfterDrag.Percent -gt $listStart + 3)
         ('before=' + $listStart.ToString('N1') + ' after=' + $listAfterDrag.Percent.ToString('N1'))
     $outerAfterDrag = (Get-OuterBar $session.Window $listRect).Value
     Check 'list scrollbar drag leaves outer page offset unchanged' ([Math]::Abs($outerAfterDrag - $outerStart) -lt 2)
@@ -335,13 +336,13 @@ try {
     Check 'outer page scrollbar drag changes outer offset' ($outerAfterDragBar -gt $outerReset.Value + 5)
         ('before=' + $outerReset.Value.ToString('N1') + ' after=' + $outerAfterDragBar.ToString('N1'))
 
-    # Selected read-only rows still keep edit/delete disabled.
+    # Rows remain editable after scrolling.
     $editAfter = Find-AllControls $list ([System.Windows.Automation.ControlType]::Button) '修改密码'
-    $stillDisabled = $editAfter.Count -gt 0
-    foreach ($b in $editAfter) { if ($b.Current.IsEnabled) { $stillDisabled = $false } }
-    Check 'readonly external row actions stay disabled after interaction' $stillDisabled
+    $stillEnabled = $editAfter.Count -gt 0
+    foreach ($b in $editAfter) { if (!$b.Current.IsEnabled) { $stillEnabled = $false } }
+    Check 'external row actions stay enabled after interaction' $stillEnabled
     Check 'external password file content unchanged' ([IO.File]::ReadAllText($passFile, [Text.Encoding]::UTF8) -eq $passText)
-    Check 'external ini keeps read-only passFiles source' ([IO.File]::ReadAllText((Join-Path $app 'ArcFlow.ini'), [Text.Encoding]::UTF8).Contains($passFile))
+    Check 'external ini keeps passFiles source' ([IO.File]::ReadAllText((Join-Path $app 'ArcFlow.ini'), [Text.Encoding]::UTF8).Contains($passFile))
     Close-Settings $session
     Start-Sleep -Milliseconds 300
 

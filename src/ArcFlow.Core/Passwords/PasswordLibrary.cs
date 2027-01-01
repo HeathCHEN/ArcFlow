@@ -37,6 +37,13 @@ namespace ArcFlow.Core.Passwords
         public string LastPass = "";
     }
 
+    public sealed class PasswordSourceInfo
+    {
+        public string Primary = "";
+        public List<string> Files = new List<string>();
+        public List<string> Extras = new List<string>();
+    }
+
     /// <summary>
     /// SmartZip 4.16 modules/PasswordLibrary.ahk 的解析/修复/元数据部分迁移。
     /// 密码库状态归 PasswordLibraryData（单次读取/一次操作），不复用静态共享状态。
@@ -219,21 +226,77 @@ namespace ArcFlow.Core.Passwords
             return files;
         }
 
+        /// <summary>
+        /// 密码源合并规则（对齐旧版并修复 item 524）：
+        /// - 显式清空的 [passFiles] 1=（列表存在但为空）视为不使用任何密码文件，避免回退到旧键；
+        /// - [set] vaultPath 与 [passFiles] 彼此独立并入：主文件优先 vaultPath，其次 passFiles[1]；
+        /// - 其余 passFiles 条目与旧 passDictFile 作为额外文件按顺序去重追加；
+        /// - 没有 [passFiles] 节时沿用旧版 vaultPath + passDictFile 顺序。
+        /// </summary>
+        public static PasswordSourceInfo GetPasswordSources(IniDocument ini, string appDir)
+        {
+            var info = new PasswordSourceInfo();
+            if (ini == null) return info;
+            var hasPassFiles = ini.Has("passFiles", "1");
+            var passFirst = hasPassFiles ? PathUtil.TrimPathText(ini.Get("passFiles", "1")) : "";
+            if (hasPassFiles && passFirst == "") return info;
+            var vaultRaw = PathUtil.TrimPathText(ini.Get("set", "vaultPath"));
+            var dictRaw = PathUtil.TrimPathText(ini.Get("set", "passDictFile"));
+            var passRaw = new List<string>();
+            if (hasPassFiles)
+            {
+                for (var i = 1; ; i++)
+                {
+                    var value = PathUtil.TrimPathText(ini.Get("passFiles", i.ToString()));
+                    if (value == "") break;
+                    passRaw.Add(value);
+                }
+            }
+            string primaryRaw = "";
+            if (hasPassFiles)
+            {
+                var vaultResolved = vaultRaw != "" ? PathUtil.RelativePath(vaultRaw, appDir) : "";
+                if (vaultResolved != "" && File.Exists(vaultResolved)) primaryRaw = vaultRaw;
+                else if (passRaw.Count > 0) primaryRaw = passRaw[0];
+                else if (vaultRaw != "") primaryRaw = vaultRaw;
+            }
+            else if (vaultRaw != "")
+                primaryRaw = vaultRaw;
+            if (primaryRaw != "")
+            {
+                var resolved = PathUtil.RelativePath(primaryRaw, appDir);
+                if (resolved != "")
+                {
+                    info.Primary = resolved;
+                    info.Files.Add(resolved);
+                }
+            }
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (info.Primary != "") seen.Add(info.Primary.ToLowerInvariant());
+            Action<string> add = raw =>
+            {
+                var resolved = PathUtil.RelativePath(raw, appDir);
+                if (resolved == "") return;
+                var key = resolved.ToLowerInvariant();
+                if (!seen.Add(key)) return;
+                info.Files.Add(resolved);
+                info.Extras.Add(resolved);
+            };
+            if (hasPassFiles)
+            {
+                foreach (var raw in passRaw) add(raw);
+            }
+            else
+            {
+                if (vaultRaw != "" && primaryRaw != vaultRaw) add(vaultRaw);
+                if (dictRaw != "" && primaryRaw != dictRaw) add(dictRaw);
+            }
+            return info;
+        }
+
         public static List<string> PassExtraFiles(IniDocument ini, string appDir)
         {
-            var files = new List<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var primary = ExternalVaultPath(ini, appDir);
-            if (primary != "") seen.Add(primary.ToLowerInvariant());
-            foreach (var value in PassFileList(ini))
-            {
-                var resolved = PathUtil.RelativePath(PathUtil.TrimPathText(value), appDir);
-                if (resolved == "") continue;
-                var key = resolved.ToLowerInvariant();
-                if (!seen.Add(key)) continue;
-                files.Add(resolved);
-            }
-            return files;
+            return new List<string>(GetPasswordSources(ini, appDir).Extras);
         }
 
         public static PasswordLibraryData ReadPasswordFile(string path, VaultCredential credential = null)
@@ -296,11 +359,7 @@ namespace ArcFlow.Core.Passwords
 
         public static string ExternalVaultPath(IniDocument ini, string appDir)
         {
-            var raw = ini.Has("passFiles", "1")
-                ? PathUtil.TrimPathText(ini.Get("passFiles", "1"))
-                : PathUtil.TrimPathText(ini.Get("set", "vaultPath"));
-            if (raw == "") return "";
-            return PathUtil.RelativePath(raw, appDir);
+            return GetPasswordSources(ini, appDir).Primary;
         }
 
         public static PasswordLibraryData ReadExternalPasswordLibrary(IniDocument ini, string appDir, VaultCredential credential = null, string probeStatus = null, string text = null, int attempts = 0)
@@ -330,15 +389,10 @@ namespace ArcFlow.Core.Passwords
             }
             else
             {
-                probeAttempts = 1;
-                if (!File.Exists(path)) status = "missing";
-                else
-                {
-                    probeText = TextFile.ReadAuto(path);
-                    if (probeText.Trim(' ', '\t', '\r', '\n') != "") status = "ok";
-                    else if (probeText != "" || new FileInfo(path).Length == 0) status = "empty";
-                    else status = "unreadable";
-                }
+                var probe = PasswordExternalProbe.Probe(path, appDir);
+                status = probe.Status;
+                probeText = probe.Text;
+                probeAttempts = probe.Attempts;
             }
             PasswordLibraryData info;
             if (status == "ok")
@@ -367,12 +421,54 @@ namespace ArcFlow.Core.Passwords
             }
             info.Status = status;
             info.Attempts = probeAttempts;
-            if (probeStatus == null && text == null && (status == "ok" || status == "empty"))
+            if (status == "ok" || status == "empty")
             {
-                info.ExternalPath = Path.GetFullPath(path);
-                info.ExternalRevision = Revision(probeText);
+                try
+                {
+                    info.ExternalPath = Path.GetFullPath(path);
+                    info.ExternalRevision = Revision(probeText);
+                }
+                catch { }
             }
             return info;
+        }
+
+        public static void WriteExternalPasswordMetadata(string iniPath, PasswordLibraryData info)
+        {
+            if (info == null) throw new ArgumentNullException("info");
+            ConfigFileLock.WithLock(iniPath, () =>
+            {
+                var original = IniDocument.ReadTextLocked(iniPath, true);
+                if (original == "" && File.Exists(iniPath) && new FileInfo(iniPath).Length > 3)
+                    throw new InvalidOperationException("无法读取配置文件，请稍后重试。");
+                var text = StripPasswordSections(original, info.LastPass ?? "", true);
+                var categories = new StringBuilder("[passwordCategories]\r\nlastId=" + info.LastCategoryId + "\r\n");
+                foreach (var kv in info.Categories)
+                    categories.Append(kv.Key).Append('=').Append(kv.Value).Append("\r\n");
+                var meta = new StringBuilder("[passwordMeta]\r\n");
+                var limit = Math.Min(info.Values.Count, 2000);
+                for (var i = 0; i < limit; i++)
+                {
+                    var value = info.Values[i];
+                    int categoryId;
+                    info.Memberships.TryGetValue(value, out categoryId);
+                    var count = i < info.Counts.Count ? info.Counts[i] : 0;
+                    if (count == 0 && categoryId == 0) continue;
+                    meta.Append(PasswordMetaKey(value)).Append('=').Append(count).Append('|').Append(categoryId).Append("\r\n");
+                }
+                var updated = text.TrimEnd('\r', '\n') + "\r\n\r\n" + categories + "\r\n" + meta;
+                FileIo.WriteTextAtomic(iniPath, updated);
+            });
+        }
+
+        public static void WriteExternalPasswordLibrary(string iniPath, IniDocument ini, string appDir, PasswordLibraryData info)
+        {
+            var path = ExternalVaultPath(ini, appDir);
+            if (path == "")
+                throw new InvalidOperationException("请先设置密码库文件位置。");
+            WriteExternalPasswordFile(path, info);
+            WriteExternalPasswordMetadata(iniPath, info);
+            PasswordExternalProbe.ClearCache();
         }
 
         public static string StripPasswordSections(string original, string lastPass, bool writeLastPass = true)

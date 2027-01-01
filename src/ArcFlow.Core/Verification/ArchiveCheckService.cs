@@ -4,8 +4,10 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
+using ArcFlow.Core.Cache;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
+using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Passwords;
 
 namespace ArcFlow.Core.Verification
@@ -50,13 +52,18 @@ namespace ArcFlow.Core.Verification
         private readonly string sevenZipExe;
         private readonly Func<bool> cancel;
         private readonly Util.DebugLog debugLog;
+        private readonly ConfigSnapshot config;
+        private readonly ProbeCacheStore probeCache;
 
-        public ArchiveCheckService(ConfigSnapshot config, PasswordSession passwords, string sevenZipExe, Func<bool> cancel = null)
+        public ArchiveCheckService(ConfigSnapshot config, PasswordSession passwords, string sevenZipExe,
+            Func<bool> cancel = null, ProbeCacheStore probeCache = null)
         {
+            this.config = config;
             this.passwords = passwords;
             this.sevenZipExe = sevenZipExe;
             this.cancel = cancel;
             this.debugLog = new Util.DebugLog(config);
+            this.probeCache = probeCache;
         }
 
         private static bool HasName(List<string> names, string name)
@@ -191,13 +198,29 @@ namespace ArcFlow.Core.Verification
             var info = RunArchiveTest(vol.First, "");
             if (!info.Ok && info.Encrypted && passwords != null)
             {
-                foreach (var pass in passwords.Candidates)
+                var request = new PasswordProbeRequest
                 {
-                    if (string.IsNullOrEmpty(pass)) continue;
-                    info = RunArchiveTest(vol.First, pass);
+                    EngineLabel = "7-Zip",
+                    SevenZipExe = sevenZipExe,
+                    Archive = vol.First,
+                    Options = " -bsp1",
+                    Primary = passwords.PrimaryCandidates,
+                    Extra = passwords.ExtraCandidates,
+                    Tail = ExtractionService.DirectoryPasswordCandidates(config, vol.First),
+                    Run = SevenZipRunner.RunEngine,
+                    Cancel = cancel,
+                    MaxThreads = PasswordProbe.ProbeLimit(config, false),
+                    Cache = probeCache,
+                    UseProbeCache = true
+                };
+                var probe = PasswordProbe.Run(request);
+                if (probe.Password != "")
+                {
+                    info = RunArchiveTest(vol.First, probe.Password);
                     info.PasswordUsed = true;
-                    if (info.Ok || !info.Encrypted) break;
                 }
+                else if (probe.Tried > 0)
+                    info.PasswordUsed = true;
             }
             return info;
         }

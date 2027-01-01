@@ -22,7 +22,10 @@ namespace ArcFlow.Core.Preview
         private readonly int codePage;
         private readonly Func<bool> cancel;
         private string detectedCodePage = "";
+        private readonly string commandPassword;
         private PasswordSession passwords;
+        private VaultCredential vaultCredential;
+        private bool vaultUnlockAttempted;
         private readonly PreviewListingCache cache;
         private readonly PreviewProjectionOptions projection;
         private readonly Dictionary<string, ArchiveListing> listings = new Dictionary<string, ArchiveListing>(StringComparer.OrdinalIgnoreCase);
@@ -31,6 +34,7 @@ namespace ArcFlow.Core.Preview
         public readonly PreviewBudget Budget;
         public readonly PreviewWorkspace Workspace;
         public string Archive { get { return root.First; } }
+        public Func<VaultUnlockRequest, VaultCredential> VaultUnlock;
 
         public PreviewEngine(ConfigSnapshot config, string password, int codePage, Func<bool> cancel,
             string tempDir, string cacheDir = null, PreviewProjectionOptions projection = null)
@@ -39,7 +43,10 @@ namespace ArcFlow.Core.Preview
             this.codePage = codePage;
             this.cancel = cancel;
             this.projection = projection ?? new PreviewProjectionOptions(config);
-            passwords = PasswordSession.Create(config, password, null);
+            commandPassword = password ?? "";
+            // 统一凭据入口：restart 模式自动复用本登录会话记住的解锁凭据。
+            passwords = PasswordSession.Create(config, commandPassword, null);
+            vaultCredential = passwords.Credential;
             exe = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
             Workspace = new PreviewWorkspace(tempDir);
             Budget = new PreviewBudget(config);
@@ -75,24 +82,49 @@ namespace ArcFlow.Core.Preview
             passwords.RecordSuccess(password);
         }
 
+        private bool EnsureVaultCredential(string path)
+        {
+            if (passwords == null || passwords.Issue != "密码库已锁定，无可用密码" || VaultUnlock == null || vaultUnlockAttempted)
+                return false;
+            vaultUnlockAttempted = true;
+            VaultCredential credential;
+            try { credential = PasswordVaultAccess.Resolve(config, VaultUnlock, path, true); }
+            catch { credential = null; }
+            if (credential == null) return false;
+            var rebuilt = PasswordSession.Create(config, commandPassword, credential);
+            if (!rebuilt.VaultProtected || rebuilt.Credential == null || rebuilt.Issue == "密码库已锁定，无可用密码")
+                return false;
+            vaultCredential = credential;
+            passwords = rebuilt;
+            return true;
+        }
+
         private bool Authorize(string path, bool automatic, Func<string, Func<bool>, bool> attempt)
         {
-            foreach (var candidate in Candidates(path))
+            var tried = new HashSet<string>(StringComparer.Ordinal);
+            while (true)
             {
-                OutputCommit.Check(cancel);
-                var watch = Stopwatch.StartNew();
-                Func<bool> stop = () => cancel() || (automatic && watch.Elapsed >= Budget.PasswordTime);
-                if (stop()) break;
-                try
+                var any = false;
+                foreach (var candidate in Candidates(path))
                 {
-                    if (!attempt(candidate, stop)) continue;
-                    Record(path, candidate);
-                    return true;
+                    if (!tried.Add(candidate)) continue;
+                    any = true;
+                    OutputCommit.Check(cancel);
+                    var watch = Stopwatch.StartNew();
+                    Func<bool> stop = () => cancel() || (automatic && watch.Elapsed >= Budget.PasswordTime);
+                    if (stop()) return false;
+                    try
+                    {
+                        if (!attempt(candidate, stop)) continue;
+                        Record(path, candidate);
+                        return true;
+                    }
+                    catch (OperationCanceledException) { if (cancel()) throw; return false; }
+                    finally { if (automatic) Budget.Charge(watch.Elapsed); }
                 }
-                catch (OperationCanceledException) { if (cancel()) throw; return false; }
-                finally { if (automatic) Budget.Charge(watch.Elapsed); }
+                if (!any && passwords != null && passwords.Issue != "密码库已锁定，无可用密码") return false;
+                if (!EnsureVaultCredential(path)) return false;
             }
-            return false;
         }
 
         public ArchiveListing Load(string path, bool nested, bool automatic)
@@ -214,6 +246,7 @@ namespace ArcFlow.Core.Preview
                 ResultNotify = config.GetBool("resultNotify", true),
                 OpenFolderAfter = config.GetBool("openFolderAfter", false),
                 Password = Candidates(Archive).FirstOrDefault() ?? "",
+                Credential = vaultCredential ?? (passwords == null ? null : passwords.Credential),
                 CodePage = detectedCodePage != "" ? detectedCodePage :
                     (codePage == 0 ? "" : codePage.ToString(CultureInfo.InvariantCulture)), Cancel = cancel
             };

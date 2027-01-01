@@ -183,7 +183,7 @@ namespace ArcFlow.Tests
             var externalMessages = new List<string[]>();
             var externalHost = isolated(externalDir, values => externalMessages.Add(values));
             externalHost.HandleUiMessage(new[] { "password-list" });
-            Check("external password source is read-only and readable",
+            Check("external password source is readable",
                 externalMessages.Any(m => m[0] == "password-protection-state" && m[1] == "" && m[2] == "1" && m[3] == "external")
                 && externalMessages.Any(m => m[0] == "passwords" && m.Contains("pw-one") && m.Contains("pw-two")));
             var exportPath = Path.Combine(root, "exported.txt");
@@ -191,9 +191,13 @@ namespace ArcFlow.Tests
             Check("external password source can be exported", File.Exists(exportPath)
                 && File.ReadAllText(exportPath).Contains("pw-one") && File.ReadAllText(exportPath).Contains("pw-two"));
             externalHost.HandleUiMessage(new[] { "password-change", "add", "pw-three", "" });
-            Check("external password source rejects writes", externalMessages.Any(m => m[0] == "password-error"
-                && m[1].Contains("外部主文件只供查看和导出")));
-            Eq("external file unchanged", "pw-one\r\npw-two\r\n", File.ReadAllText(externalFile));
+            Check("external password source accepts writes",
+                externalMessages.Any(m => m[0] == "passwords-changed" && m.Contains("pw-three"))
+                && File.ReadAllText(externalFile).Contains("pw-three")
+                && File.ReadAllText(externalFile).Contains("pw-one"));
+            Check("external metadata section written",
+                File.ReadAllText(extIni, Encoding.UTF8).Contains("[passwordMeta]")
+                && !File.ReadAllText(extIni, Encoding.UTF8).Contains("pw-three"));
 
             var taskApp = Path.Combine(root, "task-app");
             Directory.CreateDirectory(taskApp);

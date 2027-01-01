@@ -39,6 +39,20 @@ namespace ArcFlow.Settings
             internal TextBox Input;
             internal FrameworkElement View;
         }
+        private void ClearPasswordFilesForInternalVault()
+        {
+            foreach (var row in passwordFileEntries.ToArray())
+            {
+                foreach (var state in pathChecks.FindAll(state => state.Input == row.Input))
+                    state.Timer.Stop();
+                pathChecks.RemoveAll(state => state.Input == row.Input);
+                passwordFileRows.Children.Remove(row.View);
+            }
+            passwordFileEntries.Clear();
+            AddPasswordFileRow("");
+            UpdatePasswordFileDividers();
+            UpdatePasswordProtectionControls();
+        }
         private const string PasswordListErrorHint = "读取密码库失败";
         private static readonly PasswordCategory AllPasswordCategories = new PasswordCategory("*", "全部");
         private static readonly PasswordCategory UncategorizedPasswords = new PasswordCategory("", "未分类");
@@ -206,7 +220,7 @@ namespace ArcFlow.Settings
                 "自动保存密码设置", "展开或收起自动保存密码设置");
 
             var passwordFilesRow = PasswordFilesField(
-                "设置页只显示主库。首个非空路径是外部主文件，只供查看和导出。要编辑或加密内置库，请先移除外部路径。启用内置库保护时优先显示内置库，外部文件不会被迁移或删除。");
+                "首个非空路径是外部主文件（可读写，其他软件可直接追加一行），其余文件作为额外密码/字典文件合并到下方密码列表。开启密码库保护会把密码迁入内置加密密码库并清空本列表；外部文件本身不会被删除。");
             var passProbeMaster = (CheckBox)Check("passProbeEnabled", "密码探测",
                 "主开关：关闭后不使用密码库、密码文件和字典文件自动尝试密码，仍可手动输入；展开后可管理密码文件，并配置常用密码排序与并发解密。");
             Func<FrameworkElement, Border> subRow = content =>
@@ -312,23 +326,24 @@ namespace ArcFlow.Settings
         {
             bool protectedLibrary = passwordProtectionMode.Length != 0;
             bool available = passwordViewReady && !passwordWritePending;
-            bool externalVault = !protectedLibrary && (externalPasswordSource || PasswordLibraryUsesExternalFile());
+            bool externalVault = PasswordLibraryUsesExternalFile();
             bool locked = !passwordViewUnlocked;
-            bool editable = available && !externalVault && !locked && passwordListLoaded;
+            bool editable = available && !locked && passwordListLoaded;
             passwordEntriesEditable = editable;
             foreach (var editor in passwordEditors) editor.IsEnabled = editable;
             // Keep the list enabled whenever it is loaded so the scrollbar, thumb drag,
             // mouse wheel and wheel handoff keep working in read-only/external mode.
-            // Editing is disabled per row (PasswordEntry.CanEdit) and guarded in actions.
             passwordList.IsEnabled = available && passwordListLoaded;
             foreach (var entry in passwordEntries) entry.SetCanEdit(editable);
             passwordProtectionToggle.IsChecked = protectedLibrary;
-            passwordProtectionToggle.IsEnabled = available && !externalVault;
+            passwordProtectionToggle.IsEnabled = available;
             if (refreshPasswordButton != null)
                 refreshPasswordButton.IsEnabled = available && passwordViewUnlocked;
             SetToggleLabel(passwordProtectionToggle, "密码库保护",
-                externalVault ? "外部主文件只供查看和导出。请先移除外部路径，再为内置密码库开启保护。"
+                externalVault ? "当前使用外部密码/字典文件（明文保存）。开启保护后会将密码迁入内置加密密码库，并清空「密码 / 字典文件」列表（外部文件本身不会被删除）。"
                     : "开启后加密保存内置密码库，使用时需输入解锁密码。");
+            ToolTipService.SetToolTip(passwordProtectionToggle,
+                externalVault ? "当前使用外部密码/字典文件（明文保存）。开启保护后会将密码迁入内置加密密码库，并清空文件列表（外部文件本身不会被删除）。" : null);
             passwordUnlockModeRow.Visibility = protectedLibrary ? Visibility.Visible : Visibility.Collapsed;
             passwordUnlockMode.SelectedIndex = passwordProtectionMode == "restart" ? 1 : 0;
             passwordUnlockMode.IsEnabled = available && passwordViewUnlocked;
@@ -456,7 +471,13 @@ namespace ArcFlow.Settings
             if (!passwordViewReady || passwordWritePending || (passwordProtectionToggle.IsChecked == true) != enabling)
                 return;
             passwordProtectionToggle.IsChecked = !enabling;
-            if (enabling && (externalPasswordSource || PasswordLibraryUsesExternalFile())) return;
+            if (enabling && PasswordLibraryUsesExternalFile())
+            {
+                if (!ShowConfirmDialog("开启密码库保护",
+                    "当前使用外部密码/字典文件（明文保存）。开启密码库保护后会将密码迁入内置加密密码库，并清空「密码 / 字典文件」列表；外部文件本身不会被删除。是否继续？",
+                    "迁移并开启"))
+                    return;
+            }
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (!IsPasswordLibraryOpen || passwordWritePending)
@@ -466,7 +487,16 @@ namespace ArcFlow.Settings
                     enabling ? "开启保护" : "关闭保护", enabling);
                 if (password == null)
                     return;
-                if (enabling && (externalPasswordSource || PasswordLibraryUsesExternalFile())) return;
+                if (enabling && PasswordLibraryUsesExternalFile())
+                {
+                    ClearPasswordFilesForInternalVault();
+                    passwordWritePending = true;
+                    passwordReloadAfterWrite = true;
+                    UpdatePasswordProtectionControls();
+                    actionsAfterSave.Enqueue(new[] { "password-protection", "ask", password });
+                    SaveChanges();
+                    return;
+                }
                 StartPasswordWrite("password-protection", enabling ? "ask" : "", password);
             }));
         }
@@ -744,9 +774,9 @@ namespace ArcFlow.Settings
 
         private void StartPasswordWrite(params string[] values)
         {
-            if (externalPasswordSource || !CollectPasswordFiles().SequenceEqual(savedPasswordFiles, StringComparer.OrdinalIgnoreCase))
+            if (!CollectPasswordFiles().SequenceEqual(savedPasswordFiles, StringComparer.OrdinalIgnoreCase))
             {
-                SetStatus("密码库来源尚未确认或为只读，请刷新后重试。");
+                SetStatus("密码库来源已更新，请稍候再试。");
                 return;
             }
             passwordWritePending = true;

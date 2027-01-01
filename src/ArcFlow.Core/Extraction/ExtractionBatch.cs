@@ -256,11 +256,12 @@ namespace ArcFlow.Core.Extraction
                 var credential = request.Credential;
                 if (credential == null && request.Config != null)
                 {
-                    try { credential = PasswordVaultRemember.TryLoad(request.Config); }
+                    try { credential = PasswordVaultAccess.Resolve(request.Config, null); }
                     catch { credential = null; }
                     if (credential != null) request.Credential = credential;
                 }
                 ctx.Passwords = PasswordSession.Create(request.Config, request.Password, credential);
+                ctx.Maintenance = PasswordMaintenance.For(request.Config, ctx.Passwords);
                 ctx.Result.TempRoot = OutputCommit.Temporary(Path.GetTempPath());
                 var frame = CreateFrame(ctx, root, 0);
                 var observer = PipelineProgress.Chain(flow, PipelineProgress.Observe(request.Progress));
@@ -292,6 +293,11 @@ namespace ArcFlow.Core.Extraction
                     ctx.RefreshDirectory(ctx.Request.OutputDir);
                     if (ctx.Request.CopyTo && ctx.Result.Copies.Count > 0)
                         ctx.RefreshDirectory(ctx.Request.CopyToDir);
+                }
+                if (ctx.Maintenance != null)
+                {
+                    ctx.Maintenance.Finish();
+                    if (!string.IsNullOrEmpty(ctx.Maintenance.LastWarning)) ctx.AddStep(ctx.Maintenance.LastWarning);
                 }
             }
             catch (OperationCanceledException) { ctx.Cancelled = true; throw; }

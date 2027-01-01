@@ -8,6 +8,7 @@ using System.Windows.Forms;
 using ArcFlow.Core;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
@@ -269,7 +270,15 @@ namespace ArcFlow.Cli
         private static int RunWatch()
         {
             var iniPath = PathUtil.ConfigPath(AppDir);
-            var config = ConfigService.Open(iniPath, new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision)).Snapshot();
+            var options = new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision);
+            var service = ConfigService.Open(iniPath, options);
+            var repair = PasswordLibraryStore.RepairPasswordDatabase(service.ConfigPath, AppDir);
+            if (repair.Repaired)
+            {
+                service = ConfigService.Open(service.ConfigPath, options);
+                WriteStderr("ArcFlow: 已自动修复密码库，原文件已备份为 " + Path.GetFileName(repair.BackupPath) + "。\n");
+            }
+            var config = service.Snapshot();
             var exe = WatchAutoStart.ResolveWatcherExe(AppDir);
             if (!config.GetBool("watchEnabled"))
             {

@@ -92,7 +92,12 @@ namespace ArcFlow.Settings
             started = true;
             EnsureFlowTimer();
             Emit("settings-protocol", "2");
-            PublishSettings(LoadSnapshot(), false);
+            var snapshot = LoadSnapshot();
+            var repair = PasswordLibraryStore.RepairPasswordDatabase(iniPath, appDir);
+            if (repair.Repaired) snapshot = LoadSnapshot();
+            PublishSettings(snapshot, false);
+            if (repair.Repaired)
+                Emit("status", "已自动修复密码库，原文件已备份为 " + Path.GetFileName(repair.BackupPath) + "。");
         }
 
         private void EnsureFlowTimer()
@@ -799,17 +804,29 @@ namespace ArcFlow.Settings
                 ForgetLibrary();
                 throw new InvalidOperationException("密码库来源已更改，请刷新后重试。");
             }
-            if (writing && source.Length != 0)
-                throw new InvalidOperationException("外部主文件只供查看和导出。请先切换到内置库。");
             return snapshot;
         }
 
         private PasswordLibraryData ReadLibrary(bool writing)
         {
-            var info = PasswordLibraryStore.ReadConfiguredLibrary(CheckSource(writing), passwordGrant);
+            var snapshot = CheckSource(writing);
+            return ReadConfiguredLibrary(snapshot);
+        }
+
+        private PasswordLibraryData ReadConfiguredLibrary(ConfigSnapshot snapshot)
+        {
+            var source = ExternalSource(snapshot);
+            var info = PasswordLibraryStore.ReadConfiguredLibrary(snapshot, passwordGrant);
             if (info.Status != "ok" && info.Status != "empty")
-                throw new InvalidOperationException("密码库读取失败，请检查主文件后重试。");
+                throw new InvalidOperationException(PasswordReadStatusText(info.Status, source));
             return info;
+        }
+
+        private static string PasswordReadStatusText(string status, string path)
+        {
+            if (status == "missing") return "密码库文件不存在：" + path;
+            if (status == "timeout") return "密码库读取超时（网络共享无响应）：" + path;
+            return "密码库读取失败：" + path;
         }
 
         private void SendPasswordList(bool changed)
@@ -822,6 +839,11 @@ namespace ArcFlow.Settings
             if (vault == null || !PasswordVault.Matches(vault, passwordGrant)) passwordGrant = null;
             if (vault != null && passwordGrant == null)
             {
+                try { passwordGrant = PasswordVaultRemember.TryLoad(snapshot); }
+                catch { passwordGrant = null; }
+            }
+            if (vault != null && passwordGrant == null)
+            {
                 Emit("password-protection-state", vault.Mode, "0");
                 if (changed) Emit("password-operation-complete");
                 return;
@@ -830,8 +852,10 @@ namespace ArcFlow.Settings
             try
             {
                 info = PasswordLibraryStore.ReadConfiguredLibrary(snapshot, passwordGrant);
-                if (info.Status != "ok" && info.Status != "empty")
-                    throw new InvalidOperationException("密码库读取失败，请检查主文件后重试。");
+                if (source != "" && info.Status != "ok" && info.Status != "empty")
+                    Emit("status", PasswordReadStatusText(info.Status, source));
+                else
+                    Emit("clear-password-read-status");
             }
             catch
             {
@@ -841,6 +865,24 @@ namespace ArcFlow.Settings
                     Emit("password-protection-state", vault.Mode, "0");
                 }
                 throw;
+            }
+            if (!snapshot.IsVaultProtected() && source != "")
+            {
+                try
+                {
+                    var ini = IniDocument.FromText(snapshot.ConfigPath, snapshot.ToText());
+                    var extras = PasswordLibrary.PassExtraFiles(ini, snapshot.AppDir);
+                    if (info.Status == "ok" || info.Status == "empty")
+                    {
+                        if (PasswordLibraryStore.MergeExtraPasswordFiles(info, extras, passwordGrant))
+                        {
+                            try { PasswordLibraryStore.WriteConfigured(snapshot, info, passwordGrant); }
+                            catch { }
+                            PasswordExternalProbe.ClearCache();
+                        }
+                    }
+                }
+                catch { PasswordExternalProbe.ClearCache(); }
             }
             Emit("password-protection-state", vault != null ? vault.Mode : "", "1", source.Length == 0 ? "internal" : "external");
             var message = new List<string> { changed ? "passwords-changed" : "passwords", info.Categories.Count.ToString() };
@@ -886,6 +928,14 @@ namespace ArcFlow.Settings
             if (mode != "" && mode != "ask" && mode != "restart")
                 throw new InvalidOperationException("请选择有效的解锁方式。");
             var snapshot = CheckSource(true);
+            var source = ExternalSource(snapshot);
+            if (source != "" && mode != "")
+                throw new InvalidOperationException("使用指定位置时，密码库以明文保存，不能开启密码库保护。");
+            if (source != "" && mode == "")
+            {
+                PasswordVaultRemember.Clear();
+                return;
+            }
             var current = PasswordVault.Parse(snapshot.ToText());
             VaultCredential credential = null;
             PasswordLibraryData info;
@@ -927,12 +977,14 @@ namespace ArcFlow.Settings
         private void ChangePasswordLibrary(string[] data)
         {
             var command = data.Length > 0 ? data[0] : "";
-            var info = ReadLibrary(true);
+            var snapshot = CheckSource(true);
+            var info = ReadConfiguredLibrary(snapshot);
             if (command == "password-category-change")
                 ChangePasswordCategory(info, data);
             else
                 ChangePassword(info, data);
-            PasswordLibraryStore.WriteToIni(iniPath, info, passwordGrant);
+            PasswordLibraryStore.WriteConfigured(snapshot, info, passwordGrant);
+            PasswordExternalProbe.ClearCache();
             SendPasswordList(true);
         }
 
@@ -1099,7 +1151,8 @@ namespace ArcFlow.Settings
                 Emit("password-operation-complete");
                 return;
             }
-            var info = ReadLibrary(true);
+            var snapshot = CheckSource(true);
+            var info = ReadConfiguredLibrary(snapshot);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var value in info.Values) seen.Add(value);
             var added = 0;
@@ -1148,7 +1201,10 @@ namespace ArcFlow.Settings
             pendingImportRows = new string[0];
             pendingImportSkipHeader = false;
             if (added > 0)
-                PasswordLibraryStore.WriteToIni(iniPath, info, passwordGrant);
+            {
+                PasswordLibraryStore.WriteConfigured(snapshot, info, passwordGrant);
+                PasswordExternalProbe.ClearCache();
+            }
             SendPasswordList(true);
             Emit("status", "已导入 " + added + " 条密码");
         }
@@ -1210,8 +1266,80 @@ namespace ArcFlow.Settings
         private void Save(SettingsSaveRequest request)
         {
             var service = OpenConfig();
-            service.Apply(request.Changes());
-            if (request.Rules.ContainsKey("passFiles")) ForgetLibrary();
+            var snapshot = service.Snapshot();
+            var changes = request.Changes();
+            System.Collections.ObjectModel.ReadOnlyCollection<string> passFiles;
+            if (request.Rules.TryGetValue("passFiles", out passFiles))
+            {
+                var cleaned = new List<string>();
+                var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (passFiles != null)
+                foreach (var raw in passFiles)
+                {
+                    var value = PathUtil.TrimPathText(raw ?? "");
+                    if (value == "" || !seenFiles.Add(value)) continue;
+                    cleaned.Add(value);
+                }
+                var oldIni = IniDocument.FromText(snapshot.ConfigPath, snapshot.ToText());
+                var oldPrimary = PasswordLibrary.ExternalVaultPath(oldIni, snapshot.AppDir);
+                var newPrimaryRaw = cleaned.Count > 0 ? cleaned[0] : "";
+                var newPrimary = newPrimaryRaw == "" ? "" : PathUtil.RelativePath(PathUtil.TrimPathText(newPrimaryRaw), snapshot.AppDir);
+                var locationChanged = false;
+                if (!string.Equals(newPrimary, oldPrimary, StringComparison.OrdinalIgnoreCase))
+                {
+                    PasswordLibraryStore.SetVaultLocation(snapshot.ConfigPath, snapshot.AppDir, newPrimary, passwordGrant);
+                    locationChanged = true;
+                    passwordGrant = null;
+                    service = OpenConfig();
+                    snapshot = service.Snapshot();
+                }
+                var oldKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in PasswordLibrary.PassFileList(oldIni))
+                    oldKeys.Add(PathUtil.TrimPathText(file).ToLowerInvariant());
+                var newExtras = new List<string>();
+                if (cleaned.Count > 1)
+                {
+                    for (var i = 1; i < cleaned.Count; i++)
+                    {
+                        var path = PathUtil.RelativePath(PathUtil.TrimPathText(cleaned[i]), snapshot.AppDir);
+                        if (path == "" || !File.Exists(path)) continue;
+                        if (string.Equals(path, newPrimary, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (oldKeys.Contains(PathUtil.TrimPathText(cleaned[i]).ToLowerInvariant())) continue;
+                        newExtras.Add(path);
+                    }
+                }
+                if (newExtras.Count > 0)
+                {
+                    try
+                    {
+                        var info = PasswordLibraryStore.ReadConfiguredLibrary(snapshot, passwordGrant);
+                        if (info.Status == "ok" || info.Status == "empty")
+                        {
+                            if (PasswordLibraryStore.MergeExtraPasswordFiles(info, newExtras, passwordGrant))
+                                PasswordLibraryStore.WriteConfigured(snapshot, info, passwordGrant);
+                        }
+                    }
+                    catch { }
+                }
+                // 旧版保存：passFiles 的首个非空项同步写入 vaultPath，并清空旧 passDictFile。
+                var rebuilt = new ConfigChangeSet();
+                foreach (var field in request.Fields) rebuilt.Set(field.Key, field.Value);
+                foreach (var rule in request.Rules)
+                {
+                    if (rule.Key == "passFiles") rebuilt.ReplaceList("passFiles", cleaned);
+                    else rebuilt.ReplaceList(rule.Key, rule.Value);
+                }
+                rebuilt.Set("set", "passDictFile", "");
+                service.Apply(rebuilt);
+                if (locationChanged) PasswordExternalProbe.ClearCache();
+                ForgetLibrary();
+                try { displayedSource = ExternalSource(service.Snapshot()); }
+                catch { displayedSource = null; }
+            }
+            else
+            {
+                service.Apply(changes);
+            }
             QueueWatch("apply");
             Emit("saved", request.Id);
             RefreshFlowState(false);

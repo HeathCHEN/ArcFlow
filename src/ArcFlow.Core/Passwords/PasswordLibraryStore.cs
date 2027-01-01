@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Util;
 
@@ -9,6 +12,8 @@ namespace ArcFlow.Core.Passwords
     /// <summary>SmartZip.ini 密码库节的读取/回写（保留其它节、支持密码库保护）。</summary>
     public static class PasswordLibraryStore
     {
+        public const int MaxEntries = 2000;
+
         public static string ReadIniText(string iniPath)
         {
             return ConfigFileLock.WithLock(iniPath, () => IniDocument.ReadTextLocked(iniPath, true));
@@ -48,7 +53,58 @@ namespace ArcFlow.Core.Passwords
             });
         }
 
-        private static void WriteLocked(string iniPath, string original, PasswordLibraryData info,
+        /// <summary>按当前密码库来源写回：保护库/内置库写配置文件，外部库写主文件并回写 [passwordMeta]。</summary>
+        public static void WriteConfigured(ConfigSnapshot config, PasswordLibraryData info, VaultCredential credential)
+        {
+            if (config == null) throw new ArgumentNullException("config");
+            if (info == null) throw new ArgumentNullException("info");
+            if (string.IsNullOrEmpty(config.ConfigPath))
+                throw new InvalidOperationException("当前配置没有可写入的配置文件。");
+            if (config.IsVaultProtected())
+            {
+                WriteToIni(config.ConfigPath, info, credential);
+                return;
+            }
+            var ini = IniDocument.FromText(config.ConfigPath, config.ToText());
+            if (PasswordLibrary.ExternalVaultPath(ini, config.AppDir) == "")
+            {
+                WriteToIni(config.ConfigPath, info, credential);
+                return;
+            }
+            PasswordLibrary.WriteExternalPasswordLibrary(config.ConfigPath, ini, config.AppDir, info);
+        }
+
+        /// <summary>
+        /// 把额外密码/字典文件中的密码合并进当前列表（旧版 MergeExtraPasswordFiles 行为）：
+        /// 去重、最多 2000 条、保留文件内使用次数。返回是否有新增。
+        /// </summary>
+        public static bool MergeExtraPasswordFiles(PasswordLibraryData info, IEnumerable<string> extraFiles,
+            VaultCredential credential = null)
+        {
+            if (info == null || extraFiles == null) return false;
+            var seen = new HashSet<string>(info.Values, StringComparer.Ordinal);
+            var merged = false;
+            foreach (var raw in extraFiles)
+            {
+                var path = PathUtil.TrimPathText(raw ?? "");
+                if (path == "" || !File.Exists(path)) continue;
+                PasswordLibraryData fileInfo;
+                try { fileInfo = PasswordLibrary.ReadPasswordFile(path, credential); }
+                catch { continue; }
+                for (var i = 0; i < fileInfo.Values.Count; i++)
+                {
+                    if (info.Values.Count >= PasswordLibraryStore.MaxEntries) break;
+                    var value = fileInfo.Values[i];
+                    if (!PasswordLibrary.PasswordIsSane(value) || !seen.Add(value)) continue;
+                    info.Values.Add(value);
+                    info.Counts.Add(i < fileInfo.Counts.Count ? fileInfo.Counts[i] : 0);
+                    merged = true;
+                }
+            }
+            return merged;
+        }
+
+        internal static void WriteLocked(string iniPath, string original, PasswordLibraryData info,
             VaultCredential credential, string protectionMode, bool protectionSpecified)
         {
             var vault = PasswordVault.Parse(original);
@@ -88,6 +144,135 @@ namespace ArcFlow.Core.Passwords
             var updated = PasswordLibrary.LibraryRevision(text);
             FileIo.WriteTextAtomic(iniPath, text);
             info.SourceRevision = updated;
+        }
+
+        /// <summary>
+        /// 旧版 SetVaultLocation 的迁移：在内部 INI 与外部明文主文件之间切换，
+        /// 合并目标已有密码，先写目标文件再改配置，失败时保留原配置与原库。
+        /// </summary>
+        public static bool SetVaultLocation(string iniPath, string appDir, string newPathValue, VaultCredential credential)
+        {
+            var raw = PathUtil.TrimPathText((newPathValue ?? "").Trim('"'));
+            var newPath = "";
+            if (raw != "")
+            {
+                newPath = PathUtil.RelativePath(raw, appDir);
+                if (Directory.Exists(newPath))
+                    throw new InvalidOperationException("密码库位置必须是文件路径，不能是文件夹。");
+                var dir = Path.GetDirectoryName(newPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    throw new InvalidOperationException("密码库所在文件夹不存在：" + dir);
+                if (string.Equals(Path.GetFullPath(newPath), Path.GetFullPath(iniPath), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("密码库文件不能是 ArcFlow.ini 本身。");
+            }
+            var changed = false;
+            ConfigFileLock.WithLock(iniPath, () =>
+            {
+                var original = IniDocument.ReadTextLocked(iniPath, true);
+                var doc = IniDocument.FromText(iniPath, original);
+                var oldPath = PasswordLibrary.ExternalVaultPath(doc, appDir);
+                if (string.Equals(newPath, oldPath, StringComparison.OrdinalIgnoreCase)) return;
+                if (newPath != "" && oldPath == "" && PasswordLibrary.HasVaultSection(original) && credential == null)
+                    throw new InvalidOperationException("请先解锁密码库，再更改密码库文件位置。");
+                if (oldPath != "" && !File.Exists(oldPath))
+                    throw new InvalidOperationException("当前密码库文件不存在：" + oldPath);
+                PasswordLibraryData info;
+                if (oldPath != "")
+                {
+                    var oldIni = IniDocument.FromText(iniPath, original);
+                    info = PasswordLibrary.ReadExternalPasswordLibrary(oldIni, appDir, credential);
+                    if (info.Status != "ok" && info.Status != "empty")
+                        throw new InvalidOperationException("当前密码库文件无法读取：" + oldPath);
+                }
+                else info = PasswordLibrary.ParsePasswordLibrary(original, credential);
+                if (newPath != "")
+                {
+                    if (File.Exists(newPath))
+                    {
+                        var targetText = TextFile.ReadAuto(newPath);
+                        if (Regex.IsMatch(targetText ?? "", "(?im)^[ \\t]*\\[set\\][ \\t]*\\r?$"))
+                            throw new InvalidOperationException("这个文件是 ArcFlow 配置文件，请换一个文件作为密码库。");
+                        if (!string.IsNullOrEmpty(targetText))
+                        {
+                            var target = PasswordLibrary.PasswordLibraryLooksLikeIni(targetText)
+                                ? PasswordLibrary.ParsePasswordLibrary(targetText, credential)
+                                : PasswordLibrary.ParsePasswordLines(targetText);
+                            var seen = new HashSet<string>(info.Values, StringComparer.Ordinal);
+                            for (var i = 0; i < target.Values.Count; i++)
+                            {
+                                if (info.Values.Count >= 2000) break;
+                                var value = target.Values[i];
+                                if (!PasswordLibrary.PasswordIsSane(value) || !seen.Add(value)) continue;
+                                info.Values.Add(value);
+                                info.Counts.Add(i < target.Counts.Count ? target.Counts[i] : 0);
+                            }
+                        }
+                    }
+                    PasswordLibrary.WriteExternalPasswordFile(newPath, info);
+                    doc.Set("set", "vaultPath", newPath);
+                    FileIo.WriteTextAtomic(iniPath, doc.ToText());
+                    PasswordLibrary.WriteExternalPasswordMetadata(iniPath, info);
+                    PasswordExternalProbe.ClearCache();
+                }
+                else
+                {
+                    doc.Set("set", "vaultPath", "");
+                    if (doc.Has("passFiles", "1"))
+                    {
+                        doc.ClearNumberedKeys("passFiles");
+                        doc.Set("passFiles", "1", "");
+                    }
+                    WriteLocked(iniPath, doc.ToText(), info, credential, "", true);
+                    PasswordExternalProbe.ClearCache();
+                }
+                changed = true;
+            });
+            return changed;
+        }
+
+        public sealed class RepairResult
+        {
+            public string BackupPath = "";
+            public bool Repaired;
+        }
+
+        /// <summary>
+        /// 启动时修复明文内置密码库：先备份为 ArcFlow.ini.passwordbak_yyyyMMdd_HHmmss，
+        /// 再重写 [password]/[passwordSort]；外部库、受保护库和无变化文件不改写。
+        /// </summary>
+        public static RepairResult RepairPasswordDatabase(string iniPath, string appDir)
+        {
+            var result = new RepairResult();
+            if (string.IsNullOrEmpty(iniPath) || !File.Exists(iniPath)) return result;
+            ConfigFileLock.WithLock(iniPath, () =>
+            {
+                var original = IniDocument.ReadTextLocked(iniPath, true);
+                var doc = IniDocument.FromText(iniPath, original);
+                if (PasswordLibrary.HasVaultSection(original)) return;
+                if (PasswordLibrary.ExternalVaultPath(doc, appDir) != "") return;
+                PasswordLibraryData info;
+                try { info = PasswordLibrary.ParsePasswordLibrary(original); }
+                catch { return; }
+                if (!info.Changed) return;
+                var backup = iniPath + ".passwordbak_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                try
+                {
+                    if (File.Exists(backup)) File.Delete(backup);
+                    File.Copy(iniPath, backup, false);
+                }
+                catch { return; }
+                try
+                {
+                    WriteLocked(iniPath, original, info, null, "", false);
+                    result.BackupPath = backup;
+                    result.Repaired = true;
+                }
+                catch
+                {
+                    try { if (File.Exists(backup)) File.Delete(backup); } catch { }
+                }
+            });
+            return result;
         }
     }
 }

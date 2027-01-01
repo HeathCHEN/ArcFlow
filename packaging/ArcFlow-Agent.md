@@ -396,7 +396,7 @@ ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --la
 
 ## 5. 密码相关行为
 
-- 解压/检查/列目录/检测的密码候选顺序大致为：`--password=`（本次优先）、上次成功使用的密码、密码库/外部密码库、配置的字典文件；密码库保护开启且未解锁时，静默/无头模式只复用本次 Windows 登录已记住的解锁凭据，不会弹解锁窗口；拿不到凭据则以「密码库已锁定，无可用密码」失败（`x`/`t`/`detect --verify` 写入 `errors`，`list`/`detect` 编码探测写入失败原因）。
+- 解压/检查/列目录/检测的密码候选顺序为：`--password=`（本次优先）、上次成功使用的密码、剪贴板（少于 100 字符，去除换行并 Trim）、密码库/外部主文件及额外密码文件、`passDictFile`/额外字典（支持 UTF-8/ANSI/UTF-16，最多前 200 万行，字典候选失败写入只含哈希的 ProbeCache 续跑）、启用 `addDir2Pass` 时压缩包所在文件夹名；`[set] vaultPath` 与 `[passFiles]` 独立并入候选。密码库保护开启且未解锁时，静默/无头模式只复用本次 Windows 登录已记住的解锁凭据（`%LOCALAPPDATA%\ArcFlow\vault-session.dat`），不会弹解锁窗口；交互预览/右键解压按需解锁；旧版注册表记住凭据不迁移。拿不到凭据则以「密码库已锁定，无可用密码」失败（`x`/`t`/`detect --verify` 写入 `errors`，`list`/`detect` 编码探测写入失败原因）。
 - `x` / `t` / `list` / `detect` 的 `--password` 只用于本次调用，不写入任务参数/重试参数和结果 JSON；但命令行本身可能被系统进程列表看到，敏感密码优先用密码库。成功解压会把密码记入任务密码记录/日志展示（受密码库保护设置影响）并更新“上次密码”，如不希望保存请设置 `autoAddPass=0` 并注意 `log.txt`/`cmdLog.txt`/`ArcFlow.log` 的脱敏设置；`detect` 完全只读，不写任务日志、不更新上次密码/密码库。
 - 压缩 `a --password=...` 同样不把密码放进普通任务参数和日志参数；zip 使用 AES-256，7z 可加 `--encrypt-header=on`。
 - 受密码库保护的配置在无头命令中不会弹解锁窗；如密码库使用“保持解锁至 Windows 重启/注销”且本次会话已解锁，可正常使用。

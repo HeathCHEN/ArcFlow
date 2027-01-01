@@ -70,6 +70,8 @@ namespace ArcFlow.Tests
                 selectedEngine = Path.GetFullPath(Directory.Exists(engine) ? Path.Combine(engine, "7z.exe") : engine);
             Environment.SetEnvironmentVariable("ARCFLOW_TEST_7Z", selectedEngine);
             Environment.SetEnvironmentVariable("ARCFLOW_DISABLE_LEGACY_DISCOVERY", "1");
+            Environment.SetEnvironmentVariable("ARCFLOW_DISABLE_CLIPBOARD", "1");
+            PasswordSession.ClipboardReader = () => "";
             foreach (var key in new[] { "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP", "TMP" })
             {
                 var folder = Path.Combine(sandbox, key == "TMP" ? "TEMP" : key);
@@ -173,6 +175,7 @@ namespace ArcFlow.Tests
             RunCase(TestShellMenu);
             RunCase(TestExtractionInteraction);
             RunCase(TestPasswordVaultRemember);
+            RunCase(TestPasswordRuntimePure);
             RunCase(TestTaskLog, "tasklog-smartzip416.log", "sample.zip");
             RunCase(TestConfigLegacyMigrationParity, "SmartZip416-legacy-input.ini", "SmartZip416-legacy-expected.ini");
             RunCase(TestConfigSmartZipAutoMigration);
@@ -226,6 +229,7 @@ namespace ArcFlow.Tests
             RunRepair("CliCoverage");
             RunCase(TestPasswordPromptHook, "secret-header.7z");
             RunCase(TestPasswordSourceCli, "secret-header.7z");
+            RunCase(TestPasswordRuntimeEngine, "secret-aes.zip", "secret-header.7z");
         }
 
         [STAThread]
@@ -749,6 +753,10 @@ namespace ArcFlow.Tests
             Check("x encrypted aes with password", r.Exit == 0 && File.Exists(Path.Combine(out6, "secret.txt")) && File.ReadAllText(Path.Combine(out6, "secret.txt")).Contains("ArcFlow secret content"), "exit=" + r.Exit + " out=" + r.Out + " err=" + r.Err);
             var out6b = Path.Combine(tmpDir, "out6b");
             Directory.CreateDirectory(out6b);
+            var cliIni = Path.Combine(appDir, "ArcFlow.ini");
+            var cliDoc = IniDocument.Load(cliIni);
+            cliDoc.Delete("temp", "lastPass");
+            cliDoc.Save();
             r = RunProcess(exe, appDir, "x", "--output=" + out6b, "--notify=off", "--open-folder=off", "--password=wrong", "--result=" + Path.Combine(tmpDir, "r6b.json"), Path.Combine(fx, "secret-aes.zip"));
             Check("x encrypted wrong password fails", r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"") && r.Out.Contains("\"message\":\"密码错误或压缩包已加密\""), "exit=" + r.Exit + " out=" + r.Out);
 
@@ -1173,6 +1181,10 @@ namespace ArcFlow.Tests
             var encPath = Path.Combine(outDir, "enc7.7z");
             Check("a encrypted 7z header created", r.Exit == 0 && File.Exists(encPath), "exit=" + r.Exit + " out=" + r.Out);
             Directory.CreateDirectory(Path.Combine(tmpDir, "verify6bad"));
+            var compressIni = Path.Combine(appDir, "ArcFlow.ini");
+            var compressDoc = IniDocument.Load(compressIni);
+            compressDoc.Delete("temp", "lastPass");
+            compressDoc.Save();
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "verify6bad"), "--notify=off", "--open-folder=off", encPath);
             Check("a encrypted 7z needs password", r.Exit == 1, "exit=" + r.Exit + " out=" + r.Out);
             var verify6 = Path.Combine(tmpDir, "verify6");
@@ -2190,7 +2202,7 @@ namespace ArcFlow.Tests
             File.Copy(Path.Combine(fx, "secret-aes.zip"), secret);
             service.ScanOnce(t0.AddSeconds(21));
             r = service.ScanOnce(t0.AddSeconds(25));
-            Check("watch scan failure recorded", r.Processed.Count == 0 && r.Failed.Count == 1 && r.Failed[0] == secret && !File.Exists(Path.Combine(outDir, "secret.txt")), "failed=" + string.Join(",", r.Failed.ToArray()));
+            Check("watch scan failure recorded", r.Processed.Count == 0 && r.Failed.Count == 1 && r.Failed[0] == secret && !File.Exists(Path.Combine(outDir, "secret.txt")), "processed=" + string.Join(",", r.Processed.ToArray()) + " failed=" + string.Join(",", r.Failed.ToArray()) + " state=" + (File.Exists(service.Store.StatePath) ? File.ReadAllText(service.Store.StatePath, Encoding.UTF8) : ""));
             Check("watch failed preflight emits no start",
                 !notices.Any(n => n.Kind == "start" && n.Source == secret) &&
                 notices.Any(n => n.Kind == "done" && n.Source == secret && !n.Success && n.OutputPath == ""));
