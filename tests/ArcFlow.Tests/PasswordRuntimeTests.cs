@@ -272,7 +272,12 @@ namespace ArcFlow.Tests
             var hostIni = Path.Combine(hostDir, "ArcFlow.ini");
             File.WriteAllText(hostIni, "[set]\r\npassProbeEnabled=1\r\n[passFiles]\r\n1=" + primary + "\r\n2=" + extra + "\r\n", new UTF8Encoding(false));
             var messages = new List<string[]>();
-            var host = new SettingsStandaloneHost(hostDir, values => { lock (messages) messages.Add(values); }, new MemoryRunKeyStore());
+            Func<WatchOwnerInfo> noOwner = () => null;
+            Func<WatchOwnerInfo, bool, int, bool> noStop = (owner, same, timeout) => true;
+            Action noStart = () => { };
+            Func<WatchOwnerInfo, bool> noRefresh = owner => true;
+            var host = new SettingsStandaloneHost(hostDir, values => { lock (messages) messages.Add(values); }, new MemoryRunKeyStore(),
+                noOwner, noStop, noStart, noRefresh);
             host.HandleUiMessage(new[] { "password-list" });
             var list = messages.FirstOrDefault(m => m[0] == "passwords");
             Check("pw settings merges extra password file",
@@ -302,7 +307,8 @@ namespace ArcFlow.Tests
 
             // 超时状态 + 清除旧状态。
             var timeoutMessages = new List<string[]>();
-            var timeoutHost = new SettingsStandaloneHost(hostDir, values => { lock (timeoutMessages) timeoutMessages.Add(values); }, new MemoryRunKeyStore());
+            var timeoutHost = new SettingsStandaloneHost(hostDir, values => { lock (timeoutMessages) timeoutMessages.Add(values); }, new MemoryRunKeyStore(),
+                noOwner, noStop, noStart, noRefresh);
             try
             {
                 PasswordExternalProbe.DefaultTimeoutMs = 40;
@@ -449,7 +455,12 @@ namespace ArcFlow.Tests
                 + "[temp]\r\nlastPass=beta\r\n";
             File.WriteAllText(iniPath, iniText, new UTF8Encoding(false));
             var messages = new List<string[]>();
-            var host = new SettingsStandaloneHost(appDir, values => { lock (messages) messages.Add(values); }, new MemoryRunKeyStore());
+            Func<WatchOwnerInfo> noOwner = () => null;
+            Func<WatchOwnerInfo, bool, int, bool> noStop = (owner, same, timeout) => true;
+            Action noStart = () => { };
+            Func<WatchOwnerInfo, bool> noRefresh = owner => true;
+            var host = new SettingsStandaloneHost(appDir, values => { lock (messages) messages.Add(values); }, new MemoryRunKeyStore(),
+                noOwner, noStop, noStart, noRefresh);
             host.HandleUiMessage(new[] { "password-list" });
             var external = Path.Combine(appDir, "external.txt");
             var extra = Path.Combine(appDir, "extra.txt");
