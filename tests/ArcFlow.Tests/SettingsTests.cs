@@ -246,19 +246,24 @@ namespace ArcFlow.Tests
 
             var appDir = @"C:\Program Files\ArcFlow 测试";
             Eq("shell command open zip", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" o \"%1\"", ShellMenuService.CommandFor(0, appDir));
-            Eq("shell command extract", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" x --notify=off --open-folder=off \"%1\"", ShellMenuService.CommandFor(1, appDir));
+            Eq("shell command extract", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" x \"%1\"", ShellMenuService.CommandFor(1, appDir));
             Eq("shell command compress", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" a --format=zip \"%1\"", ShellMenuService.CommandFor(2, appDir));
-            Eq("shell command code page", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" xc --notify=off --open-folder=off \"%1\"", ShellMenuService.CommandFor(3, appDir));
+            Eq("shell command code page", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" xc \"%1\"", ShellMenuService.CommandFor(3, appDir));
             Eq("shell command panel", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.Settings.exe\" --standalone", ShellMenuService.CommandFor(4, appDir));
             Eq("shell command preview", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.Settings.exe\" --preview \"%1\"", ShellMenuService.CommandFor(5, appDir));
-            Eq("shell command check", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" t --notify=off \"%1\"", ShellMenuService.CommandFor(6, appDir));
+            Eq("shell command check", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" t \"%1\"", ShellMenuService.CommandFor(6, appDir));
+            Eq("shell command extract to", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" xto \"%1\"", ShellMenuService.CommandFor(7, appDir));
+            Eq("shell command extract here", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" xhere \"%1\"", ShellMenuService.CommandFor(8, appDir));
+            Check("shell menu enabled commands keep interactive flags",
+                ShellMenuService.Items.All(item => !item.Arguments.Contains("--notify=off")
+                    && !item.Arguments.Contains("--open-folder=off")));
             Eq("shell label legacy replacement", "ArcFlow", ShellMenuService.NormalizeLabel("SmartZip", 0));
             Eq("shell item keys align with legacy order", "openZipName,unZipName,addZipName,unZipCPName,panelName,previewName,checkZipName,unZipToName,unZipHereName",
                 string.Join(",", ShellMenuService.Keys));
             Check("shell legacy menu value detects smartzip exe", ShellMenuService.IsLegacySmartZipMenuValue("\"F:\\系统软件\\SmartZip\\SmartZip.exe\""));
             Check("shell legacy menu value detects context menu helper", ShellMenuService.IsLegacySmartZipMenuValue("\"C:\\Tools\\SmartZip_4.0\\Contextmenu.exe\" t"));
             Check("shell legacy menu value detects legacy settings exe", ShellMenuService.IsLegacySmartZipMenuValue("\"D:\\LegacySmartZip\\SmartZip.Settings.exe\",0"));
-            Check("shell legacy menu value ignores arcflow command", !ShellMenuService.IsLegacySmartZipMenuValue("\"F:\\系统软件\\ArcFlow\\ArcFlow.exe\" x --notify=off --open-folder=off \"%1\""));
+            Check("shell legacy menu value ignores arcflow command", !ShellMenuService.IsLegacySmartZipMenuValue("\"F:\\系统软件\\ArcFlow\\ArcFlow.exe\" x \"%1\""));
             Check("shell legacy menu value ignores unrelated smartzip viewer", !ShellMenuService.IsLegacySmartZipMenuValue("\"C:\\Tools\\SmartZipViewer\\SmartZip.exe\""));
             Check("shell legacy menu value ignores empty", !ShellMenuService.IsLegacySmartZipMenuValue(""));
 

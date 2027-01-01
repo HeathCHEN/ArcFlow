@@ -168,6 +168,8 @@ namespace ArcFlow.Tests
             RunCase(TestPreviewProbePolicy);
             RunCase(TestMojibake);
             RunCase(TestShellMenu);
+            RunCase(TestExtractionInteraction);
+            RunCase(TestPasswordVaultRemember);
             RunCase(TestTaskLog, "tasklog-smartzip416.log", "sample.zip");
             RunCase(TestConfigLegacyMigrationParity, "SmartZip416-legacy-input.ini", "SmartZip416-legacy-expected.ini");
             RunCase(TestConfigSmartZipAutoMigration);
@@ -214,6 +216,7 @@ namespace ArcFlow.Tests
             RunCase(TestCliOpen);
             RunRepair("Cli");
             RunRepair("CliCoverage");
+            RunCase(TestPasswordPromptHook, "secret-header.7z");
         }
 
         [STAThread]
@@ -945,7 +948,7 @@ namespace ArcFlow.Tests
             Directory.CreateDirectory(hereDir);
             var hereZip = Path.Combine(hereDir, "sample.zip");
             File.Copy(Path.Combine(fx, "sample.zip"), hereZip);
-            r = RunProcess(exe, appDir, "xhere", hereZip);
+            r = RunProcess(exe, appDir, "xhere", "--notify=off", "--open-folder=off", hereZip);
             Check("xhere direct to source", r.Exit == 0 && File.Exists(Path.Combine(hereDir, "a.txt")) && r.Out.Contains("\"status\":\"ok\""), "exit=" + r.Exit + " out=" + r.Out + " files=" + string.Join(",", Directory.GetFiles(hereDir).Select(Path.GetFileName)));
 
             r = RunProcess(exe, appDir, "x", "--output=" + Path.Combine(tmpDir, "no-such-out"), "--result=" + Path.Combine(tmpDir, "rx.json"), Path.Combine(fx, "sample.zip"));

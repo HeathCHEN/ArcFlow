@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Util;
 
@@ -42,9 +43,47 @@ namespace ArcFlow.Core.Passwords
             Used.Add(password);
         }
 
-        private void Include(string value)
+        private bool Include(string value)
         {
-            if (!string.IsNullOrEmpty(value) && seen.Add(value)) candidates.Add(value);
+            if (string.IsNullOrEmpty(value) || !seen.Add(value)) return false;
+            candidates.Add(value);
+            return true;
+        }
+
+        private void IncludeExtraPasswordFiles(ConfigSnapshot config)
+        {
+            try
+            {
+                var ini = IniDocument.FromText(config.ConfigPath, config.ToText());
+                foreach (var file in PasswordLibrary.PassExtraFiles(ini, config.AppDir))
+                {
+                    if (string.IsNullOrEmpty(file) || !File.Exists(file)) continue;
+                    string text;
+                    try { text = TextFile.ReadAuto(file); }
+                    catch { continue; }
+                    if (PasswordLibrary.PasswordLibraryLooksLikeIni(text))
+                    {
+                        try
+                        {
+                            var info = PasswordLibrary.ParsePasswordLibrary(text);
+                            foreach (var value in info.Values) Include(value);
+                        }
+                        catch { }
+                        continue;
+                    }
+                    var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                    var count = 0;
+                    foreach (var raw in lines)
+                    {
+                        if (count >= 2000000) break;
+                        var line = raw;
+                        if (line.Length > 0 && line[0] == '\uFEFF') line = line.Substring(1);
+                        if (!PasswordLibrary.PasswordIsSane(line)) continue;
+                        if (Include(line)) count++;
+                    }
+                }
+            }
+            catch { }
         }
 
         public static PasswordSession Create(ConfigSnapshot config, string commandPassword, VaultCredential credential = null)
@@ -62,8 +101,9 @@ namespace ArcFlow.Core.Passwords
             try
             {
                 var text = config.ToText();
-                var info = !locked && PathUtil.TrimPathText(config.Get("vaultPath")) != ""
-                    ? PasswordLibrary.ReadExternalPasswordLibrary(IniDocument.FromText(config.ConfigPath, text), config.AppDir, credential)
+                var ini = IniDocument.FromText(config.ConfigPath, text);
+                var info = !locked && PasswordLibrary.ExternalVaultPath(ini, config.AppDir) != ""
+                    ? PasswordLibrary.ReadExternalPasswordLibrary(ini, config.AppDir, credential)
                     : PasswordLibrary.ParsePasswordLibrary(text, credential);
                 session.LibraryInfo = info;
                 if (info.Status != "ok")
@@ -73,6 +113,7 @@ namespace ArcFlow.Core.Passwords
                 }
                 session.Include(info.LastPass);
                 foreach (var value in info.Values) session.Include(value);
+                session.IncludeExtraPasswordFiles(config);
             }
             catch (Exception)
             {

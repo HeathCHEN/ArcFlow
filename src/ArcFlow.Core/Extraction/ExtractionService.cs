@@ -15,6 +15,22 @@ using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Extraction
 {
+    public sealed class PasswordPromptRequest
+    {
+        public string Archive = "";
+        public int Attempt;
+        public string LastError = "";
+        public int CandidateCount;
+        public bool VaultLocked;
+    }
+
+    public sealed class VaultUnlockRequest
+    {
+        public ConfigSnapshot Config;
+        public VaultData Vault;
+        public string Archive = "";
+    }
+
     public sealed class ExtractionRequest
     {
         public ConfigSnapshot Config;
@@ -53,6 +69,9 @@ namespace ArcFlow.Core.Extraction
         public bool NonBlocking;
         public Func<bool> CanRecycle;
         public Action<PipelineProgress> Progress;
+        // Interactive hooks. Null in headless/silent mode; callers only wire them when UI is allowed.
+        public Func<PasswordPromptRequest, string> PasswordPrompt;
+        public Func<VaultUnlockRequest, VaultCredential> VaultUnlock;
 
         internal ExtractionRequest Snapshot()
         {
@@ -193,6 +212,22 @@ namespace ArcFlow.Core.Extraction
             if (publish == null) return;
             try { publish(PipelineProgress.Mark("extract-start", frame)); }
             catch { /* 进度观察者不能中断真实解压。 */ }
+        }
+
+        internal void NotifyPasswordTry(ExtractionFrameContext frame, int index, int total)
+        {
+            var publish = Request.Progress;
+            if (publish == null) return;
+            try { publish(PipelineProgress.Mark("password-try", frame, index + "/" + total)); }
+            catch { }
+        }
+
+        internal void NotifyPasswordPrompt(ExtractionFrameContext frame)
+        {
+            var publish = Request.Progress;
+            if (publish == null) return;
+            try { publish(PipelineProgress.Mark("password-prompt", frame)); }
+            catch { }
         }
 
         internal void FailFrame(ExtractionFrameContext frame, string reason)
@@ -828,6 +863,41 @@ namespace ArcFlow.Core.Extraction
             return run;
         }
 
+        private static void UnlockVaultForFrame(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            var config = ctx.Request.Config;
+            if (config == null) return;
+            try
+            {
+                var vault = PasswordVault.Parse(config.ToText());
+                if (vault == null) return;
+                VaultCredential credential = null;
+                try
+                {
+                    credential = ctx.Request.VaultUnlock(new VaultUnlockRequest
+                    {
+                        Config = config, Vault = vault, Archive = frame.DisplayPath
+                    });
+                }
+                catch { credential = null; }
+                if (credential == null || !PasswordVault.Matches(vault, credential))
+                {
+                    ctx.AddStep("已取消解锁密码库");
+                    return;
+                }
+                var session = PasswordSession.Create(config, ctx.Request.Password, credential);
+                ctx.Request.Credential = credential;
+                ctx.Passwords = session;
+                if (vault.Mode == "restart")
+                {
+                    try { PasswordVaultRemember.Remember(config, vault, credential); }
+                    catch { }
+                }
+                ctx.AddStep("密码库已解锁");
+            }
+            catch (Exception ex) { ctx.AddStep("密码库解锁失败: " + ex.Message); }
+        }
+
         internal static long ListedBytes(string listing)
         {
             long bytes = 0;
@@ -875,9 +945,14 @@ namespace ArcFlow.Core.Extraction
             var password = "";
             if (encrypted)
             {
+                if (ctx.Passwords.Issue == "密码库已锁定，无可用密码" && ctx.Request.VaultUnlock != null)
+                    UnlockVaultForFrame(ctx, frame);
                 ctx.AddStep("密码候选: " + ctx.Passwords.CandidateCount + " 个");
-                foreach (var candidate in ctx.Passwords.Candidates)
+                var candidates = ctx.Passwords.Candidates;
+                for (var ci = 0; ci < candidates.Count; ci++)
                 {
+                    ctx.NotifyPasswordTry(frame, ci + 1, candidates.Count);
+                    var candidate = candidates[ci];
                     var pass = " " + PathUtil.QuoteArg("-p" + candidate);
                     var test = Invoke(ctx, exe, "t -y" + options + pass + input);
                     if (SevenZipRunner.Classify(test) != AttemptKind.Succeeded) continue;
@@ -886,8 +961,58 @@ namespace ArcFlow.Core.Extraction
                     ctx.Passwords.RecordSuccess(candidate);
                     break;
                 }
-                if (password == "") { ctx.FailFrame(frame, "密码错误或压缩包已加密"); return; }
-                ctx.AddStep("密码匹配: 7-Zip");
+                if (password != "")
+                    ctx.AddStep("密码匹配: 7-Zip");
+                else if (ctx.Request.PasswordPrompt != null)
+                {
+                    var attempts = 0;
+                    var lastError = "";
+                    while (!ctx.IsCancelled())
+                    {
+                        ctx.NotifyPasswordPrompt(frame);
+                        string typedPassword = null;
+                        try
+                        {
+                            typedPassword = ctx.Request.PasswordPrompt(new PasswordPromptRequest
+                            {
+                                Archive = frame.DisplayPath,
+                                Attempt = attempts,
+                                LastError = lastError,
+                                CandidateCount = ctx.Passwords.CandidateCount,
+                                VaultLocked = ctx.Passwords.Issue == "密码库已锁定，无可用密码"
+                            });
+                        }
+                        catch { typedPassword = null; }
+                        if (string.IsNullOrEmpty(typedPassword)) break;
+                        var pass = " " + PathUtil.QuoteArg("-p" + typedPassword);
+                        var test = Invoke(ctx, exe, "t -y" + options + pass + input);
+                        attempts++;
+                        if (SevenZipRunner.Classify(test) == AttemptKind.Succeeded)
+                        {
+                            password = typedPassword;
+                            options += pass;
+                            ctx.Passwords.RecordSuccess(typedPassword);
+                            ctx.AddStep("密码匹配: 手动输入");
+                            break;
+                        }
+                        lastError = "密码不正确，请重试";
+                    }
+                    if (password == "")
+                    {
+                        ctx.FailFrame(frame, attempts > 0
+                            ? "密码错误或压缩包已加密（已取消输入密码）" : "已取消输入密码");
+                        return;
+                    }
+                }
+                else
+                {
+                    var reason = ctx.Passwords.Issue == "密码库已锁定，无可用密码"
+                        ? (candidates.Count == 0 ? "密码库已锁定，无可用密码"
+                            : "密码错误或压缩包已加密（密码库已锁定，无可用密码）")
+                        : "密码错误或压缩包已加密";
+                    ctx.FailFrame(frame, reason);
+                    return;
+                }
             }
             if (!frame.IsNested && (ctx.Request.Precheck ?? ctx.Config.GetBool("extractPrecheck", true))
                 && frame.Group.Members.Sum(m => m.Size) >= 20L * 1024 * 1024)

@@ -251,7 +251,14 @@ namespace ArcFlow.Core.Extraction
                 catch { flow = null; }
                 ctx.Check();
                 if (!root.Unchanged()) throw new IOException("源文件在解压前已发生变化");
-                ctx.Passwords = PasswordSession.Create(request.Config, request.Password, request.Credential);
+                var credential = request.Credential;
+                if (credential == null && request.Config != null)
+                {
+                    try { credential = PasswordVaultRemember.TryLoad(request.Config); }
+                    catch { credential = null; }
+                    if (credential != null) request.Credential = credential;
+                }
+                ctx.Passwords = PasswordSession.Create(request.Config, request.Password, credential);
                 ctx.Result.TempRoot = OutputCommit.Temporary(Path.GetTempPath());
                 var frame = CreateFrame(ctx, root, 0);
                 var observer = PipelineProgress.Chain(flow, PipelineProgress.Observe(request.Progress));

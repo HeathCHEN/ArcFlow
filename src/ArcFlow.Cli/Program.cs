@@ -338,6 +338,7 @@ namespace ArcFlow.Cli
         private static int RunExtract(CliArguments cli, ConfigSnapshot config)
         {
             var groups = ArchiveDetect.BuildVolumeGroups(cli.Sources);
+            var interactive = ExtractionInteraction.IsInteractive(Environment.UserInteractive, cli.ResultPath, cli.Get("notify"));
             var requests = new List<ExtractionRequest>();
             var planned = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var results = new ExtractionResult[groups.Count];
@@ -358,7 +359,9 @@ namespace ArcFlow.Cli
             }
             if (requests.Count > 0)
             {
-                var batch = ExtractionService.ExtractBatch(requests, requests.Count == groups.Count);
+                IList<ExtractionResult> batch = interactive
+                    ? RunInteractiveBatch(config, groups, requests)
+                    : ExtractionService.ExtractBatch(requests, requests.Count == groups.Count);
                 foreach (var result in batch)
                 {
                     int index;
@@ -370,6 +373,30 @@ namespace ArcFlow.Cli
             for (var i = 0; i < groups.Count; i++)
                 if (results[i] == null) results[i] = Blocked(cli, groups[i], "分卷组已变化，未取得独立任务结果。");
             return Finish(cli, config, "x", results, groups);
+        }
+
+        private static IList<ExtractionResult> RunInteractiveBatch(ConfigSnapshot config,
+            IList<ArchiveDetect.VolumeGroup> groups, List<ExtractionRequest> requests)
+        {
+            long totalBytes = groups.Sum(group => group.SetBytes);
+            var showProgress = ExtractionInteraction.ShouldShowProgress(config.GetInt("hideRunSize", 10), totalBytes);
+            var names = groups.Select(group => Path.GetFileName(group.First))
+                .Where(name => !string.IsNullOrEmpty(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var initial = names.Count == 1
+                ? "正在解压：" + names[0]
+                : "正在处理 " + names.Count + " 个压缩包";
+            using (var session = new InteractiveExtractionSession(showProgress, initial))
+            {
+                foreach (var request in requests)
+                {
+                    request.Cancel = session.IsCancelled;
+                    request.Progress = session.UpdateProgress;
+                    request.PasswordPrompt = session.PromptPassword;
+                    request.VaultUnlock = session.UnlockVault;
+                }
+                return session.Run(() => (IList<ExtractionResult>)ExtractionService.ExtractBatch(
+                    requests, requests.Count == groups.Count));
+            }
         }
 
         private static ExtractionResult Blocked(CliArguments cli, ArchiveDetect.VolumeGroup group, string reason)

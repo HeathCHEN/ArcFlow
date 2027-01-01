@@ -36,12 +36,12 @@ namespace ArcFlow.Core.Shell
         // Key is the stable configuration ID. Keep legacy wire and registration order.
         public static readonly IList<ShellMenuItem> Items = Array.AsReadOnly(new[] {
             new ShellMenuItem("openZipName", "OpenZip", "o", "用 7-Zip 打开", "o", true),
-            new ShellMenuItem("unZipName", "UnZip", "x", "智能解压", "x --notify=off --open-folder=off"),
+            new ShellMenuItem("unZipName", "UnZip", "x", "智能解压", "x"),
             new ShellMenuItem("addZipName", "AddZip", "a", "创建压缩包", "a --format=zip", true),
-            new ShellMenuItem("unZipCPName", "UnZipCP", "xc", "手动指定代码页解压", "xc --notify=off --open-folder=off"),
+            new ShellMenuItem("unZipCPName", "UnZipCP", "xc", "手动指定代码页解压", "xc"),
             new ShellMenuItem("panelName", "Panel", "", "打开ArcFlow控制面板", "--standalone", true, true),
             new ShellMenuItem("previewName", "Preview", "preview", "解压前预览", "--preview", false, true),
-            new ShellMenuItem("checkZipName", "CheckZip", "t", "检查压缩包", "t --notify=off"),
+            new ShellMenuItem("checkZipName", "CheckZip", "t", "检查压缩包", "t"),
             new ShellMenuItem("unZipToName", "UnZipTo", "xto", "解压到…", "xto"),
             new ShellMenuItem("unZipHereName", "UnZipHere", "xhere", "解压到当前位置", "xhere")
         });

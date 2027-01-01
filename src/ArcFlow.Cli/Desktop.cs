@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows.Forms;
 using ArcFlow.Core;
 using ArcFlow.Core.Config;
+using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
@@ -101,9 +103,14 @@ namespace ArcFlow.Cli
         private static void ShowOutcome(CliArguments cli, ConfigSnapshot config, string status, IList<TaskLogEntry> logs)
         {
             if (!Environment.UserInteractive) return;
-            var extract = logs[0].Action == "x";
-            if (status == "ok" && (extract || cli.Command == "o")
-                && cli.Flag("open-folder", extract && config.GetBool("openFolderAfter")))
+            var extract = logs.Count > 0 && logs[0].Action == "x";
+            if (extract)
+            {
+                ShowExtractionOutcome(cli, config, status, logs);
+                return;
+            }
+            if (status == "ok" && cli.Command == "o"
+                && cli.Flag("open-folder", config.GetBool("openFolderAfter")))
             {
                 var directories = logs.SelectMany(log => log.Outputs)
                     .Select(path => Directory.Exists(path) ? path : Path.GetDirectoryName(path))
@@ -111,7 +118,7 @@ namespace ArcFlow.Cli
                 foreach (var dir in directories)
                     using (Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true })) { }
             }
-            var defaultNotify = (extract || cli.Command == "t") && config.GetBool("resultNotify", true)
+            var defaultNotify = cli.Command == "t" && config.GetBool("resultNotify", true)
                 && (GetStdHandle(StdOutputHandle) == IntPtr.Zero || !Console.IsOutputRedirected);
             if (!cli.Flag("notify", defaultNotify)) return;
             var lines = new List<string>();
@@ -123,6 +130,128 @@ namespace ArcFlow.Cli
             if (logs.Count > 10) lines.Add("其余任务请查看任务列表。");
             MessageBox.Show(string.Join(Environment.NewLine, lines), "ArcFlow · " + TaskLogWriter.ResultText(status),
                 MessageBoxButtons.OK, status == "ok" ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+
+        private static void ShowExtractionOutcome(CliArguments cli, ConfigSnapshot config, string status, IList<TaskLogEntry> logs)
+        {
+            var anySuccess = logs.Any(log => log.Result == "成功");
+            var openFolder = cli.Flag("open-folder", config.GetBool("openFolderAfter"));
+            if (ExtractionInteraction.ShouldOpenFolder(openFolder, status, anySuccess))
+                OpenExtractionFolders(config, logs);
+            if (!ExtractionInteraction.ShouldShowResultSummary(config.GetBool("resultNotify", true), status)) return;
+            var text = BuildSummaryText(status, logs);
+            ShowResultSummaryDialog("ArcFlow - 解压结果通知", text);
+        }
+
+        private static string BuildSummaryText(string status, IList<TaskLogEntry> logs)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("最终结果：" + TaskLogWriter.ResultText(status));
+            foreach (var log in logs.Take(10))
+            {
+                sb.AppendLine();
+                sb.AppendLine("原始文件：" + log.File);
+                sb.AppendLine("处理结果：" + log.Result);
+                var outputs = log.Outputs.Where(p => !string.IsNullOrEmpty(p)).Take(10).ToList();
+                if (outputs.Count > 0)
+                {
+                    sb.AppendLine("最终产物：");
+                    foreach (var path in outputs)
+                        sb.AppendLine("  " + path + (Directory.Exists(path) ? "（文件夹）" : ""));
+                }
+                if (log.Result != "成功")
+                {
+                    var reasons = log.Steps.Where(s => s.StartsWith("失败:", StringComparison.Ordinal)
+                        || s.StartsWith("跳过:", StringComparison.Ordinal)).ToList();
+                    if (reasons.Count == 0)
+                        reasons = log.Steps.Skip(Math.Max(0, log.Steps.Count - 3)).ToList();
+                    if (reasons.Count > 0)
+                    {
+                        sb.AppendLine(log.Result == "部分成功" ? "原因 / 跳过：" : "失败原因：");
+                        foreach (var reason in reasons.Take(8)) sb.AppendLine("  " + reason);
+                    }
+                }
+            }
+            if (logs.Count > 10) sb.AppendLine("其余任务请查看任务列表。");
+            return sb.ToString().TrimEnd();
+        }
+
+        private static void OpenExtractionFolders(ConfigSnapshot config, IList<TaskLogEntry> logs)
+        {
+            var directories = new List<string>();
+            foreach (var log in logs.Where(l => l.Result == "成功" || l.Result == "部分成功"))
+            {
+                foreach (var path in log.Outputs)
+                {
+                    if (string.IsNullOrEmpty(path)) continue;
+                    AddDirectory(directories, Directory.Exists(path) ? path : Path.GetDirectoryName(path));
+                }
+            }
+            if (directories.Count == 0)
+            {
+                var target = config.ResolvePath("targetDir");
+                if (!string.IsNullOrEmpty(target) && Directory.Exists(target)) AddDirectory(directories, target);
+                else foreach (var log in logs.Where(l => l.Result == "成功" || l.Result == "部分成功"))
+                {
+                    var source = log.Sources.Count > 0 ? log.Sources[0] : log.File;
+                    AddDirectory(directories, Path.GetDirectoryName(source ?? ""));
+                }
+            }
+            foreach (var dir in directories.Take(5))
+            {
+                try
+                {
+                    using (Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true })) { }
+                }
+                catch { }
+            }
+        }
+
+        private static void AddDirectory(List<string> directories, string path)
+        {
+            if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
+            if (directories.Any(d => string.Equals(d, path, StringComparison.OrdinalIgnoreCase))) return;
+            directories.Add(path);
+        }
+
+        private static void ShowResultSummaryDialog(string title, string text)
+        {
+            using (var dialog = new Form
+            {
+                Text = title,
+                StartPosition = FormStartPosition.CenterScreen,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = true,
+                ClientSize = new System.Drawing.Size(640, 440)
+            })
+            {
+                var box = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    Left = 16,
+                    Top = 16,
+                    Width = 608,
+                    Height = 360,
+                    Text = text ?? "",
+                    BackColor = System.Drawing.SystemColors.Window,
+                    AccessibleName = "结果摘要", AccessibleRole = AccessibleRole.Text
+                };
+                var ok = new Button
+                {
+                    Text = "确定", Left = 544, Top = 392, Width = 80, Height = 28,
+                    DialogResult = DialogResult.OK, AccessibleName = "确定",
+                    AccessibleRole = AccessibleRole.PushButton
+                };
+                dialog.Controls.AddRange(new Control[] { box, ok });
+                dialog.AcceptButton = ok;
+                dialog.CancelButton = ok;
+                dialog.Shown += (sender, args) => { dialog.Activate(); ok.Focus(); };
+                dialog.ShowDialog();
+            }
         }
 
         private static int RunWatch()

@@ -1,0 +1,328 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using ArcFlow.Cli;
+using ArcFlow.Core.Config;
+using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Passwords;
+
+namespace ArcFlow.Tests
+{
+    internal static partial class Program
+    {
+        private static void TestExtractionInteraction()
+        {
+            var root = Path.GetDirectoryName(TempPath("x"));
+            try
+            {
+                var zip = Path.Combine(root, "input.zip");
+                File.WriteAllText(zip, "x");
+                var normal = CliArguments.Parse(new[] { "x", zip });
+                Check("cli extract defaults to interactive",
+                    !normal.Silent && ExtractionInteraction.IsInteractive(true, normal.ResultPath, normal.Get("notify")));
+                var openOff = CliArguments.Parse(new[] { "x", "--open-folder=off", zip });
+                Check("cli open-folder off alone keeps interactive notify",
+                    !openOff.Silent && ExtractionInteraction.IsInteractive(true, openOff.ResultPath, openOff.Get("notify")));
+                var notifyOff = CliArguments.Parse(new[] { "x", "--notify=off", "--open-folder=off", zip });
+                Check("cli explicit notify off is silent",
+                    notifyOff.Silent && !ExtractionInteraction.IsInteractive(true, notifyOff.ResultPath, notifyOff.Get("notify")));
+                var result = CliArguments.Parse(new[] { "x", "--result=" + Path.Combine(root, "r1.json"), zip });
+                Check("cli result path is silent",
+                    result.Silent && !ExtractionInteraction.IsInteractive(true, result.ResultPath, result.Get("notify")));
+                var resultOn = CliArguments.Parse(new[] { "x", "--notify=on", "--result=" + Path.Combine(root, "r2.json"), zip });
+                Check("cli result keeps silent with notify on",
+                    resultOn.Silent && !ExtractionInteraction.IsInteractive(true, resultOn.ResultPath, resultOn.Get("notify")));
+                var xhere = CliArguments.Parse(new[] { "xhere", zip });
+                Check("cli xhere defaults to interactive", !xhere.Silent
+                    && ExtractionInteraction.IsInteractive(true, xhere.ResultPath, xhere.Get("notify")));
+                var xto = CliArguments.Parse(new[] { "xto", zip });
+                Check("cli xto defaults to interactive", !xto.Silent
+                    && ExtractionInteraction.IsInteractive(true, xto.ResultPath, xto.Get("notify")));
+                var xc = CliArguments.Parse(new[] { "xc", "--code-page=936", zip });
+                Check("cli xc defaults to interactive", !xc.Silent
+                    && ExtractionInteraction.IsInteractive(true, xc.ResultPath, xc.Get("notify")));
+                Check("non interactive host never shows ui",
+                    !ExtractionInteraction.IsInteractive(false, "", "on"));
+
+                Check("progress hidden below threshold", !ExtractionInteraction.ShouldShowProgress(10, 10L * ExtractionInteraction.Megabyte - 1));
+                Check("progress shown at threshold", ExtractionInteraction.ShouldShowProgress(10, 10L * ExtractionInteraction.Megabyte));
+                Check("progress shown above threshold", ExtractionInteraction.ShouldShowProgress(10, 12L * ExtractionInteraction.Megabyte));
+                Check("progress threshold zero shows all", ExtractionInteraction.ShouldShowProgress(0, 1));
+
+                Check("result summary shown when setting on", ExtractionInteraction.ShouldShowResultSummary(true, "ok"));
+                Check("result summary hides success when setting off", !ExtractionInteraction.ShouldShowResultSummary(false, "ok"));
+                Check("result summary still shows partial when setting off", ExtractionInteraction.ShouldShowResultSummary(false, "partial"));
+                Check("result summary still shows failure when setting off", ExtractionInteraction.ShouldShowResultSummary(false, "failed"));
+                Check("result summary still shows skipped when setting off", ExtractionInteraction.ShouldShowResultSummary(false, "skipped"));
+                Check("result summary still shows cancelled when setting off", ExtractionInteraction.ShouldShowResultSummary(false, "cancelled"));
+
+                Check("open folder allowed on success", ExtractionInteraction.ShouldOpenFolder(true, "ok", true));
+                Check("open folder allowed on partial with success", ExtractionInteraction.ShouldOpenFolder(true, "partial", true));
+                Check("open folder rejected on failure", !ExtractionInteraction.ShouldOpenFolder(true, "failed", false));
+                Check("open folder rejected when disabled", !ExtractionInteraction.ShouldOpenFolder(false, "ok", true));
+                Check("open folder rejected without success", !ExtractionInteraction.ShouldOpenFolder(true, "ok", false));
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        private static void TestPasswordVaultRemember()
+        {
+            var root = Path.GetDirectoryName(TempPath("x"));
+            try
+            {
+                var salt = new byte[16];
+                for (var i = 0; i < salt.Length; i++) salt[i] = (byte)(i * 7 + 1);
+                var credential = PasswordVault.Derive("VaultPass123", salt);
+                var library = "[password]\r\n1=alpha\r\n\r\n[temp]\r\nlastPass=alpha\r\n";
+                var sealedRestart = PasswordVault.Seal(library, credential, "restart");
+                var sealedAsk = PasswordVault.Seal(library, credential, "ask");
+                var restartVault = PasswordVault.Parse(sealedRestart);
+                var askVault = PasswordVault.Parse(sealedAsk);
+                var iniPath = Path.Combine(root, "ArcFlow.ini");
+                var restartConfig = new ConfigSnapshot(iniPath, root, "[set]\r\npassProbeEnabled=1\r\n\r\n" + sealedRestart);
+                var askConfig = new ConfigSnapshot(iniPath, root, "[set]\r\npassProbeEnabled=1\r\n\r\n" + sealedAsk);
+                var cache = Path.Combine(root, "vault-session.dat");
+                PasswordVaultRemember.Clear(cache);
+                Check("vault remember rejects ask mode",
+                    !PasswordVaultRemember.Remember(askConfig, askVault, credential, cache, "logon-1"));
+                Check("vault remember stores restart mode",
+                    PasswordVaultRemember.Remember(restartConfig, restartVault, credential, cache, "logon-1") && File.Exists(cache));
+                var raw = File.ReadAllText(cache, Encoding.UTF8);
+                Check("vault remember cache is protected", raw.Length > 0 && !raw.Contains("alpha") && !raw.Contains("VaultPass123"));
+                var loaded = PasswordVaultRemember.TryLoad(restartConfig, cache, "logon-1");
+                Check("vault remember loads for same logon",
+                    loaded != null && PasswordVault.Open(restartVault, loaded) == library);
+                Check("vault remember rejects other logon", PasswordVaultRemember.TryLoad(restartConfig, cache, "logon-2") == null);
+                var otherConfig = new ConfigSnapshot(Path.Combine(root, "other.ini"), root,
+                    "[set]\r\npassProbeEnabled=1\r\n\r\n" + sealedRestart);
+                Check("vault remember rejects other config", PasswordVaultRemember.TryLoad(otherConfig, cache, "logon-1") == null);
+                Check("vault remember rejects ask vault", PasswordVaultRemember.TryLoad(askConfig, cache, "logon-1") == null);
+                var salt2 = new byte[16];
+                salt2[0] = 9;
+                var changedVault = PasswordVault.Seal(library, PasswordVault.Derive("VaultPass123", salt2), "restart");
+                var changedConfig = new ConfigSnapshot(iniPath, root, "[set]\r\npassProbeEnabled=1\r\n\r\n" + changedVault);
+                Check("vault remember rejects changed vault", PasswordVaultRemember.TryLoad(changedConfig, cache, "logon-1") == null);
+                var wrongKey = new VaultCredential { Id = restartVault.Id, Salt = restartVault.Salt, Key = new byte[32] };
+                Check("vault remember rejects unusable credential",
+                    !PasswordVaultRemember.Remember(restartConfig, restartVault, wrongKey, cache, "logon-1"));
+                PasswordVaultRemember.Clear(cache);
+                Check("vault remember clear removes cache", !File.Exists(cache));
+                Check("vault logon key available", !string.IsNullOrEmpty(PasswordVaultRemember.CurrentLogonKey()));
+                var defaultPath = PasswordVaultRemember.DefaultPath();
+                var localRoot = (Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "").TrimEnd('\\') + "\\";
+                Check("vault remember default path lives under isolated local app data",
+                    localRoot.Length > 1 && defaultPath.StartsWith(localRoot, StringComparison.OrdinalIgnoreCase)
+                    && defaultPath.EndsWith("\\ArcFlow\\vault-session.dat", StringComparison.OrdinalIgnoreCase), defaultPath);
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        private static void TestPasswordPromptHook()
+        {
+            var z7 = selectedEngine;
+            var zipDir = Path.GetDirectoryName(z7);
+            var archive = Path.Combine(FixtureDir, "fixtures", "secret-header.7z");
+            var root = Path.GetDirectoryName(TempPath("x"));
+            try
+            {
+                Func<string, ConfigSnapshot> MakeConfig = extra => new ConfigSnapshot("", root,
+                    "[set]\r\nzipDir=" + zipDir + "\r\npassProbeEnabled=1\r\n"
+                    + "delSource=0\r\ndelWhenHasPass=0\r\ndelIntermediate=0\r\ndelAfterCopy=0\r\nextractPrecheck=0\r\n" + extra);
+                const string library = "\r\n[password]\r\n1=wrong-one\r\n2=wrong-two\r\n";
+
+                var out1 = Directory.CreateDirectory(Path.Combine(root, "out1")).FullName;
+                var prompts = new List<PasswordPromptRequest>();
+                var res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = MakeConfig(library), SourcePath = archive, OutputDir = out1, SevenZipExe = z7,
+                    PasswordPrompt = prompt => { prompts.Add(prompt); return "ArcFlowPass!"; }
+                });
+                Check("prompt hook called after candidates and extracts",
+                    res.Success && File.Exists(Path.Combine(out1, "a.txt")) && prompts.Count == 1
+                    && prompts[0].Attempt == 0 && prompts[0].CandidateCount == 2
+                    && prompts[0].Archive.EndsWith("secret-header.7z") && !prompts[0].VaultLocked,
+                    "success=" + res.Success + " prompts=" + prompts.Count + " err="
+                    + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out2 = Directory.CreateDirectory(Path.Combine(root, "out2")).FullName;
+                prompts.Clear();
+                var calls = 0;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = MakeConfig(library), SourcePath = archive, OutputDir = out2, SevenZipExe = z7,
+                    PasswordPrompt = prompt =>
+                    {
+                        prompts.Add(prompt);
+                        calls++;
+                        return calls == 1 ? "bad-manual" : "ArcFlowPass!";
+                    }
+                });
+                Check("prompt hook retries wrong manual password",
+                    res.Success && prompts.Count == 2 && prompts[1].Attempt == 1
+                    && prompts[1].LastError.Contains("密码不正确") && File.Exists(Path.Combine(out2, "a.txt")),
+                    "success=" + res.Success + " prompts=" + prompts.Count + " err="
+                    + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out3 = Directory.CreateDirectory(Path.Combine(root, "out3")).FullName;
+                prompts.Clear();
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = MakeConfig(library), SourcePath = archive, OutputDir = out3, SevenZipExe = z7,
+                    PasswordPrompt = prompt => { prompts.Add(prompt); return null; }
+                });
+                Check("prompt hook cancel records explainable failure",
+                    !res.Success && res.Status == "failed" && res.Errors.Count == 1
+                    && res.Errors[0].Message == "已取消输入密码" && prompts.Count == 1,
+                    "status=" + res.Status + " err=" + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out4 = Directory.CreateDirectory(Path.Combine(root, "out4")).FullName;
+                prompts.Clear();
+                calls = 0;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = MakeConfig(library), SourcePath = archive, OutputDir = out4, SevenZipExe = z7,
+                    PasswordPrompt = prompt =>
+                    {
+                        prompts.Add(prompt);
+                        calls++;
+                        return calls == 1 ? "still-wrong" : null;
+                    }
+                });
+                Check("prompt hook wrong then cancel explains cancel",
+                    !res.Success && res.Errors.Count == 1 && res.Errors[0].Message.Contains("已取消输入密码")
+                    && prompts.Count == 2,
+                    "err=" + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out5 = Directory.CreateDirectory(Path.Combine(root, "out5")).FullName;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = MakeConfig(library), SourcePath = archive, OutputDir = out5, SevenZipExe = z7
+                });
+                Check("silent request without hook fails without prompting",
+                    !res.Success && res.Status == "failed" && res.Errors.Count == 1
+                    && res.Errors[0].Message == "密码错误或压缩包已加密",
+                    "status=" + res.Status + " err=" + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var salt = new byte[16];
+                salt[0] = 3;
+                var credential = PasswordVault.Derive("VaultPass123", salt);
+                var sealedVault = PasswordVault.Seal("[password]\r\n1=ArcFlowPass!\r\n\r\n[temp]\r\nlastPass=\r\n", credential, "ask");
+                var vaultConfig = MakeConfig("\r\n" + sealedVault);
+
+                var out6 = Directory.CreateDirectory(Path.Combine(root, "out6")).FullName;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = vaultConfig, SourcePath = archive, OutputDir = out6, SevenZipExe = z7
+                });
+                Check("silent locked vault fails with documented reason",
+                    !res.Success && res.Errors.Count == 1 && res.Errors[0].Message == "密码库已锁定，无可用密码",
+                    "err=" + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out7 = Directory.CreateDirectory(Path.Combine(root, "out7")).FullName;
+                var unlockCalls = 0;
+                var promptCalls = 0;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = vaultConfig, SourcePath = archive, OutputDir = out7, SevenZipExe = z7,
+                    VaultUnlock = request =>
+                    {
+                        unlockCalls++;
+                        return PasswordVault.Unlock(request.Vault, "VaultPass123");
+                    },
+                    PasswordPrompt = prompt => { promptCalls++; return null; }
+                });
+                Check("vault unlock hook unlocks library for extraction",
+                    res.Success && unlockCalls == 1 && promptCalls == 0 && File.Exists(Path.Combine(out7, "a.txt")),
+                    "success=" + res.Success + " unlocks=" + unlockCalls + " prompts=" + promptCalls + " err="
+                    + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out8 = Directory.CreateDirectory(Path.Combine(root, "out8")).FullName;
+                unlockCalls = 0;
+                promptCalls = 0;
+                var lockedPrompt = false;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = vaultConfig, SourcePath = archive, OutputDir = out8, SevenZipExe = z7,
+                    VaultUnlock = request => { unlockCalls++; return null; },
+                    PasswordPrompt = prompt => { promptCalls++; lockedPrompt = prompt.VaultLocked; return "ArcFlowPass!"; }
+                });
+                Check("cancelled vault unlock falls back to manual password",
+                    res.Success && unlockCalls == 1 && promptCalls == 1 && lockedPrompt
+                    && File.Exists(Path.Combine(out8, "a.txt")),
+                    "success=" + res.Success + " unlocks=" + unlockCalls + " prompts=" + promptCalls + " err="
+                    + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out9 = Directory.CreateDirectory(Path.Combine(root, "out9")).FullName;
+                promptCalls = 0;
+                var noProbeConfig = new ConfigSnapshot(Path.Combine(root, "noprobe.ini"), root,
+                    "[set]\r\nzipDir=" + zipDir + "\r\npassProbeEnabled=0\r\n"
+                    + "delSource=0\r\ndelWhenHasPass=0\ndelIntermediate=0\ndelAfterCopy=0\nextractPrecheck=0\r\n");
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = noProbeConfig, SourcePath = archive, OutputDir = out9, SevenZipExe = z7,
+                    PasswordPrompt = prompt =>
+                    {
+                        promptCalls++;
+                        return prompt.CandidateCount == 0 && prompt.Attempt == 0 ? "ArcFlowPass!" : null;
+                    }
+                });
+                Check("prompt hook still works when pass probing is disabled",
+                    res.Success && promptCalls == 1 && File.Exists(Path.Combine(out9, "a.txt")),
+                    "success=" + res.Success + " prompts=" + promptCalls + " err="
+                    + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var out10 = Directory.CreateDirectory(Path.Combine(root, "out10")).FullName;
+                var dict = Path.Combine(root, "pass-extra.txt");
+                File.WriteAllText(dict, "wrong-other\r\nArcFlowPass!\r\n", new UTF8Encoding(false));
+                promptCalls = 0;
+                var extraFileConfig = new ConfigSnapshot(Path.Combine(root, "extrafiles.ini"), root,
+                    "[set]\r\nzipDir=" + zipDir + "\r\npassProbeEnabled=1\r\n"
+                    + "delSource=0\r\ndelWhenHasPass=0\ndelIntermediate=0\ndelAfterCopy=0\nextractPrecheck=0\r\n"
+                    + "[passFiles]\r\n1=" + dict + "\r\n");
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = extraFileConfig, SourcePath = archive, OutputDir = out10, SevenZipExe = z7,
+                    PasswordPrompt = prompt => { promptCalls++; return null; }
+                });
+                Check("extra passFiles candidates are tried before prompting",
+                    res.Success && promptCalls == 0 && File.Exists(Path.Combine(out10, "a.txt")),
+                    "success=" + res.Success + " prompts=" + promptCalls + " err="
+                    + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+
+                var saltR = new byte[16];
+                saltR[0] = 7;
+                var credentialR = PasswordVault.Derive("VaultPass123", saltR);
+                var sealedRestart = PasswordVault.Seal(
+                    "[password]\r\n1=ArcFlowPass!\r\n\r\n[temp]\r\nlastPass=\r\n", credentialR, "restart");
+                var restartConfig = new ConfigSnapshot(Path.Combine(root, "remember.ini"), root,
+                    "[set]\r\nzipDir=" + zipDir + "\r\npassProbeEnabled=1\r\n"
+                    + "delSource=0\r\ndelWhenHasPass=0\ndelIntermediate=0\ndelAfterCopy=0\nextractPrecheck=0\r\n\r\n"
+                    + sealedRestart);
+                var restartVault = PasswordVault.Parse(sealedRestart);
+                PasswordVaultRemember.Clear();
+                Check("remember setup stores restart credential",
+                    PasswordVaultRemember.Remember(restartConfig, restartVault, credentialR));
+                var out11 = Directory.CreateDirectory(Path.Combine(root, "out11")).FullName;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = restartConfig, SourcePath = archive, OutputDir = out11, SevenZipExe = z7
+                });
+                Check("remembered restart credential unlocks extraction without UI",
+                    res.Success && File.Exists(Path.Combine(out11, "a.txt")),
+                    "success=" + res.Success + " err=" + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+                PasswordVaultRemember.Clear();
+                var out12 = Directory.CreateDirectory(Path.Combine(root, "out12")).FullName;
+                res = ExtractionService.Extract(new ExtractionRequest
+                {
+                    Config = restartConfig, SourcePath = archive, OutputDir = out12, SevenZipExe = z7
+                });
+                Check("cleared remembered credential leaves restart vault locked",
+                    !res.Success && res.Errors.Count == 1 && res.Errors[0].Message == "密码库已锁定，无可用密码",
+                    "err=" + string.Join("|", res.Errors.Select(e => e.Message).ToArray()));
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+    }
+}

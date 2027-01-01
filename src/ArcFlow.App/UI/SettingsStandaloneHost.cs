@@ -676,15 +676,23 @@ namespace ArcFlow.Settings
 
         private void UnlockPasswordLibrary(string password)
         {
-            var text = CheckSource(false).ToText();
+            var snapshot = CheckSource(false);
+            var text = snapshot.ToText();
             var vault = PasswordVault.Parse(text);
             if (vault == null)
             {
                 passwordGrant = null;
+                PasswordVaultRemember.Clear();
                 SendPasswordList(true);
                 return;
             }
             passwordGrant = PasswordVault.Unlock(vault, password ?? "");
+            if (vault.Mode == "restart")
+            {
+                try { PasswordVaultRemember.Remember(snapshot, vault, passwordGrant); }
+                catch { }
+            }
+            else PasswordVaultRemember.Clear();
             SendPasswordList(true);
         }
 
@@ -706,7 +714,11 @@ namespace ArcFlow.Settings
             }
             else
             {
-                if (mode == "") return;
+                if (mode == "")
+                {
+                    PasswordVaultRemember.Clear();
+                    return;
+                }
                 if (string.IsNullOrEmpty(password) || password.Trim() == "" || password.Length < 8)
                     throw new InvalidOperationException("请设置至少 8 个字符的解锁密码。");
                 credential = PasswordVault.Derive(password);
@@ -714,6 +726,16 @@ namespace ArcFlow.Settings
             }
             PasswordLibraryStore.WriteToIni(iniPath, info, credential, mode, true);
             passwordGrant = mode != "" ? credential : null;
+            if (mode == "restart" && passwordGrant != null)
+            {
+                try
+                {
+                    var written = PasswordVault.Parse(PasswordLibraryStore.ReadIniText(iniPath));
+                    if (written != null) PasswordVaultRemember.Remember(snapshot, written, passwordGrant);
+                }
+                catch { }
+            }
+            else PasswordVaultRemember.Clear();
             SendPasswordList(true);
         }
 
