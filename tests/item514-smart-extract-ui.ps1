@@ -358,6 +358,11 @@ try {
     $dialog = Wait-Window $proc 'ArcFlow - 输入压缩包密码'
     $progress = Wait-Window $proc 'ArcFlow - 正在解压'
     Check 'A interactive progress window visible' (!$progress.Current.IsOffscreen) (Get-WindowDebug $proc.Id)
+    if ($Evidence -and [Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height -ge 960) {
+        $ownerBounds = $progress.Current.BoundingRectangle
+        $promptBounds = $dialog.Current.BoundingRectangle
+        Check 'A password prompt leaves live station visible' ($promptBounds.Top -ge $ownerBounds.Bottom -or $promptBounds.Bottom -le $ownerBounds.Top) (Get-WindowDebug $proc.Id)
+    }
     Save-Window $progress 'light-waiting'
     Save-Window $dialog 'light-password'
     Submit-Password $dialog 'bad-manual'

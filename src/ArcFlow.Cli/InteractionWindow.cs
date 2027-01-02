@@ -122,17 +122,26 @@ namespace ArcFlow.Cli
                 stack.Children.Add(warning);
             }
             window.Body.Children.Add(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-            window.Loaded += (s, e) =>
+            if (owner != null)
             {
-                if (owner == null) return;
-                // Keep the live belt visible above the modal prompt when the monitor allows it.
+                // Position before ShowDialog: CenterOwner overrides Top during initial layout.
                 var screen = System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(owner).Handle);
                 var bounds = screen.WorkingArea;
                 var scale = PresentationSource.FromVisual(owner).CompositionTarget.TransformFromDevice;
+                var origin = scale.Transform(owner.PointToScreen(new Point()));
+                var top = scale.Transform(new Point(bounds.Left, bounds.Top)).Y;
                 var bottom = scale.Transform(new Point(bounds.Left, bounds.Bottom)).Y;
-                var top = Math.Min(owner.Top + owner.ActualHeight + 8, bottom - window.ActualHeight - 8);
-                if (top >= owner.Top + owner.ActualHeight - 85) window.Top = top;
-            };
+                var below = origin.Y + owner.ActualHeight + 8;
+                var above = origin.Y - 8;
+                const double promptHeight = 252;
+                if (bottom - below >= promptHeight || above - top >= promptHeight)
+                {
+                    window.WindowStartupLocation = WindowStartupLocation.Manual;
+                    window.Left = origin.X + (owner.ActualWidth - window.Width) / 2;
+                    window.Top = bottom - below >= promptHeight ? below : above - promptHeight;
+                    window.MaxHeight = bottom - below >= promptHeight ? bottom - below : promptHeight;
+                }
+            }
             window.ContentRendered += (s, e) => input.Focus();
             return window.ShowDialog() == true ? input.Password : null;
         }
