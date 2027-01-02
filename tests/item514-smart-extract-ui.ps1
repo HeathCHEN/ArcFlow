@@ -19,6 +19,8 @@ public static class ArcFlowTestNative {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
 }
 "@
 if (!$Artifacts) { $Artifacts = Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts' }
@@ -220,6 +222,41 @@ function Click-Button($root, [string]$name) {
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Click-Button-Real($root, [string]$name) {
+    $button = Get-Control $root ([System.Windows.Automation.ControlType]::Button) $name
+    if (!$button) { throw "找不到按钮：$name" }
+    $rect = $button.Current.BoundingRectangle
+    [void][ArcFlowTestNative]::SetCursorPos([int]($rect.Left + $rect.Width / 2), [int]($rect.Top + $rect.Height / 2))
+    Start-Sleep -Milliseconds 120
+    [ArcFlowTestNative]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 70
+    [ArcFlowTestNative]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+
+function Get-AutomationById($root, [string]$id) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+}
+
+function Get-StationRows($root) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    $rows = @()
+    try {
+        foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
+            $id = ''
+            try { $id = [string]$e.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::AutomationIdProperty) } catch { }
+            if ($id -ne 'CurrentStation' -and $id -notlike 'Station*') { continue }
+            try {
+                $rect = $e.Current.BoundingRectangle
+                if ($rect.Width -gt 0 -and $rect.Height -gt 0) { $rows += [math]::Round($rect.Top) }
+            } catch { }
+        }
+    } catch { }
+    return @($rows | Select-Object -Unique)
+}
+
 function Get-SummaryText($window) {
     $nameCond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::NameProperty, '结果摘要')
@@ -364,7 +401,7 @@ try {
         $proc = Start-Interactive $app $argsLine
         $busy = Wait-Window $proc 'ArcFlow - 已有解压任务'
         Save-Window $busy 'repeat-busy'
-        Click-Button $busy '查看当前窗口'
+        Click-Button-Real $busy '查看当前窗口'
         Check 'Repeat shows existing result without starting a second extraction' ((Wait-Exit $proc) -ne 0 -and !$first.HasExited -and !(Test-Path $new))
         Check 'Original result is foreground' ([ArcFlowTestNative]::GetForegroundWindow().ToInt64() -eq $firstResult.Current.NativeWindowHandle)
         $proc = Start-Interactive $app $argsLine
@@ -446,6 +483,29 @@ try {
         while ([DateTime]::UtcNow -lt $deadline -and ((Get-Texts $progress) -join '|') -notmatch '[1-9]\d?%\s+·') {
             Start-Sleep -Milliseconds 40
         }
+        Start-Sleep -Milliseconds 420
+        $product = Get-AutomationById $progress 'ConveyorProduct'
+        $station = Get-AutomationById $progress 'CurrentStation'
+        $stationRows = Get-StationRows $progress
+        $windowHeight = $progress.Current.BoundingRectangle.Height
+        $p1 = $product.Current.BoundingRectangle
+        $s1 = $station.Current.BoundingRectangle
+        Save-Window $progress 'dark-transfer-a'
+        $p2 = $p1
+        for ($sample = 0; $sample -lt 5; $sample++) {
+            Start-Sleep -Milliseconds 180
+            $product = Get-AutomationById $progress 'ConveyorProduct'
+            $p2 = $product.Current.BoundingRectangle
+            if ($p1.Left -ne $p2.Left -or $p1.Top -ne $p2.Top) { break }
+        }
+        Save-Window $progress 'dark-transfer-b'
+        $conveyorInfo = "h=$windowHeight rows=$($stationRows -join ',')"
+        Check 'Factory conveyor exposes winding lanes and moving product' ($null -ne $product -and $windowHeight -ge 400 -and $stationRows.Count -ge 2) $conveyorInfo
+        $pcx = $p1.Left + $p1.Width / 2
+        $scx = $s1.Left + $s1.Width / 2
+        Check 'Product rides the conveyor to the current 7-Zip station' ([math]::Abs($pcx - $scx) -lt 36 -and
+            [math]::Abs(($p1.Top + $p1.Height / 2) - ($s1.Top + $s1.Height / 2)) -lt 60) ("product=$p1 station=$s1")
+        Check 'Conveyor product animates between phases' ($p1.Left -ne $p2.Left -or $p1.Top -ne $p2.Top) ("p1=$p1 p2=$p2")
         Save-Window $progress 'dark-transfer'
         Send-Escape $progress
         $result = Wait-Window $proc 'ArcFlow - 解压结果通知'
@@ -878,6 +938,10 @@ try {
         $condition = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'CurrentStation')
         $seen = @()
+        $probeStationRect = $null
+        $extractStationRect = $null
+        $productSeen = $null
+        $conveyorRows = @()
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
         while ([DateTime]::UtcNow -lt $deadline) {
             try {
@@ -892,8 +956,17 @@ try {
                     Start-Sleep -Milliseconds 170
                     Save-Window $progress ('en-' + ($title -replace ' ','-'))
                     $probe = Get-Control $progress ([System.Windows.Automation.ControlType]::Text) 'Password probing'
-                    if ($probe -and $title -eq 'Password probing') { $center = $probe.Current.BoundingRectangle.Left }
-                    if ($probe -and $title -eq '7-Zip extraction') { $left = $probe.Current.BoundingRectangle.Left }
+                    if ($probe -and $title -eq 'Password probing') {
+                        $center = $probe.Current.BoundingRectangle.Left
+                        $probeStationRect = $probe.Current.BoundingRectangle
+                        $productSeen = Get-AutomationById $progress 'ConveyorProduct'
+                        $conveyorRows = Get-StationRows $progress
+                    }
+                    if ($probe -and $title -eq '7-Zip extraction') {
+                        $left = $probe.Current.BoundingRectangle.Left
+                        $extractStation = Get-AutomationById $progress 'CurrentStation'
+                        if ($extractStation) { $extractStationRect = $extractStation.Current.BoundingRectangle }
+                    }
                 }
             }
             if ($title -eq 'Copy to destination') { break }
@@ -905,7 +978,8 @@ try {
         $exit = Wait-Exit $proc
         Check 'Conveyor advances through English probing, extraction and copy' (($seen -join '|') -match 'Password probing.*7-Zip extraction.*Copy to destination') ($seen -join '|')
         Write-Output "Password probing station: x=$center -> x=$left"
-        Check 'Conveyor moves the previous station left' ($null -ne $left -and $center -gt ($left + 80))
+        $conveyorDetail = "rows=$($conveyorRows -join ',') probe=$probeStationRect extract=$extractStationRect"
+        Check 'Conveyor lays out winding station rows and moves product with the current station' ($null -ne $productSeen -and $conveyorRows.Count -ge 2 -and $null -ne $probeStationRect -and $null -ne $extractStationRect -and ($probeStationRect.Left -ne $extractStationRect.Left -or $probeStationRect.Top -ne $extractStationRect.Top)) $conveyorDetail
         Check 'Conveyor copy finishes' ($exit -eq 0 -and @(Get-ChildItem $copy -File -Recurse).Count -eq 1600)
     }
     Write-Output ("ITEM514 UI SMOKE PASS assertions=$passes")

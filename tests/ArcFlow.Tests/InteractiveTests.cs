@@ -142,6 +142,95 @@ namespace ArcFlow.Tests
             finally { try { Directory.Delete(root, true); } catch { } }
         }
 
+        private static void TestConveyorModel()
+        {
+            var path = new ConveyorPath(616);
+            Check("conveyor layout has three winding lanes",
+                ConveyorPath.Rows == 3 && ConveyorPath.Capacity == 12
+                && path.TotalLength > 3 * path.LaneLength
+                && path.TotalLength < 3 * path.LaneLength + 2 * Math.PI * path.BendRadius + 1);
+            var points = Enumerable.Range(0, ConveyorPath.Capacity).Select(i => path.SlotPoint(i)).ToList();
+            var distances = Enumerable.Range(0, ConveyorPath.Capacity).Select(i => path.SlotDistance(i)).ToList();
+            var rows = points.Select(p => Math.Round(p.Y)).Distinct().Count();
+            var monotonic = true;
+            for (var i = 1; i < distances.Count; i++)
+                if (distances[i] <= distances[i - 1]) monotonic = false;
+            var lane0Right = points[0].X < points[3].X && Math.Abs(points[0].Y - points[3].Y) < 0.01;
+            var lane1Left = points[4].X > points[7].X && points[4].Y > points[3].Y;
+            var lane2Right = points[8].X < points[11].X && points[8].Y > points[7].Y;
+            var bend = path.PointAt(path.LaneLength + Math.PI * path.BendRadius / 2);
+            Check("conveyor slots follow S-shaped lanes and rounded U-turns",
+                rows == 3 && monotonic && lane0Right && lane1Left && lane2Right
+                && bend.X > path.Right && bend.Y > path.LaneY(0) && bend.Y < path.LaneY(1),
+                "rows=" + rows + " mono=" + monotonic + " lanes=" + lane0Right + "/" + lane1Left + "/" + lane2Right
+                + " bend=" + bend.X + "," + bend.Y + " right=" + path.Right + " y0=" + path.LaneY(0) + " y1=" + path.LaneY(1));
+
+            var root = Path.GetDirectoryName(TempPath("conveyor"));
+            try
+            {
+                var config = new ConfigSnapshot("", root, "[set]\r\ncopyTo=1\r\n");
+                var progress = new ExtractionProgress(FlowConfigBuilder.BuildExtraction(new ExtractionRequest { Config = config }));
+                var frame = new ExtractionFrameContext { ProgressLabel = "factory.zip" };
+                var stream = PipelineProgress.Observe(progress.Apply);
+                stream.Steps(frame, new[] { "embedded-extract", "output-rules", "layout-smart", "copy-outputs" });
+                stream.Event("step-down-start", frame, new PipelineStepMarker("embedded-extract", 22));
+                int currentIndex;
+                var stages = ConveyorPlan.BuildStages(progress, out currentIndex);
+                Check("conveyor stages lead with current station and pending steps",
+                    currentIndex == 0 && stages.Count >= 2 && stages[0].Current
+                    && stages[0].Name == UiText.T("7-Zip 解压") && stages[0].StepId == "embedded-extract"
+                    && stages.Skip(1).Any(s => s.Name == UiText.T("智能布局") && s.State == "待执行")
+                    && stages.All(s => s.Name != UiText.T("最终产物改名")));
+                progress.Apply(PipelineProgress.Mark("extract-start", frame));
+                progress.Apply(PipelineProgress.Transfer(frame, 42, 42, 100, "data.bin", 500));
+                stages = ConveyorPlan.BuildStages(progress, out currentIndex);
+                Check("conveyor current station tracks live extraction",
+                    stages[currentIndex].Current && stages[currentIndex].Name == UiText.T("7-Zip 解压")
+                    && stages[currentIndex].State == "执行中" && stages[currentIndex].StepId == "embedded-extract");
+                progress.Finish(new ExtractionResult { Status = "ok" });
+                stages = ConveyorPlan.BuildStages(progress, out currentIndex);
+                Check("finished conveyor keeps completed stations without pending steps",
+                    currentIndex >= 0 && currentIndex < stages.Count && stages[currentIndex].Current
+                    && stages[currentIndex].State == "已完成"
+                    && stages.Skip(currentIndex + 1).All(s => s.State != "待执行"));
+
+                int visible, clamped;
+                var follow = ConveyorPlan.WindowStart(24, 12, 0, out visible, out clamped);
+                var followVisible = visible;
+                var back = ConveyorPlan.WindowStart(24, 12, -3, out visible, out clamped);
+                var backClamp = clamped;
+                var forward = ConveyorPlan.WindowStart(24, 12, 5, out visible, out clamped);
+                var forwardClamp = clamped;
+                var tail = ConveyorPlan.WindowStart(8, 7, 0, out visible, out clamped);
+                var tailVisible = visible;
+                Check("conveyor shows about five stations before and after current",
+                    follow == 7 && followVisible == 11 && back == 4 && backClamp == -3
+                    && forward == 12 && forwardClamp == 5 && tail == 2 && tailVisible == 6 && clamped == 0);
+
+                var nested = new ExtractionProgress(FlowConfigBuilder.BuildExtraction(new ExtractionRequest { Config = config, Nesting = true }));
+                var parentFrame = new ExtractionFrameContext { ProgressLabel = "outer.zip" };
+                var childFrame = new ExtractionFrameContext { NestingDepth = 1, ProgressLabel = "inner.zip" };
+                var nestedStream = PipelineProgress.Observe(nested.Apply);
+                var childSteps = new[] { "frame-setup", "embedded-extract", "output-rules", "layout-smart" };
+                nestedStream.Steps(parentFrame, childSteps);
+                nestedStream.Event("step-down-start", parentFrame, new PipelineStepMarker("frame-setup", 10));
+                nestedStream.Event("step-down-start", parentFrame, new PipelineStepMarker("embedded-extract", 22));
+                nestedStream.Steps(childFrame, childSteps);
+                nestedStream.Event("step-down-start", childFrame, new PipelineStepMarker("frame-setup", 10));
+                nestedStream.Event("step-down-start", childFrame, new PipelineStepMarker("embedded-extract", 22));
+                nested.Apply(PipelineProgress.Mark("extract-start", childFrame));
+                int childIndex;
+                var childStages = ConveyorPlan.BuildStages(nested, out childIndex);
+                Check("nested conveyor keeps only current layer history without duplicating stations",
+                    childIndex >= 0 && childIndex < childStages.Count && childStages[childIndex].Current
+                    && childStages[childIndex].Name == UiText.T("7-Zip 解压")
+                    && childStages.Count <= ConveyorPath.Capacity
+                    && childStages.Count(s => s.Name == UiText.T("帧初始化")) == 1
+                    && childStages.All(s => s.Name != UiText.T("最终产物改名")));
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
         private static void TestProgressOutput()
         {
             foreach (var encoding in new[] { Encoding.UTF8, Encoding.GetEncoding(936) })

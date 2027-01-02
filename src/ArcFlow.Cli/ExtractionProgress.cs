@@ -21,6 +21,7 @@ namespace ArcFlow.Cli
         internal string Message = "";
         internal string FileName = "";
         internal int Depth;
+        internal bool Finalizing;
         internal int Candidate, Candidates;
         internal int Percent = -1;
         internal string TransferDetail = "";
@@ -69,21 +70,34 @@ namespace ArcFlow.Cli
         {
             internal string Name;
             internal string State;
+            internal string StepId = "";
+            internal long FrameId;
+            internal int FrameDepth;
         }
         internal readonly List<StationRecord> History = new List<StationRecord>();
         internal int Position;
         internal string Station = "";
         internal bool InsideEngine;
+        private string stationStepId = "";
+        private long stationFrameId;
+        private int stationDepth;
 
-        private void Advance(string title)
+        private void Advance(string title, string stepId = "", long frameId = -1, int depth = -1)
         {
             if (Station != "")
             {
                 var state = States[Current];
-                History.Add(new StationRecord { Name = Station, State = state == "执行中" || state == "回溯中" ? "已完成" : state });
+                History.Add(new StationRecord
+                {
+                    Name = Station, StepId = stationStepId, FrameId = stationFrameId, FrameDepth = stationDepth,
+                    State = state == "执行中" || state == "回溯中" ? "已完成" : state
+                });
                 if (History.Count > 64) History.RemoveAt(0);
             }
             Station = UiText.T(title);
+            stationStepId = stepId ?? "";
+            if (frameId >= 0) stationFrameId = frameId;
+            if (depth >= 0) stationDepth = depth;
             Position++;
         }
 
@@ -97,6 +111,7 @@ namespace ArcFlow.Cli
         internal void Apply(PipelineProgress p)
         {
             if (Finished) return;
+            Finalizing = p.Finalizing;
             if (p.EventName == "frame-steps")
             {
                 var state = p.Depth == 0 ? root : new Dictionary<string, string>(root);
@@ -129,7 +144,7 @@ namespace ArcFlow.Cli
                 case "step-up-start":
                     InsideEngine = false;
                     activeFrame = p.FrameId;
-                    Advance(FlowDisplay.StepTitle(id));
+                    Advance(FlowDisplay.StepTitle(id), id, p.FrameId, p.Depth);
                     States = active;
                     FileName = p.FrameLabel;
                     Depth = p.Depth;
@@ -163,7 +178,7 @@ namespace ArcFlow.Cli
                     return;
                 case "list-start": InsideEngine = true; Station = Message = UiText.T("列目录 / 加密检测"); break;
                 case "precheck-start": Advance("解压前预检"); Message = Station; break;
-                case "extract-start": extracting = true; InsideEngine = false; Advance(FlowDisplay.StepTitle(Current)); Message = UiText.T("正在解压…"); break;
+                case "extract-start": extracting = true; InsideEngine = false; Advance(FlowDisplay.StepTitle(Current), Current); Message = UiText.T("正在解压…"); break;
                 case "vault-prompt": Advance("等待解锁密码库"); Message = Station; break;
                 case "password-prompt": Advance("等待输入密码"); Message = Station; break;
                 case "fallback-list": Advance("回退引擎"); Message = UiText.T("备用引擎检查压缩包：") + id; break;

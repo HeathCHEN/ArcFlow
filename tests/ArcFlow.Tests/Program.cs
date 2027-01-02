@@ -174,6 +174,7 @@ namespace ArcFlow.Tests
             RunCase(TestExtractSemantics);
             RunCase(TestShellMenu);
             RunCase(TestExtractionInteraction);
+            RunCase(TestConveyorModel);
             RunCase(TestPasswordVaultRemember);
             RunCase(TestPasswordRuntimePure);
             RunCase(TestTaskLog, "tasklog-smartzip416.log", "sample.zip");

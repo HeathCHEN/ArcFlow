@@ -23,18 +23,21 @@ namespace ArcFlow.Cli
         private readonly Button cancel;
         private readonly Border fill;
         private readonly Grid track;
-        private readonly Canvas belt = new Canvas { Height = 100 };
+        private readonly Canvas belt = new Canvas { Height = ConveyorPath.SceneHeight };
+        private readonly ConveyorFactory conveyor;
         private readonly TranslateTransform slide = new TranslateTransform();
         private readonly Stopwatch clock = Stopwatch.StartNew();
-        private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         private readonly Dictionary<string, Border> markers = new Dictionary<string, Border>();
         private readonly ExtractionProgress[] jobs;
         private int selected, lastJob = -1, lastPosition, browse;
+        private double lastBeltWidth = -1, lastBeltHeight = -1;
         private bool dirty, closing, stationChanged;
 
         internal ProgressWindow(string action, string initial, Action stop, params FlowTraceDocument[] specs)
             : base(UiText.T("ArcFlow - 正在" + action), 660)
         {
+            conveyor = new ConveyorFactory(belt, key => Paint(key));
             jobs = specs.Select(spec => new ExtractionProgress(spec)).ToArray();
             cancel = AddButton("取消", false, stop);
             elapsed = LabelText("", 12, "Muted");
@@ -68,6 +71,8 @@ namespace ArcFlow.Cli
                     new GradientStop(Colors.Black, 0.91), new GradientStop(Colors.Transparent, 1)
                 }, 0);
                 belt.RenderTransform = slide;
+                AutomationProperties.SetAutomationId(belt, "ConveyorScene");
+                AutomationProperties.SetName(belt, "ConveyorScene");
                 viewport.Children.Add(belt);
                 viewport.MouseWheel += (s, e) =>
                 {
@@ -75,6 +80,7 @@ namespace ArcFlow.Cli
                     DrawBelt(jobs[selected], true);
                     e.Handled = true;
                 };
+                belt.SizeChanged += (s, e) => { dirty = true; };
                 surface.Children.Add(viewport);
                 detail = LabelText("", 12, "Muted");
                 detail.Margin = new Thickness(16, 0, 16, 13);
@@ -134,7 +140,9 @@ namespace ArcFlow.Cli
             if (dirty) Render();
             var job = jobs.Length > 0 ? jobs[selected] : null;
             if (job == null) return;
-            SetFraction(job.Candidates > 0 ? (double)job.Candidate / job.Candidates : job.Percent / 100.0);
+            var fraction = job.Candidates > 0 ? (double)job.Candidate / job.Candidates : job.Percent / 100.0;
+            SetFraction(fraction);
+            conveyor.Update(clock.Elapsed.TotalSeconds, fraction, !job.Finished);
         }
 
         private void SetFraction(double fraction)
@@ -172,7 +180,9 @@ namespace ArcFlow.Cli
             status.ToolTip = status.Text;
             var advance = lastJob != selected || lastPosition != job.Position;
             if (advance || job.Finished || stationChanged) browse = 0;
-            if (advance || job.Finished || stationChanged || badge.Text != UiText.T(job.Current == "" ? "待执行" : job.States[job.Current]))
+            var resized = Math.Abs(belt.ActualWidth - lastBeltWidth) > 0.5 || Math.Abs(belt.ActualHeight - lastBeltHeight) > 0.5;
+            if (advance || job.Finished || stationChanged || resized
+                || badge.Text != UiText.T(job.Current == "" ? "待执行" : job.States[job.Current]))
                 DrawBelt(job, false);
             if (job.TransferDetail != "") detail.ToolTip = detail.Text = job.TransferDetail;
             stationChanged = false;
@@ -183,10 +193,8 @@ namespace ArcFlow.Cli
         private void DrawBelt(ExtractionProgress job, bool manual)
         {
             var steps = job.Spec.Frames.SelectMany(f => f.Steps).ToList();
-            var upcoming = steps.Where(s => job.States[s.Id] == "待执行").ToList();
             var active = steps.FirstOrDefault(s => s.Id == job.Current);
             var state = active == null ? (job.Finished ? job.Outcome : "待执行") : job.States[active.Id];
-            if (active != null && job.InsideEngine && state == "执行中") upcoming.Insert(0, active);
             phase.Text = active == null ? UiText.T(job.Finished ? "解压流水线" : "正在准备…")
                 : UiText.T(FlowDisplay.Phase(active.Id)) + "  /  " + UiText.T(FlowDisplay.StepTitle(active.Id));
             badge.Text = UiText.T(state);
@@ -209,61 +217,15 @@ namespace ArcFlow.Cli
             summary.Text = String.Join("   ·   ", new[] { "已完成", "已跳过", "未启用", "嵌套帧专用" }
                 .Where(s => job.States.ContainsValue(s))
                 .Select(s => UiText.T(s) + " " + job.States.Values.Count(v => v == s)));
-
-            // Completed stations leave to the left. The belt advances in execution
-            // order even on nested returns, not in registry or frame creation order.
-            var pitch = Math.Min(184, belt.ActualWidth / 3.2);
-            browse = Math.Max(-job.History.Count, Math.Min(browse, upcoming.Count));
-            belt.Children.Clear();
-            for (int offset = browse - 4; offset <= browse + 4; offset++)
-            {
-                if (offset < -job.History.Count || offset > upcoming.Count) continue;
-                var x = belt.ActualWidth / 2 + (offset - browse) * pitch;
-                if (offset < upcoming.Count)
-                {
-                    var rail = new Line { X1 = x + 25, X2 = x + pitch - 25, Y1 = 36, Y2 = 36,
-                        Stroke = Paint(offset < 0 ? "StatusOk" : "StageGroup"), StrokeThickness = 2,
-                        StrokeDashArray = offset < 0 ? null : new DoubleCollection { 3, 4 } };
-                    belt.Children.Add(rail);
-                }
-                var previous = offset < 0 ? job.History[job.History.Count + offset] : null;
-                var name = previous != null ? previous.Name
-                    : offset == 0 ? (job.Station == "" ? UiText.T(job.Finished ? job.Outcome : "正在准备…") : job.Station)
-                    : UiText.T(FlowDisplay.StepTitle(upcoming[offset - 1].Id));
-                var value = previous != null ? previous.State : offset == 0 ? state : "待执行";
-                var color = value == "待执行" ? Paint("Muted") : StateColor(value);
-                var current = offset == 0;
-                var size = current ? 40 : 28;
-                var number = LabelText(value == "已完成" ? "✓" : value == "失败" || value == "已取消" ? "×"
-                    : value == "已跳过" ? "–" : job.Position + offset == 0 ? "…" : (job.Position + offset).ToString("00"), current ? 15 : 12);
-                number.HorizontalAlignment = HorizontalAlignment.Center;
-                number.FontWeight = FontWeights.SemiBold;
-                number.Foreground = current ? Paint("Canvas") : color;
-                var node = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size / 2),
-                    Background = current ? color : Paint("ControlFill"), BorderBrush = color,
-                    BorderThickness = new Thickness(1), Child = number };
-                if (current)
-                {
-                    var halo = new Ellipse { Width = 52, Height = 52, Fill = color, Opacity = 0.14 };
-                    Place(halo, x - 26, 10);
-                }
-                Place(node, x - size / 2, 36 - size / 2);
-                var title = LabelText(name, current ? 14 : 12);
-                title.Width = pitch - 8;
-                title.TextAlignment = TextAlignment.Center;
-                title.Foreground = current ? Paint("Ink") : Paint("Muted");
-                title.FontWeight = current ? FontWeights.SemiBold : FontWeights.Normal;
-                title.ToolTip = name + " · " + UiText.T(value);
-                AutomationProperties.SetAutomationId(title, current ? "CurrentStation" : "Station" + offset);
-                Place(title, x - title.Width / 2, 65);
-            }
-            if (lastJob == selected && job.Position > lastPosition && !manual && SystemParameters.ClientAreaAnimation)
-            {
-                var distance = Math.Min(2 * pitch, slide.X + pitch * (job.Position - lastPosition));
-                slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(distance, 0, TimeSpan.FromMilliseconds(240)) {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop
-                });
-            }
+            int currentIndex;
+            var stages = ConveyorPlan.BuildStages(job, out currentIndex);
+            int visibleCount;
+            int clampedBrowse;
+            var windowStart = ConveyorPlan.WindowStart(stages.Count, currentIndex, browse, out visibleCount, out clampedBrowse);
+            browse = clampedBrowse;
+            conveyor.Rebuild(stages, currentIndex, windowStart, visibleCount, clock.Elapsed.TotalSeconds, job.Finished, state == "已完成");
+            lastBeltWidth = belt.ActualWidth;
+            lastBeltHeight = belt.ActualHeight;
         }
 
         private void Place(UIElement item, double left, double top)
@@ -297,6 +259,7 @@ namespace ArcFlow.Cli
             track.UpdateLayout();
             fill.Width = ok ? track.ActualWidth : 0;
             fill.Background = Paint(ok ? "StatusOk" : "Validation");
+            conveyor.Complete(ok);
         }
 
         internal void Dismiss()
