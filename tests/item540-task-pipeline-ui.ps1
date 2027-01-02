@@ -73,11 +73,11 @@ foreach ($lang in 'zh-CN','en') {
         $labels = @($pipeline.FindAll(4,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
         $labels | Set-Content "$base\out\$lang.txt" -Encoding UTF8
         $text = $labels -join '|'
-        foreach ($value in @('***','11.40 GB','data1.xp3',@('移动 42 项','Moved: 42')[[int]$en],
+        foreach ($value in @('demo-secret','11.40 GB','data1.xp3',@('移动 42 项','Moved: 42')[[int]$en],
             @('读取压缩包','Reading archive')[[int]$en],@('调用乱码处理软件','Opening filename repair tool')[[int]$en])) {
             if (!$text.Contains($value)) { throw "Missing $value" }
         }
-        if ($text -match 'demo-secret|data42.xp3' -or ($en -and $text -match '[一-鿿]')) { throw 'Unmasked, expanded or untranslated pipeline' }
+        if ($text -match 'data42\.xp3' -or ($en -and $text -match '[一-鿿]') -or $text -match '密码 \*\*\*|Password \*\*\*') { throw 'Wrong password display, expanded or untranslated pipeline' }
         $toggle = Find $pipeline @('显示全部产物明细','Show all output details')[[int]$en]
         if (!$toggle) { throw 'Missing output details toggle' }
         $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
@@ -109,7 +109,7 @@ foreach ($lang in 'zh-CN','en') {
         Toggle @('显示原始日志','Show raw log')[[int]$en]
         $raw = Find $window @('任务文字详情','Task text details')[[int]$en]
         $detail = $raw.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-        if ($detail -match 'demo-secret' -or $detail -notmatch 'data42.xp3' -or $detail -notmatch '\*\*\*') { throw 'Incorrect log' }
+        if ($detail -notmatch 'demo-secret' -or $detail -notmatch 'data42.xp3' -or $detail -match '密码: \*\*\*') { throw 'Incorrect log' }
         Toggle @('显示流水线','Show pipeline')[[int]$en]
         $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(820,650)
         Start-Sleep -Milliseconds 350
@@ -118,7 +118,7 @@ foreach ($lang in 'zh-CN','en') {
         Screenshot $window "$lang-narrow"
         $first = Find $pipeline @('准备解压','Preparing extraction')[[int]$en]
         if (!$first -or $first.Current.IsOffscreen) { throw 'First station clipped at narrow width' }
-        "PASS $lang $theme pipeline, outputs, actions, timeline, masked log"
+        "PASS $lang $theme pipeline, outputs, actions, timeline, unprotected password"
     } finally {
         if (!$p.HasExited) { [void]$p.CloseMainWindow(); if (!$p.WaitForExit(3000)) { Stop-Process -Id $p.Id } }
     }

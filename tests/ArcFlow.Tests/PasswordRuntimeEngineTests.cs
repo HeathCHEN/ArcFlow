@@ -10,6 +10,7 @@ using ArcFlow.Core.Execution;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Preview;
+using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Watch;
 
 namespace ArcFlow.Tests
@@ -100,15 +101,21 @@ namespace ArcFlow.Tests
                     var r = RunProcess(Path.Combine(appDir, "ArcFlow.exe"), appDir, "x", "--notify=off", "--open-folder=off",
                         "--output=" + outDir, "--result=" + Path.Combine(root, "adddir.json"), archive);
                     var stored = PasswordLibrary.ParsePasswordLibrary(File.ReadAllText(iniPath, Encoding.UTF8));
+                    var addLogPath = Path.Combine(appDir, "ArcFlow.log");
+                    var addLog = File.Exists(addLogPath) ? File.ReadAllText(addLogPath, Encoding.UTF8) : "";
+                    var addEntry = TaskLog.Parse(TaskLogWriter.SplitBlocks(addLog).LastOrDefault() ?? "");
+                    var addDisplay = TaskLog.ToText(null, addEntry, null, true, false);
                     Check("engine addDir2Pass candidate extracts and autoAddPass writes library",
                         r.Exit == 0 && File.Exists(Path.Combine(outDir, "a.txt"))
                         && stored.Values.Contains("ArcFlowPass!") && stored.LastPass == "ArcFlowPass!"
-                        && stored.Counts[stored.Values.IndexOf("ArcFlowPass!")] == 1,
+                        && stored.Counts[stored.Values.IndexOf("ArcFlowPass!")] == 1
+                        && addLog.Contains("  密码: ArcFlowPass!")
+                        && addDisplay.Contains("  密码: ArcFlowPass!"),
                         "exit=" + r.Exit + " values=" + string.Join("|", stored.Values.ToArray())
-                        + " err=" + r.Err + " out=" + r.Out);
+                        + " err=" + r.Err + " out=" + r.Out + " log=" + addLog);
                 }
 
-                // autoAddPass 成功后回写且结果 JSON/日志不泄露密码明文。
+                // autoAddPass 成功后回写；未保护时任务日志按旧版保存明文密码，但结果 JSON 不泄露。
                 {
                     var appDir = Path.Combine(root, "autoadd-app");
                     copyCli(appDir);
@@ -125,10 +132,10 @@ namespace ArcFlow.Tests
                     var stored = PasswordLibrary.ParsePasswordLibrary(File.ReadAllText(iniPath, Encoding.UTF8));
                     var logPath = Path.Combine(appDir, "ArcFlow.log");
                     var logText = File.Exists(logPath) ? File.ReadAllText(logPath, Encoding.UTF8) : "";
-                    Check("engine autoAddPass writes library without plaintext leak",
+                    Check("engine autoAddPass writes library and records unprotected password per legacy",
                         r.Exit == 0 && File.Exists(Path.Combine(outDir, "secret.txt"))
                         && stored.Values.Contains("ArcFlowPass!") && stored.LastPass == "ArcFlowPass!"
-                        && !r.Out.Contains("ArcFlowPass!") && !logText.Contains("ArcFlowPass!"),
+                        && !r.Out.Contains("ArcFlowPass!") && logText.Contains("  密码: ArcFlowPass!"),
                         "exit=" + r.Exit + " out=" + r.Out + " log=" + logText);
                 }
 
@@ -220,6 +227,17 @@ namespace ArcFlow.Tests
                         && x.Exit == 0 && File.Exists(Path.Combine(outDir, "a.txt")),
                         "l=" + l.Exit + " d=" + d.Exit + " t=" + t.Exit + " x=" + x.Exit
                         + " lout=" + l.Out.Trim());
+                    var protectedLogPath = Path.Combine(appDir, "ArcFlow.log");
+                    var protectedLog = File.Exists(protectedLogPath) ? File.ReadAllText(protectedLogPath, Encoding.UTF8) : "";
+                    var protectedEntry = TaskLog.Parse(TaskLogWriter.SplitBlocks(protectedLog).LastOrDefault() ?? "");
+                    var protectedDisplay = TaskLog.ToText(null, protectedEntry, null, true, true);
+                    Check("engine protected extraction task log sealed and unlockable",
+                        protectedLog.Contains("  密码模式: restart\n") && !protectedLog.Contains("ArcFlowPass!")
+                        && protectedEntry != null && protectedEntry.PasswordUsed && protectedEntry.PasswordMode == "restart"
+                        && protectedEntry.Passwords.Count == 1
+                        && TaskLogWriter.RevealPassword(protectedEntry, "VaultPass123") == "ArcFlowPass!"
+                        && protectedDisplay.Contains("  密码: ***\n") && !protectedDisplay.Contains("ArcFlowPass!"),
+                        "log=" + protectedLog + " display=" + protectedDisplay);
                     PasswordVaultRemember.Clear();
 
                     var askDir = Path.Combine(root, "remember-ask-app");

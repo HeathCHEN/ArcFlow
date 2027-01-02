@@ -102,6 +102,31 @@ namespace ArcFlow.Core.Tasks
             return entry.Timing;
         }
 
+        public static bool HasPassword(TaskLogEntry entry)
+        {
+            return entry != null && (entry.PasswordUsed || !string.IsNullOrEmpty(entry.Password)
+                || entry.Passwords.Count > 0);
+        }
+
+        // 未受保护时，密码库自动匹配的任务记录按旧版直接显示明文；ask/restart 模式
+        // 或带密封条目的记录保持脱敏，受保护时一律脱敏。
+        public static string PasswordDisplay(TaskLogEntry entry, bool vaultProtected)
+        {
+            if (!HasPassword(entry)) return "";
+            if (vaultProtected) return "***";
+            if (entry.PasswordMode != "" || entry.Passwords.Count > 0) return "***";
+            if (string.IsNullOrEmpty(entry.Password) || entry.Password == "***") return "***";
+            return entry.Password;
+        }
+
+        public static bool CanRevealPassword(TaskLogEntry entry)
+        {
+            if (entry == null) return false;
+            if (entry.Passwords.Count > 0) return true;
+            if (entry.PasswordMode != "" && !string.IsNullOrEmpty(entry.Password)) return true;
+            return !string.IsNullOrEmpty(entry.Password) && entry.Password != "***";
+        }
+
         public static string FormatSize(long n)
         {
             if (n < 1024) return n + " 字节";
@@ -408,7 +433,8 @@ namespace ArcFlow.Core.Tasks
             return steps;
         }
 
-        public static string ToText(TaskLogPaths paths, TaskLogEntry entry, Func<TaskLogEntry, long> elapsed = null, bool redact = false)
+        public static string ToText(TaskLogPaths paths, TaskLogEntry entry, Func<TaskLogEntry, long> elapsed = null,
+            bool redact = false, bool vaultProtected = true)
         {
             var text = "[" + entry.Time + "] " + entry.File + "\n";
             text += "  结果: " + (entry.Result != "" ? entry.Result : "成功") + "\n";
@@ -436,14 +462,23 @@ namespace ArcFlow.Core.Tasks
                 if (entry.Controllable) text += "  可控: 1\n";
                 if (entry.CodePage != "") text += "  代码页: " + entry.CodePage + "\n";
                 if (entry.PasswordUsed) text += "  密码使用: 1\n";
-                if (entry.Password != "") text += "  密码: " + (redact ? "***" : entry.Password) + "\n";
-                if (entry.PasswordMode != "") text += "  密码模式: " + entry.PasswordMode + "\n";
-                for (var i = 0; !redact && i < entry.Passwords.Count; i++)
+                if (redact)
                 {
-                    var rec = entry.Passwords[i];
-                    text += "  密码条目: " + (i + 1) + "\t" + CacheCodec.Encode(rec.Name) + "\t" + rec.Depth + "\t"
-                        + (rec.Nested ? "1" : "0") + "\t" + CacheCodec.Encode(rec.Password) + "\t"
-                        + (rec.Mode != "" ? rec.Mode : "-") + "\n";
+                    if (HasPassword(entry))
+                        text += "  密码: " + PasswordDisplay(entry, vaultProtected) + "\n";
+                    if (entry.PasswordMode != "") text += "  密码模式: " + entry.PasswordMode + "\n";
+                }
+                else
+                {
+                    if (entry.Password != "") text += "  密码: " + entry.Password + "\n";
+                    if (entry.PasswordMode != "") text += "  密码模式: " + entry.PasswordMode + "\n";
+                    for (var i = 0; i < entry.Passwords.Count; i++)
+                    {
+                        var rec = entry.Passwords[i];
+                        text += "  密码条目: " + (i + 1) + "\t" + CacheCodec.Encode(rec.Name) + "\t" + rec.Depth + "\t"
+                            + (rec.Nested ? "1" : "0") + "\t" + CacheCodec.Encode(rec.Password) + "\t"
+                            + (rec.Mode != "" ? rec.Mode : "-") + "\n";
+                    }
                 }
                 foreach (var option in entry.Options)
                     if (!Regex.IsMatch(option, "(?i)^--password="))
@@ -456,7 +491,9 @@ namespace ArcFlow.Core.Tasks
             foreach (var step in entry.Steps)
             {
                 // Legacy logs can carry password fields as unstructured steps.
-                var value = redact ? Regex.Replace(step ?? "", @"(?im)(密码(?:条目)?\s*[:：]|--password=)[^\r\n]*", "$1 ***") : step;
+                var value = Regex.Replace(step ?? "", "(?i)--password=(?:\"[^\"\\r\\n]*\"|[^\\s\"]*)", "--password=***");
+                if (redact && vaultProtected)
+                    value = Regex.Replace(value, @"(?im)(密码(?:条目)?\s*[:：])[^\r\n]*", "$1 ***");
                 text += FormatTaskStep(paths, entry, value) + "\n";
             }
             return text.TrimEnd('\r', '\n');

@@ -271,6 +271,78 @@ namespace ArcFlow.Tests
             var stored = TaskLog.ToText(new TaskLogPaths(), entry);
             Check("protected task record is sealed and unlocks after parse", !stored.Contains("synthetic-secret")
                 && TaskLogWriter.RevealPassword(TaskLog.Parse(stored), "test-grant") == "synthetic-secret");
+
+            // Task detail / reveal policy depends on current vault protection:
+            // unprotected plaintext record shows the real password; enabling protection masks it
+            // and requires the vault unlock password via RevealPassword.
+            var displayApp = Path.Combine(root, "display-app");
+            Directory.CreateDirectory(displayApp);
+            var displayIni = Path.Combine(displayApp, "ArcFlow.ini");
+            File.WriteAllText(displayIni, "[set]\r\nresultNotify=0\r\n", new UTF8Encoding(false));
+            var plainEntry = new TaskLogEntry
+            {
+                Time = "2026-01-02 03:04:06", File = @"C:\plain553.zip", Result = "成功", Action = "x",
+                Id = Guid.NewGuid().ToString().ToUpperInvariant()
+            };
+            plainEntry.Key = plainEntry.Id;
+            TaskLogWriter.RecordPassword(plainEntry, "BAKJ553", false, null, null);
+            TaskLogWriter.AppendEntry(displayApp, 100, null, plainEntry);
+            var sealedEntry = new TaskLogEntry
+            {
+                Time = "2026-01-02 03:04:07", File = @"C:\sealed553.zip", Result = "成功", Action = "x",
+                Id = Guid.NewGuid().ToString().ToUpperInvariant()
+            };
+            sealedEntry.Key = sealedEntry.Id;
+            TaskLogWriter.RecordPassword(sealedEntry, "BAKJ553", true, vault, grant);
+            TaskLogWriter.AppendEntry(displayApp, 100, null, sealedEntry);
+            Check("unprotected task log stores plaintext but protected task log stays sealed",
+                File.ReadAllText(Path.Combine(displayApp, "ArcFlow.log"), Encoding.UTF8).Contains("  密码: BAKJ553")
+                && !TaskLogWriter.SplitBlocks(File.ReadAllText(Path.Combine(displayApp, "ArcFlow.log"), Encoding.UTF8))
+                    .Select(TaskLog.Parse).Where(e => e != null && e.Id == sealedEntry.Id)
+                    .Any(e => TaskLog.ToText(null, e).Contains("BAKJ553")));
+            var displayMessages = new List<string[]>();
+            var displayHost = isolated(displayApp, values => displayMessages.Add(values));
+            displayHost.HandleUiMessage(new[] { "refresh-tasks" });
+            displayMessages.Clear();
+            displayHost.HandleUiMessage(new[] { "detail", "1", plainEntry.Id });
+            var plainDetail = displayMessages.FirstOrDefault(m => m[0] == "detail" && m.Length > 4 && m[2] == plainEntry.Id);
+            Check("unprotected task detail shows plaintext password",
+                plainDetail != null && plainDetail[3].Contains("  密码: BAKJ553") && plainDetail[4] == "0",
+                plainDetail == null ? "no detail" : string.Join("|", plainDetail.Take(5).ToArray()));
+            displayMessages.Clear();
+            displayHost.HandleUiMessage(new[] { "detail", "1", sealedEntry.Id });
+            var sealedDetail = displayMessages.FirstOrDefault(m => m[0] == "detail" && m.Length > 4 && m[2] == sealedEntry.Id);
+            Check("unprotected task detail keeps sealed record masked",
+                sealedDetail != null && sealedDetail[3].Contains("  密码: ***\n")
+                && !sealedDetail[3].Contains("BAKJ553") && sealedDetail[4] == "0",
+                sealedDetail == null ? "no detail" : string.Join("|", sealedDetail.Take(5).ToArray()));
+            File.WriteAllText(displayIni, "[set]\r\nresultNotify=0\r\n" + PasswordVault.Seal("[password]\r\n1=other\r\n", grant, "ask"),
+                new UTF8Encoding(false));
+            displayMessages.Clear();
+            displayHost.HandleUiMessage(new[] { "detail", "1", plainEntry.Id });
+            var protectedPlainDetail = displayMessages.FirstOrDefault(m => m[0] == "detail" && m.Length > 4 && m[2] == plainEntry.Id);
+            Check("protected task detail masks plaintext record and offers reveal",
+                protectedPlainDetail != null && protectedPlainDetail[3].Contains("  密码: ***")
+                && !protectedPlainDetail[3].Contains("BAKJ553") && protectedPlainDetail[4] == "1",
+                protectedPlainDetail == null ? "no detail" : string.Join("|", protectedPlainDetail.Take(5).ToArray()));
+            displayMessages.Clear();
+            displayHost.HandleUiMessage(new[] { "show-task-password", plainEntry.Id, "test-grant" });
+            Check("protected plaintext record reveals after vault unlock",
+                displayMessages.Any(m => m[0] == "notice" && m.Length > 1 && m[1] == "密码：BAKJ553"));
+            displayMessages.Clear();
+            displayHost.HandleUiMessage(new[] { "show-task-password", plainEntry.Id, "wrong-grant" });
+            Check("protected plaintext record rejects wrong unlock",
+                displayMessages.Any(m => m[0] == "error"));
+            displayMessages.Clear();
+            displayHost.HandleUiMessage(new[] { "detail", "1", sealedEntry.Id });
+            var protectedSealedDetail = displayMessages.FirstOrDefault(m => m[0] == "detail" && m.Length > 4 && m[2] == sealedEntry.Id);
+            Check("protected task detail masks sealed record and offers reveal",
+                protectedSealedDetail != null && protectedSealedDetail[3].Contains("  密码: ***\n")
+                && !protectedSealedDetail[3].Contains("BAKJ553") && protectedSealedDetail[4] == "1");
+            displayMessages.Clear();
+            displayHost.HandleUiMessage(new[] { "show-task-password", sealedEntry.Id, "test-grant" });
+            Check("protected sealed record reveals after vault unlock",
+                displayMessages.Any(m => m[0] == "notice" && m.Length > 1 && m[1] == "密码：BAKJ553"));
         }
 
         private static void SettingsShellAndLogTests(string root)

@@ -50,7 +50,14 @@ namespace ArcFlow.Settings
                         UiText.Measure(TaskLog.FormatDuration(entry.TotalMs))));
             }
             if (entry.PasswordUsed || entry.Password != "" || entry.Passwords.Count > 0)
-                summary.Add(Localization.T("密码") + " ***");
+            {
+                // Detail text is already protection-aware: only unprotected vault matches
+                // reach here as plaintext; sealed/ask/restart records stay masked.
+                var shown = (entry.PasswordMode == "" && entry.Passwords.Count == 0
+                    && !string.IsNullOrEmpty(entry.Password) && entry.Password != "***")
+                    ? entry.Password : "***";
+                summary.Add(Localization.T("密码") + " " + shown);
+            }
 
             var depths = new Dictionary<long, int>();
             foreach (var stage in entry.Stages.OrderBy(s => s.StartMs))

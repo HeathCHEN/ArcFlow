@@ -53,6 +53,7 @@ namespace ArcFlow.Settings
             shell.Children.Add(content);
             frame.Body.Content = shell;
             dialog.Loaded += (sender, args) => cancel.Focus();
+            Localization.Attach(dialog);
             return dialog.ShowDialog() == true;
         }
 
@@ -109,6 +110,7 @@ namespace ArcFlow.Settings
                 if (textBox != null)
                     textBox.SelectAll();
             };
+            Localization.Attach(dialog);
             return dialog.ShowDialog() == true;
         }
     }

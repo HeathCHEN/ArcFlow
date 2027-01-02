@@ -145,7 +145,8 @@ namespace ArcFlow.Cli
             foreach (var log in logs.Take(10))
             {
                 lines.Add(UiText.T(log.Result) + "  " + log.File);
-                if (log.PasswordUsed) lines.Add(UiText.T("密码：") + "***");
+                if (TaskLog.HasPassword(log))
+                    lines.Add(UiText.T("密码：") + TaskLog.PasswordDisplay(log, config != null && config.IsVaultProtected()));
                 if (log.Files > 0) lines.Add(UiText.Format("文件大小：{1} 字节", log.Size));
                 lines.AddRange(log.Outputs);
                 if (log.Result != "成功") lines.AddRange(log.Steps.Where(s => s.StartsWith("失败:") || s.StartsWith("跳过:")).Select(UiText.T));
@@ -162,11 +163,11 @@ namespace ArcFlow.Cli
                 OpenExtractionFolders(config, logs);
             var resultNotify = cli.Flag("notify", config.GetBool("resultNotify", true));
             if (!ExtractionInteraction.ShouldShowResultSummary(resultNotify, status)) return;
-            var text = BuildSummaryText(status, logs);
+            var text = BuildSummaryText(status, logs, config != null && config.IsVaultProtected());
             ShowResultSummaryDialog(UiText.T("ArcFlow - 解压结果通知"), text);
         }
 
-        private static string BuildSummaryText(string status, IList<TaskLogEntry> logs)
+        internal static string BuildSummaryText(string status, IList<TaskLogEntry> logs, bool vaultProtected = true)
         {
             var sb = new StringBuilder();
             sb.AppendLine(UiText.T("最终结果：") + UiText.T(TaskLogWriter.ResultText(status)));
@@ -176,7 +177,8 @@ namespace ArcFlow.Cli
                 sb.AppendLine();
                 sb.AppendLine(UiText.T("原始文件：") + log.File);
                 sb.AppendLine(UiText.T("耗时：") + UiText.Measure(TaskLog.FormatDuration(log.TotalMs)));
-                if (log.PasswordUsed) sb.AppendLine(UiText.T("密码：") + "***");
+                if (TaskLog.HasPassword(log))
+                    sb.AppendLine(UiText.T("密码：") + TaskLog.PasswordDisplay(log, vaultProtected));
                 foreach (var step in log.Steps.Where(s => s.StartsWith("复制到: "))) sb.AppendLine(UiText.T(step));
                 if (log.Size > 0) sb.AppendLine(UiText.T("文件大小：") + UiText.Measure(TaskLog.FormatSize(log.Size)));
                 if (log.Steps.Count > 0) sb.AppendLine(UiText.T("最后阶段：") + UiText.TranslateDetail(log.Steps.Last()));

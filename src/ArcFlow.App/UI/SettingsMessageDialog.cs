@@ -23,6 +23,7 @@ namespace ArcFlow.Settings
             DockPanel.SetDock(ok, Dock.Right);
             actions.Children.Add(ok);
             dialog.Loaded += (sender, args) => ok.Focus();
+            Localization.Attach(dialog);
             dialog.ShowDialog();
         }
 
@@ -45,6 +46,7 @@ namespace ArcFlow.Settings
             actions.Children.Add(confirm);
             actions.Children.Add(cancel);
             dialog.Loaded += (sender, args) => cancel.Focus();
+            Localization.Attach(dialog);
             return dialog.ShowDialog() == true;
         }
 
@@ -71,6 +73,7 @@ namespace ArcFlow.Settings
             actions.Children.Add(second);
             actions.Children.Add(cancel);
             dialog.Loaded += (sender, args) => first.Focus();
+            Localization.Attach(dialog);
             dialog.ShowDialog();
             return choice;
         }
@@ -98,6 +101,7 @@ namespace ArcFlow.Settings
                 DockPanel.SetDock(ok, Dock.Right);
                 actions.Children.Add(ok);
                 dialog.Loaded += (sender, args) => ok.Focus();
+                Localization.Attach(dialog);
                 dialog.ShowDialog();
             }
             catch

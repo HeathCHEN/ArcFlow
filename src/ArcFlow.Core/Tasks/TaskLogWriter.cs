@@ -14,8 +14,23 @@ namespace ArcFlow.Core.Tasks
     {
         public static void RecordPassword(TaskLogEntry entry, string password, VaultData vault, VaultCredential credential)
         {
+            RecordPassword(entry, password, vault != null, vault, credential);
+        }
+
+        public static void RecordPassword(TaskLogEntry entry, string password, bool vaultProtected,
+            VaultData vault, VaultCredential credential)
+        {
             if (string.IsNullOrEmpty(password)) return;
             entry.PasswordUsed = true;
+            entry.PasswordMode = "";
+            entry.Passwords.Clear();
+            if (!vaultProtected)
+            {
+                // 旧版 4.16 未开启密码库保护时任务记录保存明文，任务详情/结果通知直接显示；
+                // 含换行的密码无法单行保存，退回脱敏，避免破坏日志格式或注入字段。
+                entry.Password = password.IndexOf('\r') >= 0 || password.IndexOf('\n') >= 0 ? "***" : password;
+                return;
+            }
             entry.Password = "***";
             if (vault == null || credential == null || !PasswordVault.Matches(vault, credential)) return;
             entry.PasswordMode = vault.Mode;
@@ -28,13 +43,39 @@ namespace ArcFlow.Core.Tasks
 
         public static string RevealPassword(TaskLogEntry entry, string unlock)
         {
-            if (entry.Passwords.Count == 0) throw new InvalidOperationException("没有可解锁的任务密码。");
-            var vault = PasswordVault.Parse(entry.Passwords[0].Password);
-            if (vault == null) throw new InvalidOperationException("无法读取任务密码。");
-            var value = PasswordVault.Open(vault, PasswordVault.Derive(unlock, vault.Salt));
-            var prefix = "ArcFlow.Task:" + entry.Id + "\n";
-            if (!value.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidOperationException("任务密码记录不匹配。");
-            return value.Substring(prefix.Length);
+            return RevealPassword(entry, unlock, null);
+        }
+
+        public static string RevealPassword(TaskLogEntry entry, string unlock, VaultData currentVault)
+        {
+            if (entry == null) throw new InvalidOperationException("没有可解锁的任务密码。");
+            if (entry.Passwords.Count > 0)
+            {
+                var vault = PasswordVault.Parse(entry.Passwords[0].Password);
+                if (vault == null) throw new InvalidOperationException("无法读取任务密码。");
+                var value = PasswordVault.Open(vault, PasswordVault.Derive(unlock, vault.Salt));
+                var prefix = "ArcFlow.Task:" + entry.Id + "\n";
+                if (!value.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidOperationException("任务密码记录不匹配。");
+                return value.Substring(prefix.Length);
+            }
+            if (!string.IsNullOrEmpty(entry.PasswordMode))
+            {
+                if (string.IsNullOrEmpty(entry.Password) || entry.Password == "***")
+                    throw new InvalidOperationException("此任务没有记录可显示的解压密码。");
+                // 旧版受保护记录把密封数据直接存在「密码」字段，密码模式为 ask/restart。
+                var block = "[passwordVault]\r\nversion=1\r\nmode=" + entry.PasswordMode + "\r\ndata1=" + entry.Password + "\r\n";
+                var vault = PasswordVault.Parse(block);
+                if (vault == null) throw new InvalidOperationException("无法读取任务密码。");
+                return PasswordVault.Open(vault, PasswordVault.Derive(unlock, vault.Salt));
+            }
+            if (!string.IsNullOrEmpty(entry.Password) && entry.Password != "***")
+            {
+                // 未开保护时保存的明文记录，之后开启保护：仍需验证当前密码库解锁密码后才可显示。
+                if (currentVault == null) throw new InvalidOperationException("请先解锁密码库。");
+                PasswordVault.Unlock(currentVault, unlock);
+                return entry.Password;
+            }
+            throw new InvalidOperationException("没有可解锁的任务密码。");
         }
 
         public const string Divider = "\n===== ArcFlow log =====\n";
@@ -104,8 +145,22 @@ namespace ArcFlow.Core.Tasks
             foreach (var issue in result.Errors) entry.Steps.Add("失败: " + issue.Path + " " + issue.Message);
             foreach (var issue in result.Skips) entry.Steps.Add("跳过: " + issue.Path + " " + issue.Message);
             if (!string.IsNullOrEmpty(result.ExtractedPassword))
-                RecordPassword(entry, result.ExtractedPassword, config == null ? null : PasswordVault.Parse(config.ToText()),
-                    result.TaskCredential ?? PasswordVaultAccess.Resolve(config));
+            {
+                var vaultProtected = config != null && config.IsVaultProtected();
+                VaultData vault = null;
+                VaultCredential credential = result.TaskCredential;
+                if (vaultProtected)
+                {
+                    try { vault = PasswordVault.Parse(config.ToText()); }
+                    catch { vault = null; }
+                    if (credential == null)
+                    {
+                        try { credential = PasswordVaultAccess.Resolve(config); }
+                        catch { credential = null; }
+                    }
+                }
+                RecordPassword(entry, result.ExtractedPassword, vaultProtected, vault, credential);
+            }
             return entry;
         }
 

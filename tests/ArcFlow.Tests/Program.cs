@@ -2605,6 +2605,133 @@ namespace ArcFlow.Tests
             var ptext = TaskLog.ToText(null, pe);
             Check("tasklog password toText", ptext.Contains("  密码使用: 1\n") && ptext.Contains("  密码: ***\n") && ptext.Contains("  密码模式: restart\n") && ptext.Contains("  密码条目: 1\touter%09name\t0\t1\tp%25w%0Ad\t-\n") && !ptext.Contains("--password="));
 
+            // Password display policy: unprotected vault matches show plaintext; protected or
+            // ask/restart (sealed/legacy) records stay masked; English result notifications align.
+            var clearBlock = "[2026-03-04 05:06:07] C:\\work\\clear.zip\n  结果: 成功\n  任务: 3F3BA47D-7F9A-4CA7-989B-7B94F00E0333 x\n  计时: 1\n  密码使用: 1\n  密码: BAKJ553\n  输入: C:\\work\\clear.zip\n";
+            var clearEntry = TaskLog.Parse(clearBlock);
+            var clearDisplay = TaskLog.ToText(null, clearEntry, null, true, false);
+            var clearPipeline = new Settings.TaskPipeline(TaskLog.Parse(clearDisplay), 1);
+            Check("password display unprotected plaintext",
+                clearEntry.PasswordUsed && clearEntry.Password == "BAKJ553" && clearEntry.PasswordMode == ""
+                && clearDisplay.Contains("  密码: BAKJ553\n") && clearPipeline.Summary.Contains("密码 BAKJ553"),
+                clearDisplay + " | " + clearPipeline.Summary);
+            var protectedDisplay = TaskLog.ToText(null, clearEntry, null, true, true);
+            var protectedPipeline = new Settings.TaskPipeline(TaskLog.Parse(protectedDisplay), 1);
+            Check("password display protected masks plaintext record",
+                protectedDisplay.Contains("  密码: ***\n") && !protectedDisplay.Contains("BAKJ553")
+                && protectedPipeline.Summary.Contains("密码 ***") && !protectedPipeline.Summary.Contains("BAKJ553"),
+                protectedDisplay + " | " + protectedPipeline.Summary);
+            var modeEntry = TaskLog.Parse(clearBlock.Replace("  密码: BAKJ553\n", "  密码: BAKJ553\n  密码模式: ask\n"));
+            var modeDisplay = TaskLog.ToText(null, modeEntry, null, true, false);
+            var modePipeline = new Settings.TaskPipeline(TaskLog.Parse(modeDisplay), 1);
+            Check("password display ask/restart mode masks when unprotected",
+                modeEntry.PasswordMode == "ask" && modeDisplay.Contains("  密码: ***\n")
+                && !modeDisplay.Contains("BAKJ553") && modePipeline.Summary.Contains("密码 ***")
+                && !modePipeline.Summary.Contains("BAKJ553"), modeDisplay + " | " + modePipeline.Summary);
+            var usedOnly = TaskLog.Parse("[2026-03-04 05:06:07] C:\\work\\used.zip\n  结果: 成功\n  任务: 3F3BA47D-7F9A-4CA7-989B-7B94F00E0334 x\n  密码使用: 1\n  输入: C:\\work\\used.zip\n");
+            Check("password display used-only masks",
+                TaskLog.ToText(null, usedOnly, null, true, false).Contains("  密码: ***\n"));
+
+            var plainRecord = new TaskLogEntry
+            {
+                Time = "2026-03-04 05:06:08", File = @"C:\work\plain553.zip", Action = "x", Result = "成功",
+                Id = Guid.NewGuid().ToString().ToUpperInvariant()
+            };
+            plainRecord.Key = plainRecord.Id;
+            TaskLogWriter.RecordPassword(plainRecord, "BAKJ553", false, null, null);
+            var plainRaw = TaskLog.ToText(null, plainRecord);
+            Check("tasklogwriter unprotected records plaintext like legacy",
+                plainRecord.PasswordUsed && plainRecord.Password == "BAKJ553" && plainRecord.PasswordMode == ""
+                && plainRecord.Passwords.Count == 0 && plainRaw.Contains("  密码: BAKJ553")
+                && TaskLog.ToText(null, TaskLog.Parse(plainRaw), null, true, false).Contains("  密码: BAKJ553"),
+                plainRaw);
+            var legacyApiRecord = new TaskLogEntry
+            {
+                Time = "2026-03-04 05:06:08", File = @"C:\work\legacyapi553.zip", Action = "x", Result = "成功",
+                Id = Guid.NewGuid().ToString().ToUpperInvariant()
+            };
+            TaskLogWriter.RecordPassword(legacyApiRecord, "BAKJ553", null, null);
+            Check("tasklogwriter null-vault call records plaintext",
+                legacyApiRecord.PasswordUsed && legacyApiRecord.Password == "BAKJ553"
+                && legacyApiRecord.PasswordMode == "" && legacyApiRecord.Passwords.Count == 0);
+            var newlineRecord = new TaskLogEntry
+            {
+                Time = "2026-03-04 05:06:09", File = @"C:\work\newline553.zip", Action = "x", Result = "成功",
+                Id = Guid.NewGuid().ToString().ToUpperInvariant()
+            };
+            TaskLogWriter.RecordPassword(newlineRecord, "line1\nline2", false, null, null);
+            Check("tasklogwriter unprotected multiline password masks",
+                newlineRecord.PasswordUsed && newlineRecord.Password == "***"
+                && TaskLog.ToText(null, newlineRecord, null, true, false).Contains("  密码: ***"));
+
+            var policySalt = new byte[16];
+            for (var i = 0; i < policySalt.Length; i++) policySalt[i] = (byte)(i * 11 + 5);
+            var policyCred = PasswordVault.Derive("VaultPass123", policySalt);
+            var policyVault = PasswordVault.Parse(PasswordVault.Seal("[password]\r\n1=BAKJ553\r\n", policyCred, "ask"));
+            var protectedRecord = new TaskLogEntry
+            {
+                Time = "2026-03-04 05:06:10", File = @"C:\work\protected553.zip", Action = "x", Result = "成功",
+                Id = Guid.NewGuid().ToString().ToUpperInvariant()
+            };
+            protectedRecord.Key = protectedRecord.Id;
+            TaskLogWriter.RecordPassword(protectedRecord, "BAKJ553", true, policyVault, policyCred);
+            var protectedRaw = TaskLog.ToText(null, protectedRecord);
+            var protectedParsed = TaskLog.Parse(protectedRaw);
+            var protectedRecordDisplay = TaskLog.ToText(null, protectedParsed, null, true, true);
+            Check("tasklogwriter protected seals and display masks",
+                !protectedRaw.Contains("BAKJ553") && protectedRecord.PasswordMode == "ask"
+                && protectedRecord.Passwords.Count == 1
+                && TaskLogWriter.RevealPassword(protectedParsed, "VaultPass123") == "BAKJ553"
+                && Throws(() => TaskLogWriter.RevealPassword(protectedParsed, "wrong-password"))
+                && protectedRecordDisplay.Contains("  密码: ***\n") && !protectedRecordDisplay.Contains("BAKJ553")
+                && !protectedRecordDisplay.Contains("密码条目"), protectedRaw + " | " + protectedRecordDisplay);
+            var plainParsed = TaskLog.Parse(plainRaw);
+            Check("tasklogwriter plaintext record reveals only after current vault unlock",
+                TaskLogWriter.RevealPassword(plainParsed, "VaultPass123", policyVault) == "BAKJ553"
+                && Throws(() => TaskLogWriter.RevealPassword(plainParsed, "wrong-password", policyVault))
+                && Throws(() => TaskLogWriter.RevealPassword(plainParsed, "VaultPass123", null)));
+            var legacySealedBlock = PasswordVault.Seal("Legacy553", policyCred, "ask");
+            var legacySealedData = string.Concat(Regex.Matches(legacySealedBlock, "^data\\d+=(.*)$", RegexOptions.Multiline)
+                .Cast<Match>().Select(m => m.Groups[1].Value));
+            var legacySealedEntry = new TaskLogEntry
+            {
+                Time = "2026-03-04 05:06:11", File = @"C:\work\legacy553.zip", Action = "x", Result = "成功",
+                Id = Guid.NewGuid().ToString().ToUpperInvariant(), PasswordUsed = true,
+                Password = legacySealedData, PasswordMode = "ask"
+            };
+            legacySealedEntry.Key = legacySealedEntry.Id;
+            var legacySealedRaw = TaskLog.ToText(null, legacySealedEntry);
+            Check("tasklogwriter legacy sealed record reveal and unprotected mask",
+                TaskLogWriter.RevealPassword(TaskLog.Parse(legacySealedRaw), "VaultPass123") == "Legacy553"
+                && TaskLog.ToText(null, legacySealedEntry, null, true, false).Contains("  密码: ***\n")
+                && !TaskLog.ToText(null, legacySealedEntry, null, true, false).Contains("Legacy553"));
+
+            var summaryLogs = new List<TaskLogEntry> { clearEntry };
+            var summaryUnprotected = ArcFlow.Cli.Program.BuildSummaryText("ok", summaryLogs, false);
+            var summaryProtected = ArcFlow.Cli.Program.BuildSummaryText("ok", summaryLogs, true);
+            Check("result summary unprotected shows actual password",
+                summaryUnprotected.Contains(ArcFlow.Core.UiText.T("密码：") + "BAKJ553")
+                && !summaryUnprotected.Contains("密码：***"), summaryUnprotected);
+            Check("result summary protected masks password",
+                summaryProtected.Contains(ArcFlow.Core.UiText.T("密码：") + "***")
+                && !summaryProtected.Contains("BAKJ553"), summaryProtected);
+            ArcFlow.Core.UiText.SetCurrent("en");
+            try
+            {
+                var enUnprotected = ArcFlow.Cli.Program.BuildSummaryText("ok", summaryLogs, false);
+                var enProtected = ArcFlow.Cli.Program.BuildSummaryText("ok", summaryLogs, true);
+                Check("result summary english password alignment",
+                    enUnprotected.Contains("Password: BAKJ553") && enProtected.Contains("Password: ***")
+                    && !enProtected.Contains("BAKJ553"), enUnprotected + " | " + enProtected);
+                var enPipeline = new Settings.TaskPipeline(TaskLog.Parse(TaskLog.ToText(null, clearEntry, null, true, false)), 1);
+                var enProtectedPipeline = new Settings.TaskPipeline(TaskLog.Parse(TaskLog.ToText(null, clearEntry, null, true, true)), 1);
+                Check("pipeline english password alignment",
+                    enPipeline.Summary.Contains("Password BAKJ553") && !enPipeline.Summary.Contains("密码")
+                    && enProtectedPipeline.Summary.Contains("Password ***") && !enProtectedPipeline.Summary.Contains("BAKJ553"),
+                    enPipeline.Summary + " | " + enProtectedPipeline.Summary);
+            }
+            finally { ArcFlow.Core.UiText.SetCurrent("zh-CN"); }
+
             var legacy = TaskLog.Parse("[2025-01-01 00:00:00] C:\\work\\old.zip\n  移动: C:\\work\\old\\a.txt\n  复制: …\\copy\\b.txt");
             Check("tasklog legacy parse", legacy.Id == "" && legacy.Action == "x" && legacy.Sources.Count == 1 && legacy.Sources[0] == "C:\\work\\old.zip" && legacy.Outputs.Count == 1 && legacy.Outputs[0] == "C:\\work\\copy\\b.txt" && legacy.Steps.Count == 2);
 

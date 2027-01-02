@@ -375,10 +375,13 @@ namespace ArcFlow.Settings
                 return;
             }
             var detail = "";
-            try { detail = TaskLog.ToText(new TaskLogPaths(), entry, null, true); }
+            var vaultProtected = false;
+            try { vaultProtected = LoadSnapshotReadOnly().IsVaultProtected(); }
+            catch { vaultProtected = false; }
+            try { detail = TaskLog.ToText(new TaskLogPaths(), entry, null, true, vaultProtected); }
             catch { detail = entry.File ?? ""; }
             var message = new List<string> { "detail", taskGeneration.ToString(), key, detail,
-                entry.PasswordMode != "" && entry.Passwords.Count > 0 ? "1" : "0" };
+                vaultProtected && TaskLog.CanRevealPassword(entry) ? "1" : "0" };
             if (entry.Outputs != null)
                 foreach (var output in entry.Outputs) message.Add(output ?? "");
             Emit(message.ToArray());
@@ -741,7 +744,14 @@ namespace ArcFlow.Settings
                         TaskLogEntry protectedTask;
                         if (data.Length < 3 || !taskRows.TryGetValue(data[1], out protectedTask))
                             throw new InvalidOperationException("这条任务记录已移出列表");
-                        Emit("notice", "密码：" + TaskLogWriter.RevealPassword(protectedTask, data[2]));
+                        VaultData currentVault = null;
+                        try
+                        {
+                            var taskSnapshot = LoadSnapshotReadOnly();
+                            if (taskSnapshot.IsVaultProtected()) currentVault = PasswordVault.Parse(taskSnapshot.ToText());
+                        }
+                        catch { currentVault = null; }
+                        Emit("notice", "密码：" + TaskLogWriter.RevealPassword(protectedTask, data[2], currentVault));
                         break;
                     case "open-output":
                         HandleOpenTaskOutput(data.Length > 1 ? data[1] : "", data.Length > 2 ? data[2] : "");
