@@ -45,17 +45,17 @@ namespace ArcFlow.Cli
             list = new TextBox
             {
                 Left = 16, Top = 44, Width = 548, Height = 148, Multiline = true, ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window, AccessibleName = "候选文件"
+                ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window, AccessibleName = UiText.T("候选文件")
             };
             extractButton = new Button
             {
                 Text = UiText.T("立即解压"),
-                Left = 300, Top = 210, Width = 120, Height = 30, AccessibleName = "立即解压"
+                Left = 300, Top = 210, Width = 120, Height = 30, AccessibleName = UiText.T("立即解压")
             };
             laterButton = new Button
             {
                 Text = UiText.T("稍后"),
-                Left = 432, Top = 210, Width = 120, Height = 30, AccessibleName = "稍后"
+                Left = 432, Top = 210, Width = 120, Height = 30, AccessibleName = UiText.T("稍后")
             };
             extractButton.Click += (sender, args) => Decide(true);
             laterButton.Click += (sender, args) => Decide(false);
@@ -106,17 +106,33 @@ namespace ArcFlow.Cli
     internal sealed class WatchUi : IDisposable
     {
         private readonly Control ui;
-        private readonly ConfigSnapshot config;
+        private readonly Func<ConfigSnapshot> configSource;
+        private readonly ConfigSnapshot initialConfig;
         private readonly Func<string> currentSource;
         private ProgressWindow progressForm;
         private volatile bool cancelled;
         private bool active;
 
-        public WatchUi(Control ui, ConfigSnapshot config, Func<string> currentSource)
+        public WatchUi(Control ui, Func<ConfigSnapshot> configSource, Func<string> currentSource)
         {
             this.ui = ui;
-            this.config = config;
+            this.configSource = configSource;
+            try { initialConfig = configSource == null ? null : configSource(); } catch { initialConfig = null; }
             this.currentSource = currentSource;
+        }
+
+        private ConfigSnapshot Config
+        {
+            get
+            {
+                try
+                {
+                    var current = configSource == null ? null : configSource();
+                    if (current != null) return current;
+                }
+                catch { }
+                return initialConfig;
+            }
         }
 
         public bool IsCancelled() { return cancelled; }
@@ -165,6 +181,7 @@ namespace ArcFlow.Cli
             if (!active) return;
             if (progressForm == null && progress.EventName == "run-start" && ShouldShowProgress())
             {
+                var config = Config;
                 var spec = FlowConfigBuilder.Build(FlowTraceStore.ExtractKind, config);
                 progressForm = new ProgressWindow("解压", UiText.T("正在准备解压…"), () =>
                 {
@@ -204,7 +221,9 @@ namespace ArcFlow.Cli
                     }
                     catch { }
                 }
-                return ExtractionInteraction.ShouldShowProgress(config.GetInt("hideRunSize", 10), bytes);
+                var config = Config;
+                var hideRunSize = config == null ? 10 : config.GetInt("hideRunSize", 10);
+                return ExtractionInteraction.ShouldShowProgress(hideRunSize, bytes);
             }
             catch { return true; }
         }
@@ -226,9 +245,11 @@ namespace ArcFlow.Cli
             OnUi(() =>
             {
                 var status = result.Status ?? "failed";
-                if (!ExtractionInteraction.ShouldShowResultSummary(config.GetBool("resultNotify", true), status)) return;
+                var config = Config;
+                var resultNotify = config == null || config.GetBool("resultNotify", true);
+                if (!ExtractionInteraction.ShouldShowResultSummary(resultNotify, status)) return;
                 var anySuccess = status == "ok" || status == "partial";
-                if (ExtractionInteraction.ShouldOpenFolder(config.GetBool("openFolderAfter", false), status, anySuccess))
+                if (ExtractionInteraction.ShouldOpenFolder(config != null && config.GetBool("openFolderAfter", false), status, anySuccess))
                     OpenFolders(result);
                 var text = BuildSummaryText(result);
                 InteractionWindow.Message(UiText.T("ArcFlow - 解压结果通知"), text);

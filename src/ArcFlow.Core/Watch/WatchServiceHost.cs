@@ -45,6 +45,7 @@ namespace ArcFlow.Core.Watch
         public long AppliedVersion { get { return core.AppliedVersion; } }
         public WatchStateStore Store { get { return store; } }
         public string CurrentSource { get { return core.CurrentSource; } }
+        public ConfigSnapshot CurrentConfig { get { return core.Config; } }
         public Action<PipelineProgress> InteractiveProgress
         {
             get { return core.InteractiveProgress; }

@@ -742,3 +742,27 @@ ArcFlow · 文件名编码	ArcFlow · Filename encoding
 压缩包已加密，输入密码后再展开内层。	The archive is encrypted. Enter its password to expand inner archives.
 解锁密码不正确，请重试。取消可跳过密码库。	Incorrect unlock password; try again or cancel to skip the password library.
 未能展开内层压缩包，请确认密码正确。	Could not expand the inner archive. Check that the password is correct.
+无法解密所选条目，请重新输入密码。	The selected items could not be decrypted. Enter the password again.
+开启后加密保存内置密码库，使用时需输入解锁密码。	When enabled, stores the built-in password library encrypted; an unlock password is required when using it.
+从列表中移除该文件。	Remove this file from the list.
+选择一个密码文件或字典文件并添加到列表。	Choose a password or dictionary file and add it to the list.
+添加一条空路径，可手动输入或粘贴文件路径。	Add an empty path; type or paste a file path.
+密码库来源已更新，请稍候再试。	Password library sources were updated; try again shortly.
+候选文件	Candidate files
+找不到窗口程序：ArcFlow.Settings.exe	Settings host not found: ArcFlow.Settings.exe
+启动窗口失败。	Failed to start the window.
+启动窗口失败：	Failed to start the window:\s
+o 打开压缩包时不支持 --result、--notify 或 --open-folder。	o does not support --result, --notify, or --open-folder when opening an archive with 7-Zip.
+无法写入标准输出：	Cannot write standard output:\s
+任务日志写入失败，请先核对结果，避免重复执行：	Failed to write the task log; verify the result before retrying:\s
+显示任务结果失败：	Failed to show the task result:\s
+处理开机自启动项失败：	Failed to update the autostart entry:\s
+写入开机自启动项失败：	Failed to write the autostart entry:\s
+无法显示监视通知：	Cannot show the watch notification:\s
+无法打开产物位置：	Cannot open the output location:\s
+结果发布失败，请核对实际产物后再决定是否重试。	Result publication failed; verify the actual outputs before retrying.
+压缩包末尾有多余数据	Archive has trailing extra data
+包含无法校验的压缩方式	Contains entries using an unverifiable compression method
+7-Zip 报告 1 个警告	7-Zip reported 1 warning
+检测到乱码，已跳过自动复制	Garbled filenames detected; automatic copy skipped
+压缩包为空或只包含空文件夹	The archive is empty or contains only empty folders

@@ -86,7 +86,7 @@ namespace ArcFlow.Cli
                 return WatchNotifyHost.Run(args[1]);
             if (args.Length == 0 || (args.Length == 1 && (args[0] == "--settings" || args[0] == "--standalone")))
                 return LaunchSettings("--standalone");
-            if (args.Length == 1 && args[0] == "--task-list") return LaunchSettings("--task-list");
+            if (args.Length >= 1 && IsTaskListArgument(args[0])) return LaunchSettings("--task-list");
             EnsureConsoleForCli();
             try { MaintenanceService.RunStartup(AppDir); }
             catch { }
@@ -162,7 +162,7 @@ namespace ArcFlow.Cli
                     {
                         request.Cancel = cancel;
                         return CompressionService.Compress(request);
-                    });
+                    }, session => request.VaultUnlock = session.UnlockVault);
                     return () => Finish(cli, config, cli.Command, new[] { compressed });
                 default: return RunExtract(cli, config, live, submitted);
             }
@@ -192,6 +192,12 @@ namespace ArcFlow.Cli
         {
             WriteStderr("ArcFlow: " + message + "\n");
             return 2;
+        }
+
+        private static bool IsTaskListArgument(string value)
+        {
+            var text = (value ?? "").Trim().ToLowerInvariant();
+            return text == "--task-list" || text == "--tasks" || text == "/task-list" || text == "/tasklist";
         }
 
         private static string FileVersion(string path)
@@ -349,11 +355,14 @@ namespace ArcFlow.Cli
         }
 
         private static T RunOperation<T>(CliArguments cli, LiveTask live, string action, bool progress,
-            Func<Func<bool>, Action<PipelineProgress>, T> run)
+            Func<Func<bool>, Action<PipelineProgress>, T> run, Action<InteractiveExtractionSession> configure = null)
         {
             if (!progress || !DesktopInteractive(cli)) return run(() => live.Check(null), null);
             using (var session = new InteractiveExtractionSession(true, UiText.T("正在" + action + "：") + Path.GetFileName(cli.Sources[0]), action))
+            {
+                if (configure != null) configure(session);
                 return session.Run(() => run(() => live.Check(session.IsCancelled), session.ReportCopy));
+            }
         }
 
         private static bool DesktopInteractive(CliArguments cli)
@@ -373,6 +382,9 @@ namespace ArcFlow.Cli
             var checks = new List<string>();
             var errors = new List<string>();
             var logSteps = new List<string>();
+            var okCount = 0;
+            var failedCount = 0;
+            var missingCount = 0;
             var logStartTime = DateTime.Now;
             var logStartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
             foreach (var group in groups)
@@ -381,6 +393,10 @@ namespace ArcFlow.Cli
                 var result = service.CheckGroup(group);
                 passwordUsed |= result.PasswordUsed;
                 statuses.Add(result.Ok ? "ok" : result.Code == 255 ? "cancelled" : "failed");
+                if (result.Ok) okCount++;
+                else if (result.Code == 255) { }
+                else if (IsMissingVolumeResult(result)) missingCount++;
+                else failedCount++;
                 logSteps.Add("检查: " + result.Path);
                 if (!result.Ok && result.Code == -1)
                 {
@@ -412,9 +428,7 @@ namespace ArcFlow.Cli
                 if (!result.Ok) errors.Add("{\"path\":" + ArchiveDetect.JsonString(result.Path) + ",\"message\":" + ArchiveDetect.JsonString(result.Reason) + "}");
             }
             var status = statuses.Contains("cancelled") ? "cancelled" : Aggregate(statuses);
-            logSteps.Insert(0, "检查完成：" + statuses.Count(s => s == "ok") + " 正常，"
-                + statuses.Count(s => s == "failed") + " 失败，"
-                + logSteps.Count(s => s.StartsWith("缺少")) + " 缺卷");
+            logSteps.Insert(0, "检查完成：" + okCount + " 正常，" + failedCount + " 失败，" + missingCount + " 缺卷");
             var entry = TaskLogWriter.BuildEntry("t", status, selected, cli.LogOptions, logSteps, logStartTime,
                 logStartQpc, Stopwatch.GetTimestamp());
             entry.PasswordUsed = passwordUsed;
@@ -423,6 +437,18 @@ namespace ArcFlow.Cli
                 + ",\"outputs\":[],\"localOutputs\":[],\"copies\":[],\"errors\":[" + string.Join(",", errors.ToArray())
                 + "],\"skips\":[],\"checks\":[" + string.Join(",", checks.ToArray()) + "]}";
             return () => Publish(cli, Report("t", status, new[] { task }), status, config, new[] { entry });
+        }
+
+        private static bool IsMissingVolumeResult(ArchiveCheckResult result)
+        {
+            if (result == null || result.Ok) return false;
+            if (result.Missing != null && result.Missing.Count > 0) return true;
+            var reason = result.Reason ?? "";
+            return reason.StartsWith("缺少分卷：", StringComparison.Ordinal)
+                || reason.StartsWith("找不到第一卷：", StringComparison.Ordinal)
+                || reason.StartsWith("分卷不齐全", StringComparison.Ordinal)
+                || reason.StartsWith("分卷为空", StringComparison.Ordinal)
+                || reason.StartsWith("分卷不完整", StringComparison.Ordinal);
         }
 
         private static Func<int> RunExtract(CliArguments cli, ConfigSnapshot config, LiveTask live, long submitted)
@@ -436,6 +462,11 @@ namespace ArcFlow.Cli
             for (var i = 0; i < groups.Count; i++)
             {
                 var group = groups[i];
+                if (group.Selected.Count > 0 && Directory.Exists(group.Selected[0]) && !File.Exists(group.Selected[0]))
+                {
+                    results[i] = Blocked(cli, group, "输入是文件夹，不支持直接解压；请选择压缩包文件");
+                    continue;
+                }
                 if (!group.Complete)
                 {
                     results[i] = Blocked(cli, group, group.Reason);
@@ -609,7 +640,7 @@ namespace ArcFlow.Cli
             try { WriteStdout(report + "\n"); }
             catch (Exception ex)
             {
-                WriteStderr("ArcFlow: 无法写入标准输出：" + ex.Message + "\n");
+                WriteStderr("ArcFlow: " + UiText.T("无法写入标准输出：") + ex.Message + "\n");
                 if (cli.ResultPath == "") code = 3;
             }
             if (logs != null)
@@ -624,12 +655,12 @@ namespace ArcFlow.Cli
                     }
                     catch (Exception ex)
                     {
-                        WriteStderr("ArcFlow: 任务日志写入失败，请先核对结果，避免重复执行：" + ex.Message + "\n");
+                        WriteStderr("ArcFlow: " + UiText.T("任务日志写入失败，请先核对结果，避免重复执行：") + ex.Message + "\n");
                     }
                 }
                 if (!cli.Silent && (cli.Command != "copy" || DesktopInteractive(cli)))
                     try { ShowOutcome(cli, config, status, logs); }
-                    catch (Exception ex) { WriteStderr("ArcFlow: 显示任务结果失败：" + ex.Message + "\n"); }
+                    catch (Exception ex) { WriteStderr("ArcFlow: " + UiText.T("显示任务结果失败：") + ex.Message + "\n"); }
             }
             try { MaintenanceService.CleanupPreviewCacheTemp(); } catch { }
             return code != 0 ? code : status == "ok" ? 0 : 1;

@@ -161,11 +161,9 @@ namespace ArcFlow.Settings
         private static string DefaultDataDir()
         {
             // Match the watcher's WatchDataDir(): honor LOCALAPPDATA first so isolated test
-            // workspaces and redirected profiles read the same file the watcher writes.
-            string dir = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-            if (string.IsNullOrEmpty(dir))
-                dir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return System.IO.Path.Combine(dir, "ArcFlow");
+            // workspaces and redirected profiles read the same file the watcher writes, and
+            // keep reading a legacy SmartZip data folder when the ArcFlow folder is absent.
+            return WatchLogStore.ResolveDataDir();
         }
 
         private FrameworkElement BuildContent()

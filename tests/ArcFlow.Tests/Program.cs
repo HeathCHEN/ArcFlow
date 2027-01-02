@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Cache;
+using ArcFlow.Core.Compression;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
 using ArcFlow.Core.Mojibake;
@@ -716,6 +717,24 @@ namespace ArcFlow.Tests
             Check("x sample output", File.Exists(Path.Combine(out1, "a.txt")) && File.ReadAllText(Path.Combine(out1, "a.txt")).StartsWith("arcflow-test") && File.ReadAllText(res1, Encoding.UTF8).TrimEnd('\n') == r.Out.TrimEnd('\n'));
             Check("x sample json fields", r.Out.Contains("\"outputs\":[\"" + Path.Combine(out1, "a.txt").Replace("\\", "\\\\") + "\"]") && r.Out.Contains("\"localOutputs\":[\"" + Path.Combine(out1, "a.txt").Replace("\\", "\\\\") + "\"]") && r.Out.Contains("\"errors\":[],\"skips\":[]"));
 
+            // Folder inputs are kept as structured failures and mixed drops still extract the archives.
+            var folderInput = Directory.CreateDirectory(Path.Combine(tmpDir, "folder-input")).FullName;
+            File.WriteAllText(Path.Combine(folderInput, "inside.txt"), "inside");
+            var outFolderInput = Directory.CreateDirectory(Path.Combine(tmpDir, "out-folder-input")).FullName;
+            var resFolderInput = Path.Combine(tmpDir, "rfolder.json");
+            r = RunProcess(exe, appDir, "x", "--output=" + outFolderInput, "--notify=off", "--open-folder=off",
+                "--result=" + resFolderInput, folderInput, Path.Combine(fx, "sample.zip"));
+            Check("x folder input structured failure and mixed drop continues",
+                r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"")
+                && r.Out.Contains("\"message\":\"输入是文件夹，不支持直接解压；请选择压缩包文件\"")
+                && File.Exists(Path.Combine(outFolderInput, "a.txt")),
+                "exit=" + r.Exit + " out=" + r.Out);
+            r = RunProcess(exe, appDir, "x", "--output=" + outFolderInput, "--notify=off", "--open-folder=off", folderInput);
+            Check("x folder only returns structured failure",
+                r.Exit == 1 && r.Out.Contains("\"status\":\"failed\"")
+                && r.Out.Contains("输入是文件夹，不支持直接解压；请选择压缩包文件"),
+                "exit=" + r.Exit + " out=" + r.Out);
+
             // Conflict numbering on second extraction.
             var res1b = Path.Combine(tmpDir, "r1b.json");
             r = RunProcess(exe, appDir, "x", "--output=" + out1, "--notify=off", "--open-folder=off", "--result=" + res1b, Path.Combine(fx, "sample.zip"));
@@ -1216,6 +1235,116 @@ namespace ArcFlow.Tests
             Check("a missing output dir", r.Exit == 2 && r.Err.Contains("ArcFlow: 输出文件夹不存在："));
             r = RunProcess(exe, srcDir, "a", "--output=" + outDir, Path.Combine(tmpDir, "missing.txt"));
             Check("a missing input", r.Exit == 2 && r.Err.Contains("ArcFlow: 输入路径不存在："));
+
+            // o 的 openAdd 快速打包只采用格式与 -mx，不套用常规压缩的密码/排除/删除源/分卷设置。
+            var openRoot = Path.Combine(tmpDir, "open-leak");
+            var openSrc = Path.Combine(openRoot, "pack");
+            Directory.CreateDirectory(Path.Combine(openSrc, "sub"));
+            File.WriteAllText(Path.Combine(openSrc, "keep.md"), "keep");
+            File.WriteAllText(Path.Combine(openSrc, "skip.txt"), "skip");
+            File.WriteAllText(Path.Combine(openSrc, "sub", "x.txt"), "x");
+            var leakConfigText = "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nresultNotify=0\r\nopenFolderAfter=0\r\n"
+                + "compressFormat=7z\r\ncompressLevel=9\r\ncompressPassword=LeakPass!\r\ncompressDeleteSource=1\r\n"
+                + "compressVolume=1m\r\n[compressExclude]\r\n1=*.txt\r\n"
+                + "[7z]\r\nopenAdd=.zip\" -tzip -mx=0 -aou -ad\r\n";
+            var leakConfig = new ConfigSnapshot(Path.Combine(openRoot, "ArcFlow.ini"), openRoot, leakConfigText);
+            var leakReq = ArcFlow.Cli.CliArguments.Parse(new[] { "o", openSrc }).Compression(leakConfig);
+            leakReq.SevenZipExe = z7;
+            var leakResult = CompressionService.Compress(leakReq);
+            var leakZip = Path.Combine(openRoot, "pack.zip");
+            var leakCheck = RunTool(z7, "t \"" + leakZip + "\"", openRoot);
+            var leakList = RunTool(z7, "l \"" + leakZip + "\"", openRoot);
+            Check("o openAdd ignores regular compression settings",
+                leakResult.Status == "ok" && leakResult.Outputs.Count == 1 && File.Exists(leakZip)
+                && !File.Exists(leakZip + ".001") && File.Exists(Path.Combine(openSrc, "keep.md"))
+                && File.Exists(Path.Combine(openSrc, "skip.txt")) && File.Exists(Path.Combine(openSrc, "sub", "x.txt"))
+                && leakCheck.ExitCode == 0 && leakList.Output.Contains("skip.txt") && leakList.Output.Contains("x.txt"),
+                "status=" + leakResult.Status + " out=" + string.Join("|", leakResult.Outputs.ToArray())
+                + " test=" + leakCheck.ExitCode + " files=" + string.Join(",", Directory.GetFileSystemEntries(openSrc, "*", SearchOption.AllDirectories)));
+
+            // o 多选目录沿用旧版行为：合并为一个以父文件夹命名的压缩包，而不是逐目录各建一个包。
+            var multiParent = Path.Combine(tmpDir, "openmulti");
+            var multiA = Path.Combine(multiParent, "dirA");
+            var multiB = Path.Combine(multiParent, "dirB");
+            Directory.CreateDirectory(multiA);
+            Directory.CreateDirectory(multiB);
+            File.WriteAllText(Path.Combine(multiA, "a.txt"), "a");
+            File.WriteAllText(Path.Combine(multiB, "b.txt"), "b");
+            var multiConfig = new ConfigSnapshot(Path.Combine(multiParent, "ArcFlow.ini"), multiParent,
+                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nresultNotify=0\r\nopenFolderAfter=0\r\n"
+                + "[7z]\r\nopenAdd=.zip\" -tzip -mx=0 -aou -ad\r\n");
+            var multiReq = ArcFlow.Cli.CliArguments.Parse(new[] { "o", multiA, multiB }).Compression(multiConfig);
+            multiReq.SevenZipExe = z7;
+            var multiResult = CompressionService.Compress(multiReq);
+            var multiZip = Path.Combine(multiParent, "openmulti.zip");
+            var multiList = RunTool(z7, "l \"" + multiZip + "\"", multiParent);
+            Check("o multi folders creates one combined archive",
+                multiResult.Status == "ok" && multiResult.Outputs.Count == 1 && File.Exists(multiZip)
+                && !File.Exists(Path.Combine(multiParent, "dirA.zip")) && !File.Exists(Path.Combine(multiParent, "dirB.zip"))
+                && multiList.Output.Contains("dirA") && multiList.Output.Contains("dirB"),
+                "status=" + multiResult.Status + " out=" + string.Join("|", multiResult.Outputs.ToArray()));
+
+            // 受保护密码库：交互模式压缩时按需解锁并把任务密码封存到任务记录。
+            var vaultSalt = new byte[16];
+            for (var i = 0; i < vaultSalt.Length; i++) vaultSalt[i] = (byte)(i * 7 + 3);
+            var vaultCred = PasswordVault.Derive("VaultPass123", vaultSalt);
+            var vaultSealed = PasswordVault.Seal("[password]\r\n1=ArcFlowPass!\r\n[temp]\r\nlastPass=\r\n", vaultCred, "ask");
+            var vaultConfigText = "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\nresultNotify=0\r\nopenFolderAfter=0\r\n"
+                + vaultSealed + "\r\n";
+            var vaultConfig = new ConfigSnapshot(Path.Combine(tmpDir, "vault-compress.ini"), tmpDir, vaultConfigText);
+            PasswordVaultRemember.Clear();
+            var vaultSrc = Path.Combine(tmpDir, "vault-src.txt");
+            File.WriteAllText(vaultSrc, "vault-body");
+            var vaultOut = Path.Combine(tmpDir, "vault-out");
+            Directory.CreateDirectory(vaultOut);
+            var vaultAsks = 0;
+            var vaultRequest = new CompressionRequest
+            {
+                Config = vaultConfig, Format = "zip", Password = "TaskSecret!", OutputDir = vaultOut,
+                Sources = new List<string> { vaultSrc }, SevenZipExe = z7,
+                VaultUnlock = request => { vaultAsks++; return PasswordVault.Unlock(request.Vault, "VaultPass123"); },
+                LogOptions = new List<string>()
+            };
+            var vaultResult = CompressionService.Compress(vaultRequest);
+            var vaultEntry = TaskLogWriter.BuildExtractionEntry(vaultResult, vaultSrc, "a", vaultConfig);
+            Check("a protected vault prompts and seals task password",
+                vaultResult.Status == "ok" && vaultAsks == 1 && vaultEntry.PasswordUsed && vaultEntry.PasswordMode == "ask"
+                && vaultEntry.Passwords.Count == 1 && TaskLogWriter.RevealPassword(vaultEntry, "VaultPass123") == "TaskSecret!",
+                "status=" + vaultResult.Status + " asks=" + vaultAsks + " mode=" + vaultEntry.PasswordMode + " count=" + vaultEntry.Passwords.Count);
+            PasswordVaultRemember.Clear();
+            var silentOut = Path.Combine(tmpDir, "vault-silent-out");
+            Directory.CreateDirectory(silentOut);
+            var silentResult = CompressionService.Compress(new CompressionRequest
+            {
+                Config = vaultConfig, Format = "zip", Password = "TaskSecret!", OutputDir = silentOut,
+                Sources = new List<string> { vaultSrc }, SevenZipExe = z7, LogOptions = new List<string>()
+            });
+            var silentEntry = TaskLogWriter.BuildExtractionEntry(silentResult, vaultSrc, "a", vaultConfig);
+            Check("a silent protected vault reuses only remembered credential",
+                silentResult.Status == "ok" && silentEntry.PasswordUsed
+                && silentEntry.PasswordMode == "" && silentEntry.Passwords.Count == 0,
+                "status=" + silentResult.Status + " mode=" + silentEntry.PasswordMode + " count=" + silentEntry.Passwords.Count);
+
+            // a 多目录中单个失败继续其余并汇总。
+            var partialGood = Path.Combine(tmpDir, "partial-good");
+            var partialBad = Path.Combine(tmpDir, "partial-bad");
+            Directory.CreateDirectory(partialGood);
+            Directory.CreateDirectory(partialBad);
+            File.WriteAllText(Path.Combine(partialGood, "ok.txt"), "ok");
+            File.WriteAllText(Path.Combine(partialBad, "locked.bin"), "locked");
+            var partialOut = Path.Combine(tmpDir, "partial-out");
+            Directory.CreateDirectory(partialOut);
+            var partialResultPath = Path.Combine(tmpDir, "partial.json");
+            CliResult partialRun;
+            using (var hold = new FileStream(Path.Combine(partialBad, "locked.bin"), FileMode.Open, FileAccess.Read, FileShare.None))
+                partialRun = RunProcess(exe, tmpDir, "a", "--format=zip", "--output=" + partialOut,
+                    "--result=" + partialResultPath, partialGood, partialBad);
+            Check("a multi folder failure continues and aggregates",
+                partialRun.Exit == 1 && partialRun.Out.Contains("\"status\":\"partial\"")
+                && File.Exists(Path.Combine(partialOut, "partial-good.zip"))
+                && File.Exists(Path.Combine(partialOut, "partial-bad.zip"))
+                && partialRun.Out.Contains("\"errors\":[{\"path\":"),
+                "exit=" + partialRun.Exit + " out=" + partialRun.Out + " files=" + string.Join(",", Directory.GetFileSystemEntries(partialOut)));
             try { Directory.Delete(tmpDir, true); } catch { }
         }
 
@@ -1344,6 +1473,23 @@ namespace ArcFlow.Tests
             File.Copy(Path.Combine(fx, "split", "part.part4.rar"), Path.Combine(missDir, "part.part4.rar"));
             r = RunProcess(exe, appDir, "t", "--notify=off", Path.Combine(missDir, "part.part1.rar"));
             Check("cli t missing split", r.Exit == 1 && r.Out.Contains("\"ok\":false,\"reason\":\"缺少分卷：part.part3.rar\"") && r.Out.Contains("\"volumes\":3"), "exit=" + r.Exit + " out=" + r.Out);
+            r = RunProcess(exe, appDir, "t", "--notify=off", Path.Combine(fx, "sample.zip"), Path.Combine(missDir, "part.part1.rar"));
+            var checkLogPath = Path.Combine(appDir, "ArcFlow.log");
+            var checkLog = TaskLog.Parse(TaskLogWriter.SplitBlocks(File.ReadAllText(checkLogPath, Encoding.UTF8)).LastOrDefault() ?? "");
+            Check("cli t multi aggregate counts missing volumes",
+                r.Exit == 1 && r.Out.Contains("\"status\":\"partial\"") && checkLog != null
+                && checkLog.Steps.Count > 0 && checkLog.Steps[0] == "检查完成：1 正常，0 失败，1 缺卷",
+                checkLog == null ? "no log" : string.Join("|", checkLog.Steps.Take(3).ToArray()));
+            var incompleteDir = Path.Combine(tmpDir, "incomplete-check");
+            Directory.CreateDirectory(incompleteDir);
+            File.Copy(Path.Combine(fx, "split", "part.part1.rar"), Path.Combine(incompleteDir, "pack.part1.rar"));
+            File.Copy(Path.Combine(fx, "split", "part.part2.rar"), Path.Combine(incompleteDir, "pack.part2.rar"));
+            r = RunProcess(exe, appDir, "t", "--notify=off", "--result=" + Path.Combine(tmpDir, "tincomplete.json"), Path.Combine(incompleteDir, "pack.part1.rar"));
+            checkLog = TaskLog.Parse(TaskLogWriter.SplitBlocks(File.ReadAllText(checkLogPath, Encoding.UTF8)).LastOrDefault() ?? "");
+            Check("cli t incomplete split counts missing volume",
+                r.Exit == 1 && checkLog != null && checkLog.Steps.Count > 0
+                && checkLog.Steps[0] == "检查完成：0 正常，0 失败，1 缺卷",
+                checkLog == null ? "no log" : string.Join("|", checkLog.Steps.Take(3).ToArray()));
 
             r = RunProcess(exe, appDir, "t", "--mojibake=off", Path.Combine(fx, "sample.zip"));
             Check("cli t invalid option", r.Exit == 2 && r.Err.Contains("ArcFlow: 无效的命令参数：--mojibake=off"));

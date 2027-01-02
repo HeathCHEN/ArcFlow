@@ -87,6 +87,11 @@ namespace ArcFlow.Tests
             var cancelledRes = checker.ApplyVerifyInfo(new ArchiveCheckResult(), singleVol, new VerifyInfo { Ok = false, Code = 2 }, true);
             Check("check cancellation overrides previous failed password attempt", cancelledRes.Code == 255 && !cancelledRes.Ok);
             Eq("verify apply cancelled reason", "检查已取消", cancelledRes.Reason);
+            var cancelService = new ArchiveCheckService(cfg, openVault, Path.Combine(root, "7z.exe"), () => true);
+            var cancelledCheck = cancelService.Check(Path.Combine(FixtureDir, "fixtures", "sample.zip"));
+            Check("check cancel returns cancelled result",
+                cancelledCheck.Code == 255 && cancelledCheck.Reason == "检查已取消" && !cancelledCheck.Ok,
+                cancelledCheck.Reason);
 
             var singleInc = checker.ApplyVerifyInfo(new ArchiveCheckResult(), singleVol, new VerifyInfo { Incomplete = true, Code = 2 });
             Check("verify apply single volume incomplete", singleInc.Reason.Contains("压缩包不完整"));
@@ -694,6 +699,32 @@ namespace ArcFlow.Tests
                 Eq("watch notification keeps filename", @"Extraction started: D:\资料\成功.zip",
                     Localization.T(@"开始解压：D:\资料\成功.zip"));
                 Eq("watch prompt count", "…and 7 more", Localization.Format("……另有 {1} 项", 7));
+                foreach (var missing in new[]
+                {
+                    "无法解密所选条目，请重新输入密码。",
+                    "开启后加密保存内置密码库，使用时需输入解锁密码。",
+                    "从列表中移除该文件。",
+                    "选择一个密码文件或字典文件并添加到列表。",
+                    "添加一条空路径，可手动输入或粘贴文件路径。",
+                    "密码库来源已更新，请稍候再试。",
+                    "候选文件",
+                    "找不到窗口程序：ArcFlow.Settings.exe",
+                    "启动窗口失败。",
+                    "启动窗口失败：",
+                    "o 打开压缩包时不支持 --result、--notify 或 --open-folder。",
+                    "无法写入标准输出：",
+                    "任务日志写入失败，请先核对结果，避免重复执行：",
+                    "显示任务结果失败：",
+                    "处理开机自启动项失败：",
+                    "写入开机自启动项失败：",
+                    "无法显示监视通知：",
+                    "无法打开产物位置：",
+                    "结果发布失败，请核对实际产物后再决定是否重试。"
+                })
+                {
+                    var translated = Localization.T(missing);
+                    Check("localization extra " + missing, translated != missing && !translated.Any(c => c >= '一' && c <= '鿿'), translated);
+                }
                 var labels = ArcFlow.Core.Shell.ShellMenuService.DefaultLabels;
                 for (int i = 0; i < labels.Length; i++)
                 {

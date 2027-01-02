@@ -201,7 +201,8 @@ namespace ArcFlow.Tests
                         && job.Stages.Any(stage => stage.Name == "读取压缩包" && stage.DurMs > 0)));
                 var profile = new ConfigSnapshot("", tmpDir, "[7z]\r\nopenAdd=.7z\" -t7z -mx=3 -sdel\r\n");
                 var open = ArcFlow.Cli.CliArguments.Parse(new[] { "o", src1 }).Compression(profile);
-                Check("openAdd binds only supported safe options", open.Format == "7z" && open.Level == "3" && open.DeleteSource == "");
+                Check("openAdd binds only supported safe options", open.Format == "7z" && open.Level == "3" && open.DeleteSource == "" && open.OpenAddProfile
+                    && CompressionService.ValidateOptions(open) == "");
 
                 // Compression request binding and validation.
                 var compOut = Path.Combine(tmpDir, "comp-out");

@@ -349,7 +349,10 @@ namespace ArcFlow.Core.Shell
                 if (File.Exists(link))
                 {
                     var target = scType.InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null) as string;
-                    if (!string.Equals(target, exe, StringComparison.OrdinalIgnoreCase))
+                    var ours = string.Equals(target, exe, StringComparison.OrdinalIgnoreCase);
+                    // 旧版 SmartZip 的发送到快捷方式可在重新应用时迁移/清理；其他程序同名项一律保留。
+                    var legacySmartZip = !ours && IsLegacySmartZipMenuValue(target);
+                    if (!ours && !legacySmartZip)
                     {
                         if (!enabled) continue;
                         throw new IOException("发送到快捷方式属于其他程序，已保留：" + link);
@@ -376,7 +379,9 @@ namespace ArcFlow.Core.Shell
         {
             try
             {
-                foreach (var clsid in new[] { ClassicMenuClsid, "{51668040-5e31-4023-bbe3-149163bd80f1}" })
+                var ids = new[] { ClassicMenuClsid, "{51668040-5e31-4023-bbe3-149163bd80f1}" };
+                // 先完整核对归属再写入，避免只改了第一个 CLSID 后因第二个被第三方占用而留下半套状态。
+                foreach (var clsid in ids)
                 {
                     var path = "Software\\Classes\\CLSID\\" + clsid + "\\InprocServer32";
                     using (var existing = Registry.CurrentUser.OpenSubKey(path))
@@ -385,12 +390,24 @@ namespace ArcFlow.Core.Shell
                             || existing.SubKeyCount != 0 || existing.ValueCount != 1)) return false;
                         if (existing == null && !enable) continue;
                     }
+                }
+                foreach (var clsid in ids)
+                {
+                    var path = "Software\\Classes\\CLSID\\" + clsid + "\\InprocServer32";
                     if (enable)
                     {
                         using (var key = Registry.CurrentUser.CreateSubKey(path))
                             key.SetValue("", "", RegistryValueKind.String);
                     }
-                    else Registry.CurrentUser.DeleteSubKey(path, false);
+                    else
+                    {
+                        Registry.CurrentUser.DeleteSubKey(path, false);
+                        // 仅清理本次移除后完全变空的 CLSID 父键；第三方留在父键下的值/子键一律保留。
+                        var parentPath = "Software\\Classes\\CLSID\\" + clsid;
+                        using (var parent = Registry.CurrentUser.OpenSubKey(parentPath))
+                            if (parent != null && parent.SubKeyCount == 0 && parent.ValueCount == 0)
+                                Registry.CurrentUser.DeleteSubKey(parentPath, false);
+                    }
                 }
                 return true;
             }

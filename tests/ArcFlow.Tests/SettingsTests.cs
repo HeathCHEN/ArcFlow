@@ -246,10 +246,25 @@ namespace ArcFlow.Tests
                 Check("live task pauses without affecting historical rows", LiveTask.Read(taskApp).Single().Result == "已暂停");
                 taskHost.HandleUiMessage(new[] { "resume-task", live.Id });
                 Check("live task resumes", LiveTask.Read(taskApp).Single().Result == "进行中" && !live.Check(null));
-                taskHost.HandleUiMessage(new[] { "cancel-task", live.Id });
-                Check("live task cancellation reaches worker", live.Check(null));
+            taskHost.HandleUiMessage(new[] { "cancel-task", live.Id });
+            Check("live task cancellation reaches worker", live.Check(null));
             }
             Check("live task removed on close", LiveTask.Read(taskApp).Count == 0);
+            var importSource = Path.Combine(taskApp, "import-source.ini");
+            File.WriteAllText(importSource, "[set]\r\nparallel=2\r\n", new UTF8Encoding(false));
+            using (var running = new LiveTask(taskApp, "x", new[] { missingSource }, System.Diagnostics.Stopwatch.GetTimestamp()))
+            {
+                taskMessages.Clear();
+                taskHost.HandleUiMessage(new[] { "import-config", importSource });
+                var blockedImport = taskMessages.Any(m => m[0] == "config-import-error"
+                    && m[1].Contains("请等待运行中的任务"));
+                taskMessages.Clear();
+                taskHost.HandleUiMessage(new[] { "reset-settings" });
+                var blockedReset = taskMessages.Any(m => m[0] == "settings-reset-error"
+                    && m[1].Contains("请等待运行中的任务"));
+                Check("running task blocks config import and reset", blockedImport && blockedReset,
+                    "import=" + blockedImport + " reset=" + blockedReset);
+            }
             var grant = PasswordVault.Derive("test-grant");
             var vault = PasswordVault.Parse(PasswordVault.Seal("test", grant, "ask"));
             TaskLogWriter.RecordPassword(entry, "synthetic-secret", vault, grant);
@@ -278,6 +293,13 @@ namespace ArcFlow.Tests
             Check("watch log clear resets records and legacy log", File.Exists(WatchLogStore.RecordsPath(watchDir))
                 && File.ReadAllText(WatchLogStore.RecordsPath(watchDir)).Contains("version\t1")
                 && WatchLogStore.Load(watchDir).Count == 0);
+            var legacyBase = Path.Combine(root, "ladata");
+            var legacyData = Path.Combine(legacyBase, "SmartZip");
+            Directory.CreateDirectory(legacyData);
+            Eq("watch log resolves legacy SmartZip data dir", legacyData, WatchLogStore.ResolveDataDir(legacyBase));
+            var primaryData = Path.Combine(legacyBase, "ArcFlow");
+            Directory.CreateDirectory(primaryData);
+            Eq("watch log prefers primary ArcFlow data dir", primaryData, WatchLogStore.ResolveDataDir(legacyBase));
 
             var appDir = @"C:\Program Files\ArcFlow 测试";
             var verbs = new[] { "o", "x", "a", "xc", "", "preview", "t", "xto", "xhere" };

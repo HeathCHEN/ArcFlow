@@ -123,6 +123,13 @@ namespace ArcFlow.Core
             AddPattern(list, @"^检查完成：(\d+) 正常，(\d+) 失败，(\d+) 缺卷$", "Check complete: $1 passed, $2 failed, $3 missing volumes");
             AddPattern(list, @"^分卷齐全，检查通过: (\d+) 卷$", "Check passed: all $1 volumes present");
             AddPattern(list, @"^检查失败（7-Zip 退出码 (-?\d+)）$", "Check failed (7-Zip exit code $1)");
+            AddPattern(list, @"^分卷不齐全，停止解压：找不到第一卷（(.+?)）；文件不存在或无法读取$", "Incomplete volume set: first volume not found ($1); file is missing or unreadable");
+            AddPattern(list, @"^分卷不齐全，停止解压：(.+?) 之后缺少后续分卷（现有 (\d+) 卷总大小不足）$", "Incomplete volume set: missing volumes after $1 ($2 existing volumes are too small)");
+            AddPattern(list, @"^分卷不齐全，停止解压：(.+?) 之后缺少后续分卷$", "Incomplete volume set: missing volumes after $1");
+            AddPattern(list, @"^分卷不齐全，停止解压：(.*)$", "Incomplete volume set: $1");
+            AddPattern(list, @"^分卷为空（可能还没下载完整）：(.*)$", "Empty volume (download may be incomplete): $1");
+            AddPattern(list, @"^分卷不完整，可能最后一卷还没下载完：(.*)$", "Incomplete volume set; the last volume may still be downloading: $1");
+            AddPattern(list, @"^找不到第一卷：（(.+?)）；文件不存在或无法读取$", "First volume not found: $1 (missing or unreadable)");
             AddPattern(list, @"^已检查 (\d+) 个候选，展开 (\d+) 个压缩包$", "Checked $1 candidates and expanded $2 archives");
             AddPattern(list, @"^输出: (\d+) 个文件 / (\d+) 字节$", "Output: $1 files / $2 bytes");
             AddPattern(list, @"^密码候选: (\d+) 个$", "Password candidates: $1");
@@ -278,7 +285,7 @@ namespace ArcFlow.Core
             {
                 var pos = text.IndexOf(separator, StringComparison.Ordinal);
                 if (pos > 0 && EnglishText.TryGetValue(text.Substring(0, pos + separator.Length), out translated))
-                    return translated + text.Substring(pos + separator.Length);
+                    return translated + Translate(text.Substring(pos + separator.Length), English);
             }
             return TranslateComposite(text);
         }

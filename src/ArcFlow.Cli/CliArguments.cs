@@ -96,7 +96,9 @@ namespace ArcFlow.Cli
             }
             if (cli.Command == "xc" && cli.CodePage == 0 && cli.ResultPath != "")
                 throw new ArgumentException("xc 使用 --result 时必须指定 --code-page。");
-            var filesOnly = cli.Command == "preview" || Options[cli.Command].Contains("nested");
+            // 预览只接受压缩包文件；解压命令保留文件夹输入，由任务阶段给出结构化失败原因，
+            // 与旧版一致，避免混合拖入时因为一个文件夹中止整批。
+            var filesOnly = cli.Command == "preview";
             for (; i < args.Length; i++)
             {
                 var path = args[i];
@@ -288,11 +290,13 @@ namespace ArcFlow.Cli
             if (Command == "o")
             {
                 // Interpret the legacy profile rather than passing arbitrary INI switches to an engine.
+                request.OpenAddProfile = true;
                 var profile = config.Get("openAdd");
                 var format = Regex.Match(profile, @"(?i)^\.(zip|7z|tar)""");
                 request.Format = format.Success ? format.Groups[1].Value.ToLowerInvariant() : "zip";
                 var level = Regex.Match(profile, @"(?i)(?:^|\s)-mx=?([0-9])(?:\s|$)");
                 if (level.Success && request.Format != "tar") request.Level = level.Groups[1].Value;
+                else request.Level = "";
             }
             return request;
         }

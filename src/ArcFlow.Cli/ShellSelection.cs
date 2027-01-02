@@ -126,19 +126,33 @@ namespace ArcFlow.Cli
 
         private static string[] ExplorerSelection(string clicked)
         {
-            var foreground = GetForegroundWindow();
-            var shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true));
-            var windows = ShellMember(shell, "Windows");
-            for (var i = 0; i < (int)ShellMember(windows, "Count"); i++)
+            // Explorer 也可能在焦点漂移、非前台调用或 Shell 自动化不可用时启动菜单命令；
+            // 无法可靠取得多选时退回资源管理器传入的单项路径，不阻断本次右键操作。
+            try
             {
-                var window = ShellMember(windows, "Item", i);
-                if (window == null || Convert.ToInt64(ShellMember(window, "HWND")) != foreground.ToInt64()) continue;
-                var items = ShellMember(ShellMember(window, "Document"), "SelectedItems");
-                var paths = new List<string>();
-                for (var j = 0; j < (int)ShellMember(items, "Count"); j++)
-                    paths.Add((string)ShellMember(ShellMember(items, "Item", j), "Path"));
-                if (paths.Contains(clicked, StringComparer.OrdinalIgnoreCase)) return paths.ToArray();
+                var foreground = GetForegroundWindow();
+                if (foreground != IntPtr.Zero)
+                {
+                    var shellType = Type.GetTypeFromProgID("Shell.Application", true);
+                    if (shellType != null)
+                    {
+                        var shell = Activator.CreateInstance(shellType);
+                        var windows = ShellMember(shell, "Windows");
+                        for (var i = 0; i < (int)ShellMember(windows, "Count"); i++)
+                        {
+                            var window = ShellMember(windows, "Item", i);
+                            if (window == null || Convert.ToInt64(ShellMember(window, "HWND")) != foreground.ToInt64()) continue;
+                            var items = ShellMember(ShellMember(window, "Document"), "SelectedItems");
+                            var paths = new List<string>();
+                            for (var j = 0; j < (int)ShellMember(items, "Count"); j++)
+                                paths.Add((string)ShellMember(ShellMember(items, "Item", j), "Path"));
+                            if (paths.Contains(clicked, StringComparer.OrdinalIgnoreCase)) return paths.ToArray();
+                            break;
+                        }
+                    }
+                }
             }
+            catch { }
             return new[] { clicked };
         }
 

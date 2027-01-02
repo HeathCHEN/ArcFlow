@@ -21,19 +21,19 @@ namespace ArcFlow.Cli
         private static int LaunchSettings(string arguments, bool wait = false)
         {
             var settings = Path.Combine(AppDir, "ArcFlow.Settings.exe");
-            if (!File.Exists(settings)) return Invalid("找不到窗口程序：ArcFlow.Settings.exe");
+            if (!File.Exists(settings)) return Invalid(UiText.T("找不到窗口程序：ArcFlow.Settings.exe"));
             try
             {
                 using (var process = Process.Start(new ProcessStartInfo(settings, arguments)
                     { WorkingDirectory = AppDir, UseShellExecute = false }))
                 {
-                    if (process == null) return Invalid("启动窗口失败。");
+                    if (process == null) return Invalid(UiText.T("启动窗口失败。"));
                     if (!wait) return 0;
                     process.WaitForExit();
                     return process.ExitCode;
                 }
             }
-            catch (Exception ex) { return Invalid("启动窗口失败：" + ex.Message); }
+            catch (Exception ex) { return Invalid(UiText.T("启动窗口失败：") + ex.Message); }
         }
 
         private static string PreviewArguments(CliArguments cli)
@@ -50,7 +50,7 @@ namespace ArcFlow.Cli
         private static int OpenArchive(CliArguments cli, ConfigSnapshot config)
         {
             if (cli.ResultPath != "" || cli.Get("notify") != "" || cli.Get("open-folder") != "")
-                return Invalid("o 打开压缩包时不支持 --result、--notify 或 --open-folder。");
+                return Invalid(UiText.T("o 打开压缩包时不支持 --result、--notify 或 --open-folder。"));
             var fm = Path.Combine(config.ResolvePath("zipDir"), "7zFM.exe");
             if (!File.Exists(fm))
             {
@@ -296,7 +296,7 @@ namespace ArcFlow.Cli
                 var result = WatchAutoStart.Sync(false, exe);
                 if (!result.Ok) WriteStderr("ArcFlow: " + result.Error + "\n");
             }
-            catch (Exception ex) { WriteStderr("ArcFlow: 处理开机自启动项失败：" + ex.Message + "\n"); }
+            catch (Exception ex) { WriteStderr("ArcFlow: " + UiText.T("处理开机自启动项失败：") + ex.Message + "\n"); }
         }
 
         private static string WatchText(WatchNotification notice)
@@ -341,7 +341,7 @@ namespace ArcFlow.Cli
             var poll = new Timer { Interval = 350 };
             var ui = new Control();
             ui.CreateControl();
-            var watchUi = new WatchUi(ui, config, () => host.CurrentSource);
+            var watchUi = new WatchUi(ui, () => host.CurrentConfig, () => host.CurrentSource);
             host.InteractiveProgress = watchUi.Progress;
             host.PasswordPrompt = watchUi.PromptPassword;
             host.VaultUnlock = watchUi.UnlockVault;
@@ -419,7 +419,7 @@ namespace ArcFlow.Cli
                         return;
                     }
                 }
-                catch (Exception ex) { WriteStderr("ArcFlow: 无法显示监视通知：" + ex.Message + "\n"); }
+                catch (Exception ex) { WriteStderr("ArcFlow: " + UiText.T("无法显示监视通知：") + ex.Message + "\n"); }
             };
             Action<WatchNotification> dispatch = notice =>
             {
@@ -526,7 +526,7 @@ namespace ArcFlow.Cli
                     var auto = WatchAutoStart.Sync(true, WatchAutoStart.ResolveWatcherExe(appDir));
                     if (!auto.Ok) WriteStderr("ArcFlow: " + auto.Error + "\n");
                 }
-                catch (Exception ex) { WriteStderr("ArcFlow: 写入开机自启动项失败：" + ex.Message + "\n"); }
+                catch (Exception ex) { WriteStderr("ArcFlow: " + UiText.T("写入开机自启动项失败：") + ex.Message + "\n"); }
                 poll.Tick += (sender, args) =>
                 {
                     if (host.State == WatchHostState.Stopped) { Application.ExitThread(); return; }
@@ -578,7 +578,7 @@ namespace ArcFlow.Cli
             }
             catch (Exception ex)
             {
-                WriteStderr("ArcFlow: 无法打开产物位置：" + ex.Message + "\n");
+                WriteStderr("ArcFlow: " + UiText.T("无法打开产物位置：") + ex.Message + "\n");
                 return false;
             }
         }

@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Execution;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Compression
@@ -30,6 +31,10 @@ namespace ArcFlow.Core.Compression
         public List<string> LogOptions = new List<string>();
         public List<string> ExtraExcludes = new List<string>();
         public Func<bool> Cancel;
+        // "o" 的 [7z] openAdd 快速打包：只采用配置里的格式与 -mx 等级，不套用常规压缩设置。
+        public bool OpenAddProfile;
+        public Func<VaultUnlockRequest, VaultCredential> VaultUnlock;
+        public VaultCredential Credential;
     }
 
     /// <summary>SmartZip 4.16 CompressOpen.ahk 的 CLI 压缩核心迁移。</summary>
@@ -45,6 +50,7 @@ namespace ArcFlow.Core.Compression
         {
             var format = Format(request);
             if (format != "7z" && format != "zip" && format != "tar") return "不支持的压缩格式。";
+            if (request.OpenAddProfile) return "";
             if (format != "7z" && (!String.IsNullOrEmpty(request.Method) ||
                 !String.IsNullOrEmpty(request.Solid) || !String.IsNullOrEmpty(request.EncryptHeader)))
                 return "--method、--solid 和 --encrypt-header 仅适用于 7z。";
@@ -105,7 +111,20 @@ namespace ArcFlow.Core.Compression
                     return result;
                 }
                 var format = Format(request);
-                var password = !string.IsNullOrEmpty(request.Password) ? request.Password : request.Config.Get("compressPassword");
+                var password = request.OpenAddProfile ? ""
+                    : (!string.IsNullOrEmpty(request.Password) ? request.Password : request.Config.Get("compressPassword"));
+                if (!request.OpenAddProfile && !string.IsNullOrEmpty(password) && request.Config != null
+                    && request.Config.IsVaultProtected() && request.Credential == null)
+                {
+                    // 与旧版一致：交互模式按需解锁密码库，以便把本次压缩密码封存进任务记录；
+                    // 无头/静默模式只复用当前登录会话已记住的凭据，不弹解锁框。
+                    try
+                    {
+                        request.Credential = PasswordVaultAccess.Resolve(request.Config, request.VaultUnlock,
+                            request.Sources.Count > 0 ? request.Sources[0] : "", true);
+                    }
+                    catch { request.Credential = null; }
+                }
                 var args = BuildArguments(request, format, password, result);
                 if (result.Errors.Count > 0)
                 {
@@ -122,7 +141,7 @@ namespace ArcFlow.Core.Compression
                 }
                 var allDirs = request.Sources.Count > 0 && request.Sources.All(s => Directory.Exists(s));
                 var runner = new SevenZipRunner();
-                if (allDirs)
+                if (allDirs && !request.OpenAddProfile)
                 {
                     foreach (var dir in request.Sources)
                     {
@@ -170,6 +189,7 @@ namespace ArcFlow.Core.Compression
                     ApplyRunResult(result, archive, run);
                 }
                 if (result.Outputs.Count > 0 && !string.IsNullOrEmpty(password)) result.ExtractedPassword = password;
+                result.TaskCredential = request.Credential;
                 return result;
             }
             catch (Exception ex)
@@ -192,7 +212,21 @@ namespace ArcFlow.Core.Compression
         private static string BuildArguments(CompressionRequest request, string format, string password, ExtractionResult result)
         {
             var args = " -t" + format;
-            var level = !string.IsNullOrEmpty(request.Level) ? request.Level : request.Config.Get("compressLevel");
+            var level = !string.IsNullOrEmpty(request.Level) ? request.Level
+                : (request.OpenAddProfile ? "" : request.Config.Get("compressLevel"));
+            if (request.OpenAddProfile)
+            {
+                if (level != "")
+                {
+                    if (!Regex.IsMatch(level, "^[0-9]$"))
+                    {
+                        result.Errors.Add(new ExtractionIssue { Path = request.Sources.Count > 0 ? request.Sources[0] : "", Message = "压缩级别需要 0 到 9 的整数。" });
+                        return args;
+                    }
+                    args += " -mx=" + level;
+                }
+                return args;
+            }
             if (format != "tar" && !string.IsNullOrEmpty(level))
             {
                 if (!Regex.IsMatch(level, "^[0-9]$"))

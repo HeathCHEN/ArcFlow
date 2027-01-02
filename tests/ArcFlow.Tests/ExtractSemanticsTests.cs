@@ -451,6 +451,19 @@ namespace ArcFlow.Tests
             var defaultLog = new DebugLog(defaultRequest.Config);
             Check("semantics debug log disabled by default", !defaultLog.Enabled
                 && !Directory.GetFiles(defaultLogDir).Any());
+            var levelDir = Directory.CreateDirectory(Path.Combine(maintRoot, "log-level")).FullName;
+            var levelLog = new DebugLog(levelDir, 2, false, false, 4096);
+            var wroteDelete = levelLog.Log("删除: item", 1);
+            var wroteRename = levelLog.Log("改名: item", 2);
+            var wroteError = levelLog.Log("命令行错误: item", 3);
+            var wroteOther = levelLog.Log("其他: item", 5);
+            var levelText = File.ReadAllText(Path.Combine(levelDir, "log.txt"), Encoding.UTF8);
+            Check("semantics debug log filters by logLevel",
+                wroteDelete && wroteRename && !wroteError && !wroteOther
+                && levelText.Contains("[删除]") && levelText.Contains("[重命名]")
+                && !levelText.Contains("命令行错误") && !levelText.Contains("其他: item")
+                && !File.Exists(Path.Combine(levelDir, "cmdLog.txt")),
+                levelText);
             var logDir = Directory.CreateDirectory(Path.Combine(maintRoot, "log-on")).FullName;
             var log = new DebugLog(logDir, 5, true, false, 512);
             Check("semantics debug log redacts and bounds files",

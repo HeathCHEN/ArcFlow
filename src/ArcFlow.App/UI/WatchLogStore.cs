@@ -29,6 +29,17 @@ namespace ArcFlow.Settings
 
     internal static class WatchLogStore
     {
+        /// <summary>与监视器一致的数据目录：优先 ArcFlow，存在旧版 SmartZip 数据目录时沿用旧目录。</summary>
+        internal static string ResolveDataDir(string baseDir = null)
+        {
+            var dir = baseDir;
+            if (string.IsNullOrEmpty(dir)) dir = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (string.IsNullOrEmpty(dir)) dir = Environment.GetEnvironmentVariable("APPDATA");
+            if (string.IsNullOrEmpty(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(dir)) dir = Path.GetTempPath();
+            return ArcFlow.Core.Util.PathUtil.DataDir(dir);
+        }
+
         internal static string RecordsPath(string dataDir)
         {
             return new WatchStateStore(dataDir).RecordsPath;

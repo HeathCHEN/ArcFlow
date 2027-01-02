@@ -52,9 +52,9 @@ namespace ArcFlow.Settings
                 RunStandalonePreview(args.Skip(1).ToArray());
                 return;
             }
-            if (args.Length == 0 || (args.Length == 1 && (args[0] == "--standalone" || args[0] == "--task-list")))
+            if (args.Length == 0 || (args.Length == 1 && (args[0] == "--standalone" || IsTaskListArgument(args[0]))))
             {
-                var tasks = args.Length == 1 && args[0] == "--task-list";
+                var tasks = args.Length == 1 && IsTaskListArgument(args[0]);
                 var key = @"Local\ArcFlow.Settings." + ArcFlow.Core.Util.NativeMutex.PathCrcKey(typeof(Program).Assembly.Location);
                 bool first;
                 using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".activate", out first))
@@ -152,6 +152,12 @@ namespace ArcFlow.Settings
                 })), null, Timeout.Infinite, false);
             try { app.Run(window); }
             finally { focus.Unregister(null); tasks.Unregister(null); }
+        }
+
+        private static bool IsTaskListArgument(string value)
+        {
+            var text = (value ?? "").Trim().ToLowerInvariant();
+            return text == "--task-list" || text == "--tasks" || text == "/task-list" || text == "/tasklist";
         }
 
         private static void RunStandalonePreview(string[] args)
