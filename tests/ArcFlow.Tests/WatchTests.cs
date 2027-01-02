@@ -50,6 +50,7 @@ namespace ArcFlow.Tests
             WatchPendingStateMachineTests(root);
             WatchInProgressPipelineTests(root);
             WatchSameNameFolderLayoutTests(root);
+            WatchTaskLogTests(root);
         }
 
         private static string WatchFolder(string root, string name)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -9,6 +10,7 @@ using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Tasks;
 
 namespace ArcFlow.Core.Watch
 {
@@ -982,6 +984,8 @@ namespace ArcFlow.Core.Watch
             var frames = new List<string> { name };
             var chainLayers = new List<string> { name };
             var layer = 0;
+            var taskStages = new List<TaskStage>();
+            long taskStageStart = 0;
             var sourceEncrypted = false;
             try
             {
@@ -1045,6 +1049,24 @@ namespace ArcFlow.Core.Watch
                 Progress = p =>
                 {
                     interactive(p);
+                    if (p.EventName == "run-start" && taskStageStart == 0)
+                        taskStageStart = Stopwatch.GetTimestamp();
+                    if (taskStageStart != 0 && (p.EventName == "step-down-start" || p.EventName == "step-down-done"))
+                    {
+                        var stageLabel = WatchStageLabel(p.StepId);
+                        if (stageLabel != "")
+                        {
+                            var ms = (long)((Stopwatch.GetTimestamp() - taskStageStart) * 1000.0 / Stopwatch.Frequency);
+                            if (p.EventName == "step-down-start")
+                                taskStages.Add(new TaskStage { Id = taskStages.Count + 1, Kind = "step", StartMs = ms, Name = stageLabel });
+                            else if (taskStages.Count > 0)
+                            {
+                                var stage = taskStages[taskStages.Count - 1];
+                                stage.DurMs = ms - stage.StartMs;
+                                stage.Status = p.Stopped ? "fail" : "ok";
+                            }
+                        }
+                    }
                     if (p.EventName == "extract-start" && !started)
                     {
                         started = true;
@@ -1135,6 +1157,8 @@ namespace ArcFlow.Core.Watch
                 var busyReason = NoticeText("已有解压任务正在运行，已取消自动解压并跳过");
                 Store.Log("检测到已有解压任务正在运行，跳过自动解压: " + first);
                 Record(state, first, sig, now, "failed", "跳过", busyReason, "", "");
+                WriteWatchTaskLog(request, extracted, first, taskStages,
+                    new WatchOutcome { Ok = false, Outcome = "failed", Label = "跳过", Reason = busyReason, Status = "failed" });
                 result.Skipped.Add(first);
                 FlowTrace.SetStep("watch-dispatch", "完成");
                 FlowTrace.SetMeta("等待下一次扫描");
@@ -1235,6 +1259,109 @@ namespace ArcFlow.Core.Watch
                             true, true, now);
             // 自己改名的 .解压中 已恢复，产出文件后通知 Explorer 刷新（与旧版 SHChangeNotify 对齐）。
             if (outcome.Ok) NotifyOutputs(extracted);
+            WriteWatchTaskLog(request, extracted, first, taskStages, outcome);
+        }
+
+        // Task list stage labels mirror the CLI extraction session so watch tasks show the
+        // same pipeline stations in Settings -> Task logs -> Tasks / Pipeline.
+        private static string WatchStageLabel(string stepId)
+        {
+            switch (stepId)
+            {
+                case "frame-setup": return "准备解压";
+                case "archive-scan": return "识别压缩包";
+                case "embedded-extract": return "读取压缩包";
+                case "output-rules": return "整理输出";
+                case "layout-direct":
+                case "layout-folder":
+                case "layout-smart": return "提交产物";
+                case "nested-expand":
+                case "nested-mark": return "嵌套解压";
+                case "output-final-rename": return "重命名结果";
+                case "mojibake-auto": return "修复乱码文件名";
+                case "mojibake-tool": return "调用乱码处理软件";
+                case "copy-outputs": return "复制结果";
+                default: return "";
+            }
+        }
+
+        private static void AddWatchOption(TaskLogEntry entry, string option)
+        {
+            if (entry == null || string.IsNullOrEmpty(option)) return;
+            if (!entry.Options.Contains(option)) entry.Options.Add(option);
+        }
+
+        private void WriteWatchTaskLog(ExtractionRequest request, ExtractionResult extracted, string sourceFirst,
+            IList<TaskStage> stages, WatchOutcome outcome)
+        {
+            try
+            {
+                if (extracted == null || Config == null || string.IsNullOrEmpty(Config.AppDir)) return;
+                var displaySource = !string.IsNullOrEmpty(sourceFirst)
+                    ? sourceFirst : (request == null ? "" : request.SourcePath ?? "");
+                var entry = TaskLogWriter.BuildExtractionEntry(extracted, displaySource, "x", Config);
+                if (!string.IsNullOrEmpty(displaySource)) entry.File = displaySource;
+                var sources = new List<string>();
+                if (request != null && request.SelectedSources != null)
+                {
+                    foreach (var selected in request.SelectedSources)
+                    {
+                        if (string.IsNullOrEmpty(selected)) continue;
+                        var clean = WatchStateStore.StripInProgressSuffix(selected);
+                        if (clean != "" && !sources.Contains(clean, StringComparer.OrdinalIgnoreCase)) sources.Add(clean);
+                    }
+                }
+                if (sources.Count == 0 && !string.IsNullOrEmpty(displaySource)) sources.Add(displaySource);
+                entry.Sources = sources;
+                AddWatchOption(entry, "--notify=off");
+                AddWatchOption(entry, "--open-folder=off");
+                if (outcome != null)
+                {
+                    if (outcome.Cancelled) entry.Result = TaskLogWriter.ResultText("cancelled");
+                    else if (outcome.Ok)
+                        entry.Result = extracted.Status == "partial" ? TaskLogWriter.ResultText("partial") : TaskLogWriter.ResultText("ok");
+                    else if (outcome.Waiting || outcome.SplitIncomplete || extracted.Busy)
+                        entry.Result = TaskLogWriter.ResultText("skipped");
+                    if (!string.IsNullOrEmpty(outcome.Label) || !string.IsNullOrEmpty(outcome.Reason))
+                        entry.Steps.Add("监视结果: " + (outcome.Label ?? "") +
+                            (string.IsNullOrEmpty(outcome.Reason) ? "" : "（" + outcome.Reason + "）"));
+                }
+                // Task logs must not expose temporary .解压中 names or internal marker steps.
+                var suffix = WatchStateStore.InProgressSuffix();
+                var marked = string.IsNullOrEmpty(sourceFirst) ? "" : sourceFirst + suffix;
+                var cleaned = new List<string>();
+                foreach (var raw in entry.Steps)
+                {
+                    var step = raw ?? "";
+                    if (step.IndexOf("解压中", StringComparison.Ordinal) >= 0)
+                    {
+                        if (step.StartsWith("改名 .解压中:", StringComparison.Ordinal)
+                            || step.StartsWith("恢复 .解压中 文件名", StringComparison.Ordinal)
+                            || step.StartsWith("跳过 .解压中 改名", StringComparison.Ordinal)
+                            || step.StartsWith("源文件改名 .解压中 失败", StringComparison.Ordinal))
+                            continue;
+                        if (marked.Length > 0) step = step.Replace(marked, sourceFirst);
+                        step = step.Replace(suffix, "");
+                    }
+                    if (step.Length > 0) cleaned.Add(step);
+                }
+                entry.Steps.Clear();
+                entry.Steps.AddRange(cleaned);
+                if (stages != null && stages.Count > 0)
+                {
+                    entry.Stages.Clear();
+                    entry.Stages.AddRange(stages);
+                }
+                var zipDir = Config.ResolvePath("zipDir");
+                var engine = !string.IsNullOrEmpty(SevenZipExe)
+                    ? SevenZipExe : (string.IsNullOrEmpty(zipDir) ? "" : Path.Combine(zipDir, "7z.exe"));
+                var paths = new TaskLogPaths { SevenZipExe = engine };
+                TaskLogWriter.AppendEntry(Config.AppDir, Config.GetInt("logMax", 100), paths, entry);
+            }
+            catch (Exception ex)
+            {
+                try { Store.Log("写任务日志失败：" + ex.Message); } catch { }
+            }
         }
 
         private static void NotifyOutputs(ExtractionResult result)

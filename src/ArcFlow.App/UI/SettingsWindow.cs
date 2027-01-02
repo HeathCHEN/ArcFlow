@@ -36,6 +36,7 @@ namespace ArcFlow.Settings
         private static extern uint RegisterWindowMessageW(string lpString);
         private static readonly uint NavigateTaskListMessage = RegisterWindowMessageW(NavigateTaskListMessageName);
         private SettingsPage taskPage;
+        private SettingsPage watchRecordsPage;
         private HwndSource windowSource;
         private readonly Action<string[]> send;
         private readonly BitmapDecoder brandIcon;
@@ -80,6 +81,7 @@ namespace ArcFlow.Settings
         private CheckBox watchShowChainCheck;
         private bool updateAvailable;
         private WatchLogView watchLogView;
+        private WatchLogView watchRecordsView;
         private StackPanel commandReferencePanel;
         private Button commandReferenceToggle;
         private CheckBox nestedAutoCheck;
@@ -541,6 +543,8 @@ namespace ArcFlow.Settings
             taskPage = new SettingsPage(TaskPageTitle, "任务日志", "\uE9D5", Page(TaskPageTitle, BuildTasks()));
             pages.Add(taskPage);
             pages.Add(new SettingsPage("流水线", "任务日志", "\uE7B8", Page("流水线", BuildPipelineTabs())));
+            watchRecordsPage = new SettingsPage("监听记录", "任务日志", "\uE896", BuildWatchRecordsPage());
+            pages.Add(watchRecordsPage);
 
             AddPage("关联", "资源管理器", "\uE71B",
                 MenuSection("context", "右键菜单", "选择资源管理器 ArcFlow 子菜单中的命令并应用。旧版升级后请重新应用以启用多选聚合。取消勾选并应用即可移除命令。"),
@@ -1548,6 +1552,21 @@ namespace ArcFlow.Settings
             section.Children.Add(card);
             AutomationProperties.SetName(section, "监视记录区");
             return section;
+        }
+
+        private FrameworkElement BuildWatchRecordsPage()
+        {
+            // Dedicated page: view/search/filter/open records; watcher management actions stay on 监听文件.
+            watchRecordsView = new WatchLogView(null, null, null, null, ShowChainVisible, 180, 200, 120);
+            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+            var hint = Hint("展示下载监视事件流水（watch-records.txt）：时间、文件名与来源路径、结果、原因、产物路径、方式（静默后台/展示流程）；支持刷新、筛选、搜索、查看详情、复制路径、打开所在目录或产物。监听自动解压产生的任务记录同时写入「任务列表」。");
+            hint.Margin = new Thickness(0, 0, 0, 8);
+            stack.Children.Add(hint);
+            var card = Card(watchRecordsView, "Surface");
+            card.Padding = new Thickness(12, 10, 12, 10);
+            stack.Children.Add(card);
+            AutomationProperties.SetName(stack, "监听记录区");
+            return ScrollablePage("监听记录", stack);
         }
 
         private static FrameworkElement ScrollablePage(string title, params FrameworkElement[] content)
@@ -2784,13 +2803,16 @@ namespace ArcFlow.Settings
             string key = (value ?? "").Trim().ToLowerInvariant();
             if (key == "tasks" || key == "task-list" || key == "tasklist" || key == "task-log" || key == "tasklog" || key == "任务列表")
                 return "tasks";
+            if (key == "watch-records" || key == "watch-records-page" || key == "watchrecords" || key == "watch-log" || key == "watchlog" || key == "watch" || key == "监听记录" || key == "监视记录")
+                return "watch-records";
             return "";
         }
 
         private SettingsPage PageForKey(string value)
         {
-            if (NormalizeSettingsPageKey(value) == "tasks")
-                return taskPage;
+            var key = NormalizeSettingsPageKey(value);
+            if (key == "tasks") return taskPage;
+            if (key == "watch-records") return watchRecordsPage;
             return null;
         }
 

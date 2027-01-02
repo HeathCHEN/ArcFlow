@@ -220,6 +220,9 @@ namespace ArcFlow.Core
             AddPattern(list, @"^结果：未完成（(.*)）$", "Result: Incomplete ($1)");
             AddPattern(list, @"^结果：已取消$", "Result: Cancelled");
             AddPattern(list, @"^结果：已跳过（(.*)）$", "Result: Skipped ($1)");
+            AddPattern(list, @"^监视结果: (.*)$", "Watch result: $1");
+            AddPattern(list, @"^压缩包: (.*) 偏移 (\d+)（从 0 起算）$", "Archive: $1 offset $2 (0-based)");
+            AddPattern(list, @"^(\.[A-Za-z0-9]+) 偏移 (\d+)（从 0 起算）$", "$1 offset $2 (0-based)");
             AddPattern(list, @"^开始解压：(.*)$", "Extraction started: $1");
             AddPattern(list, @"^解压完成：(.+)$", "Extraction completed: $1");
             AddPattern(list, @"^复制完成：(.+)$", "Copy completed: $1");

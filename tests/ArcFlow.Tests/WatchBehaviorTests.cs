@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -12,6 +13,7 @@ using ArcFlow.Core.Execution;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Watch;
 using ArcFlow.Settings;
 
@@ -1420,12 +1422,440 @@ namespace ArcFlow.Tests
                 + " outputs=" + string.Join("|", pState.Outputs.Values.Select(o => Path.GetFileName(o.Path)).ToArray()));
         }
 
+        private static TaskLogEntry ReadLastTaskLog(string appDir)
+        {
+            var logPath = Path.Combine(appDir, "ArcFlow.log");
+            if (!File.Exists(logPath)) return null;
+            var blocks = TaskLogWriter.SplitBlocks(File.ReadAllText(logPath, Encoding.UTF8));
+            return blocks.Length == 0 ? null : TaskLog.Parse(blocks[blocks.Length - 1]);
+        }
+
+        private static WatchServiceCore WatchTaskLogCore(string appDir, string dataDir, string watchDir,
+            string options, string dummyExe, EngineRun engine, Action<string> recycle)
+        {
+            Directory.CreateDirectory(appDir);
+            Directory.CreateDirectory(watchDir);
+            var ini = WatchIni(watchDir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=0\r\ntargetDir=" + watchDir + "\r\n"
+                + "extractToSameNameFolder=0\r\nextractPrecheck=0\r\nmojibakeFix=0\r\n"
+                + "winrarFallback=0\r\nbsdtarFallback=0\r\nautoUpdate=0\r\nresultNotify=0\r\n"
+                + "delSource=0\r\ndelWhenHasPass=0\r\n" + options);
+            var config = new ConfigSnapshot("", appDir, ini);
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            return new WatchServiceCore(config, dataDir, dummyExe, request =>
+                ExtractionService.ExtractBatch(new[] { request }, true, recycle, engine, lockName).Single());
+        }
+
+        private static void WatchTaskLogTests(string root)
+        {
+            var dummyExe = Path.Combine(root, "watch-tasklog-7z.exe");
+            File.WriteAllText(dummyExe, "stub");
+            var t0 = new DateTime(2026, 1, 2, 0, 0, 0);
+            Action<string> delete = DeleteSandboxPath;
+
+            // 1. Success: one task log entry with original source, real product, stages and
+            // watch options; repeated scans do not add duplicates and no .解压中 path leaks.
+            var okApp = WatchFolder(root, "tasklog-ok-app");
+            var okWatch = WatchFolder(root, "tasklog-ok-watch");
+            File.WriteAllBytes(Path.Combine(okWatch, "sample.zip"), MinimalZipBytes());
+            EngineRun okEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\nSize = 2\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var dir = Regex.Match(args, "-o\"([^\"]+)\"").Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "a.txt"), "ok");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var okSrc = Path.Combine(okWatch, "sample.zip");
+            var okCore = WatchTaskLogCore(okApp, Path.Combine(root, "tasklog-ok-data"), okWatch, "nesting=0\r\nnestingMuilt=0\r\n", dummyExe, okEngine, delete);
+            okCore.ScanOnce(t0);
+            okCore.ScanOnce(t0.AddSeconds(4));
+            okCore.ScanOnce(t0.AddSeconds(9));
+            okCore.ScanOnce(t0.AddSeconds(13));
+            var okEntry = ReadLastTaskLog(okApp);
+            var okText = File.Exists(Path.Combine(okApp, "ArcFlow.log")) ? File.ReadAllText(Path.Combine(okApp, "ArcFlow.log"), Encoding.UTF8) : "";
+            Check("watch task log success entry fields, stages and options",
+                okEntry != null && okEntry.Action == "x" && okEntry.Result == "成功"
+                && OutputCommit.Same(okEntry.File, okSrc)
+                && okEntry.Sources.Count == 1 && OutputCommit.Same(okEntry.Sources[0], okSrc)
+                && okEntry.Outputs.Any(p => p.EndsWith("a.txt", StringComparison.OrdinalIgnoreCase) && File.Exists(p))
+                && okEntry.Options.Contains("--notify=off") && okEntry.Options.Contains("--open-folder=off")
+                && okEntry.Stages.Any(s => s.Name == "准备解压") && okEntry.Stages.Any(s => s.Name == "读取压缩包")
+                && okEntry.Stages.All(s => s.StartMs >= 0 && s.DurMs >= 0)
+                && okText.IndexOf(".解压中", StringComparison.Ordinal) < 0
+                && TaskLogWriter.SplitBlocks(okText).Length == 1
+                && okEntry.Steps.Any(s => s.StartsWith("监视结果: 已解压", StringComparison.Ordinal)),
+                "entry=" + (okEntry == null ? "null" : okEntry.Result + " file=" + okEntry.File + " outputs=" + string.Join("|", okEntry.Outputs.ToArray())
+                    + " stages=" + okEntry.Stages.Count + " steps=" + string.Join("|", okEntry.Steps.Take(4).ToArray())));
+
+            // 2. Failure: one entry with failure reason, no duplicate on repeated scans, no marker path.
+            var failApp = WatchFolder(root, "tasklog-fail-app");
+            var failWatch = WatchFolder(root, "tasklog-fail-watch");
+            File.WriteAllBytes(Path.Combine(failWatch, "broken.zip"), MinimalZipBytes());
+            EngineRun failEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\nSize = 2\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 2, Diagnostics = "ERROR: Can not open the file as archive" };
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var failSrc = Path.Combine(failWatch, "broken.zip");
+            var failCore = WatchTaskLogCore(failApp, Path.Combine(root, "tasklog-fail-data"), failWatch, "nesting=0\r\nnestingMuilt=0\r\n", dummyExe, failEngine, delete);
+            failCore.ScanOnce(t0);
+            failCore.ScanOnce(t0.AddSeconds(4));
+            failCore.ScanOnce(t0.AddSeconds(9));
+            var failEntry = ReadLastTaskLog(failApp);
+            var failText = File.Exists(Path.Combine(failApp, "ArcFlow.log")) ? File.ReadAllText(Path.Combine(failApp, "ArcFlow.log"), Encoding.UTF8) : "";
+            Check("watch task log failure entry written once without marker paths",
+                failEntry != null && failEntry.Result == "失败" && OutputCommit.Same(failEntry.File, failSrc)
+                && failEntry.Steps.Any(s => s.StartsWith("失败:", StringComparison.Ordinal))
+                && failText.IndexOf(".解压中", StringComparison.Ordinal) < 0
+                && TaskLogWriter.SplitBlocks(failText).Length == 1,
+                "entry=" + (failEntry == null ? "null" : failEntry.Result + " steps=" + string.Join("|", failEntry.Steps.Take(3).ToArray())));
+
+            // 3. Cancelled extraction records 已取消.
+            var cancelApp = WatchFolder(root, "tasklog-cancel-app");
+            var cancelWatch = WatchFolder(root, "tasklog-cancel-watch");
+            File.WriteAllBytes(Path.Combine(cancelWatch, "cancel.zip"), MinimalZipBytes());
+            EngineRun cancelEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\nSize = 2\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, Cancelled = true, ExitCode = 255 };
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var cancelSrc = Path.Combine(cancelWatch, "cancel.zip");
+            var cancelCore = WatchTaskLogCore(cancelApp, Path.Combine(root, "tasklog-cancel-data"), cancelWatch, "nesting=0\r\nnestingMuilt=0\r\n", dummyExe, cancelEngine, delete);
+            cancelCore.ScanOnce(t0);
+            cancelCore.ScanOnce(t0.AddSeconds(4));
+            var cancelEntry = ReadLastTaskLog(cancelApp);
+            Check("watch task log cancelled entry",
+                cancelEntry != null && cancelEntry.Result == "已取消" && OutputCommit.Same(cancelEntry.File, cancelSrc)
+                && cancelEntry.Steps.All(s => s.IndexOf(".解压中", StringComparison.Ordinal) < 0),
+                "entry=" + (cancelEntry == null ? "null" : cancelEntry.Result + " file=" + cancelEntry.File));
+
+            // 4. Missing nested volumes (watch waits) records a single skipped entry with the reason.
+            var waitApp = WatchFolder(root, "tasklog-wait-app");
+            var waitWatch = WatchFolder(root, "tasklog-wait-watch");
+            File.WriteAllBytes(Path.Combine(waitWatch, "outer.zip"), MinimalZipBytes());
+            EngineRun waitEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = num.7z.001\nSize = 100\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var dir = Regex.Match(args, "-o\"([^\"]+)\"").Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    File.Copy(WatchFixture(Path.Combine("split", "num.7z.001")), Path.Combine(dir, "num.7z.001"), true);
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var waitSrc = Path.Combine(waitWatch, "outer.zip");
+            var waitCore = WatchTaskLogCore(waitApp, Path.Combine(root, "tasklog-wait-data"), waitWatch,
+                "nesting=1\r\nnestingMuilt=0\r\ndelIntermediate=1\r\n", dummyExe, waitEngine, delete);
+            waitCore.ScanOnce(t0);
+            waitCore.ScanOnce(t0.AddSeconds(4));
+            var waitEntry = ReadLastTaskLog(waitApp);
+            Check("watch task log missing-volume waiting entry",
+                waitEntry != null && waitEntry.Result == "跳过" && OutputCommit.Same(waitEntry.File, waitSrc)
+                && waitEntry.Steps.Any(s => s.Contains("分卷不齐全"))
+                && waitEntry.Steps.All(s => s.IndexOf(".解压中", StringComparison.Ordinal) < 0),
+                "entry=" + (waitEntry == null ? "null" : waitEntry.Result + " steps=" + string.Join("|", waitEntry.Steps.Take(6).ToArray())));
+
+            // 5. Nested chain records nested stages/steps and keeps only original source names.
+            var nestApp = WatchFolder(root, "tasklog-nest-app");
+            var nestWatch = WatchFolder(root, "tasklog-nest-watch");
+            File.WriteAllBytes(Path.Combine(nestWatch, "outer.zip"), MinimalZipBytes());
+            var nestStep = 0;
+            EngineRun nestEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = inner.zip\nSize = 22\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var dir = Regex.Match(args, "-o\"([^\"]+)\"").Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    nestStep++;
+                    if (nestStep == 1) File.WriteAllBytes(Path.Combine(dir, "inner.zip"), MinimalZipBytes());
+                    else File.WriteAllText(Path.Combine(dir, "leaf.txt"), "leaf");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var nestSrc = Path.Combine(nestWatch, "outer.zip");
+            var nestCore = WatchTaskLogCore(nestApp, Path.Combine(root, "tasklog-nest-data"), nestWatch,
+                "nesting=1\r\nnestingMuilt=1\r\ndelIntermediate=1\r\n", dummyExe, nestEngine, delete);
+            nestCore.ScanOnce(t0);
+            nestCore.ScanOnce(t0.AddSeconds(4));
+            var nestEntry = ReadLastTaskLog(nestApp);
+            var nestText = File.Exists(Path.Combine(nestApp, "ArcFlow.log")) ? File.ReadAllText(Path.Combine(nestApp, "ArcFlow.log"), Encoding.UTF8) : "";
+            Check("watch task log nested chain entry with nested stages",
+                nestEntry != null && nestEntry.Result == "成功" && OutputCommit.Same(nestEntry.File, nestSrc)
+                && nestEntry.Outputs.Any(p => p.EndsWith("leaf.txt", StringComparison.OrdinalIgnoreCase))
+                && nestEntry.Stages.Count(s => s.Name == "嵌套解压") >= 1
+                && nestEntry.Steps.Any(s => s.Contains("嵌套"))
+                && nestText.IndexOf(".解压中", StringComparison.Ordinal) < 0,
+                "entry=" + (nestEntry == null ? "null" : nestEntry.Result + " stages=" + nestEntry.Stages.Count
+                    + " steps=" + string.Join("|", nestEntry.Steps.Take(5).ToArray())));
+
+            // 6. Copy records the copy destination in outputs/steps.
+            var copyApp = WatchFolder(root, "tasklog-copy-app");
+            var copyWatch = WatchFolder(root, "tasklog-copy-watch");
+            var copyDir = WatchFolder(root, "tasklog-copy-dest");
+            File.WriteAllBytes(Path.Combine(copyWatch, "copy.zip"), MinimalZipBytes());
+            EngineRun copyEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\nSize = 2\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var dir = Regex.Match(args, "-o\"([^\"]+)\"").Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "a.txt"), "ok");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var copySrc = Path.Combine(copyWatch, "copy.zip");
+            var copyCore = WatchTaskLogCore(copyApp, Path.Combine(root, "tasklog-copy-data"), copyWatch,
+                "nesting=0\r\nnestingMuilt=0\r\ncopyTo=1\r\ncopyToDir=" + copyDir + "\r\ndelAfterCopy=0\r\n", dummyExe, copyEngine, delete);
+            copyCore.ScanOnce(t0);
+            copyCore.ScanOnce(t0.AddSeconds(4));
+            var copyEntry = ReadLastTaskLog(copyApp);
+            var copied = Path.Combine(copyDir, "a.txt");
+            Check("watch task log copy entry records copy destination",
+                copyEntry != null && copyEntry.Result == "成功" && OutputCommit.Same(copyEntry.File, copySrc)
+                && File.Exists(copied)
+                && copyEntry.Outputs.Any(p => OutputCommit.Same(p, copied))
+                && copyEntry.Steps.Any(s => s.Contains("复制") && s.Contains(copied)),
+                "entry=" + (copyEntry == null ? "null" : copyEntry.Result + " outputs=" + string.Join("|", copyEntry.Outputs.ToArray())
+                    + " steps=" + string.Join("|", copyEntry.Steps.Take(5).ToArray())));
+
+            // 7. Watch task password policy (item 553): unprotected extracts show the real
+            // password; protected vault extracts seal it with PasswordMode and stay masked
+            // until unlocked; watcher entries use the same ToText/PasswordDisplay rules.
+            var plainApp = WatchFolder(root, "tasklog-pw-plain-app");
+            var plainWatch = WatchFolder(root, "tasklog-pw-plain-watch");
+            File.WriteAllBytes(Path.Combine(plainWatch, "plain.zip"), MinimalZipBytes());
+            var plainSrc = Path.Combine(plainWatch, "plain.zip");
+            var plainOut = Path.Combine(plainWatch, "plain-out.txt");
+            var plainCore = new WatchServiceCore(
+                new ConfigSnapshot("", plainApp, WatchIni(plainWatch,
+                    "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=0\r\ntargetDir=" + plainWatch)),
+                Path.Combine(root, "tasklog-pw-plain-data"), dummyExe, request =>
+                {
+                    File.WriteAllText(plainOut, "plain");
+                    var r = new ExtractionResult
+                    {
+                        Success = true, Status = "ok", TaskId = Guid.NewGuid().ToString().ToUpperInvariant(),
+                        StartTime = DateTime.Now, StartQpc = 1, EndQpc = 2, DurationMs = 1,
+                        ExtractedPassword = "PlainWatch553"
+                    };
+                    r.Sources.Add(request.SourcePath);
+                    r.Outputs.Add(plainOut);
+                    r.LocalOutputs.Add(plainOut);
+                    r.Steps.Add("密码匹配: 7-Zip");
+                    return r;
+                });
+            plainCore.ScanOnce(t0);
+            plainCore.ScanOnce(t0.AddSeconds(4));
+            var plainEntry = ReadLastTaskLog(plainApp);
+            var plainLogText = File.Exists(Path.Combine(plainApp, "ArcFlow.log"))
+                ? File.ReadAllText(Path.Combine(plainApp, "ArcFlow.log"), Encoding.UTF8) : "";
+            var plainDetail = plainEntry == null ? "" : TaskLog.ToText(new TaskLogPaths(), plainEntry, null, true, false);
+            var plainProtectedDetail = plainEntry == null ? "" : TaskLog.ToText(new TaskLogPaths(), plainEntry, null, true, true);
+            Check("watch task log unprotected password follows 553 display policy",
+                plainEntry != null && plainEntry.PasswordUsed && plainEntry.Password == "PlainWatch553"
+                && plainEntry.PasswordMode == "" && plainEntry.Passwords.Count == 0
+                && plainLogText.Contains("  密码: PlainWatch553\n")
+                && plainDetail.Contains("  密码: PlainWatch553\n")
+                && plainProtectedDetail.Contains("  密码: ***\n")
+                && plainProtectedDetail.IndexOf("PlainWatch553", StringComparison.Ordinal) < 0
+                && TaskLog.PasswordDisplay(plainEntry, false) == "PlainWatch553"
+                && TaskLog.PasswordDisplay(plainEntry, true) == "***"
+                && plainCore.LoadState().Items.ContainsKey(WatchStateStore.PathKey(plainSrc)),
+                "entry=" + (plainEntry == null ? "null" : plainEntry.Result + " pwd=" + plainEntry.Password + " mode=" + plainEntry.PasswordMode)
+                + " log=" + plainLogText);
+
+            var protApp = WatchFolder(root, "tasklog-pw-prot-app");
+            var protWatch = WatchFolder(root, "tasklog-pw-prot-watch");
+            File.WriteAllBytes(Path.Combine(protWatch, "prot.zip"), MinimalZipBytes());
+            var protSrc = Path.Combine(protWatch, "prot.zip");
+            var protOut = Path.Combine(protWatch, "prot-out.txt");
+            var protSalt = new byte[16];
+            for (var i = 0; i < protSalt.Length; i++) protSalt[i] = (byte)(i * 7 + 3);
+            var protGrant = PasswordVault.Derive("VaultUnlock553", protSalt);
+            var protSealed = PasswordVault.Seal("[password]\r\n1=ProtWatch553\r\n", protGrant, "ask");
+            var protText = WatchIni(protWatch,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=0\r\ntargetDir=" + protWatch) + protSealed + "\r\n";
+            var protConfig = new ConfigSnapshot("", protApp, protText);
+            var protCore = new WatchServiceCore(protConfig, Path.Combine(root, "tasklog-pw-prot-data"), dummyExe, request =>
+            {
+                File.WriteAllText(protOut, "prot");
+                var r = new ExtractionResult
+                {
+                    Success = true, Status = "ok", TaskId = Guid.NewGuid().ToString().ToUpperInvariant(),
+                    StartTime = DateTime.Now, StartQpc = 1, EndQpc = 2, DurationMs = 1,
+                    ExtractedPassword = "ProtWatch553", TaskCredential = protGrant
+                };
+                r.Sources.Add(request.SourcePath);
+                r.Outputs.Add(protOut);
+                r.LocalOutputs.Add(protOut);
+                r.Steps.Add("密码匹配: 7-Zip");
+                return r;
+            });
+            protCore.ScanOnce(t0);
+            protCore.ScanOnce(t0.AddSeconds(4));
+            var protEntry = ReadLastTaskLog(protApp);
+            var protLogText = File.Exists(Path.Combine(protApp, "ArcFlow.log"))
+                ? File.ReadAllText(Path.Combine(protApp, "ArcFlow.log"), Encoding.UTF8) : "";
+            var protMasked = protEntry == null ? "" : TaskLog.ToText(new TaskLogPaths(), protEntry, null, true, false);
+            var protMaskedProtected = protEntry == null ? "" : TaskLog.ToText(new TaskLogPaths(), protEntry, null, true, true);
+            Check("watch task log protected vault entry is sealed and revealable per 553",
+                protEntry != null && protEntry.PasswordUsed && protEntry.Password == "***"
+                && protEntry.PasswordMode == "ask" && protEntry.Passwords.Count == 1
+                && protLogText.Contains("  密码: ***\n") && protLogText.Contains("  密码模式: ask\n")
+                && protLogText.IndexOf("ProtWatch553", StringComparison.Ordinal) < 0
+                && protMasked.Contains("  密码: ***\n") && protMasked.IndexOf("ProtWatch553", StringComparison.Ordinal) < 0
+                && protMaskedProtected.Contains("  密码: ***\n") && protMaskedProtected.IndexOf("ProtWatch553", StringComparison.Ordinal) < 0
+                && TaskLog.PasswordDisplay(protEntry, false) == "***"
+                && TaskLog.PasswordDisplay(protEntry, true) == "***"
+                && TaskLogWriter.RevealPassword(protEntry, "VaultUnlock553") == "ProtWatch553",
+                "entry=" + (protEntry == null ? "null" : protEntry.Result + " pwd=" + protEntry.Password + " mode=" + protEntry.PasswordMode
+                    + " entries=" + protEntry.Passwords.Count) + " log=" + protLogText);
+
+            // Settings deep links and English labels for the new Watch history page.
+            var normalize = typeof(ArcFlow.Settings.SettingsWindow).GetMethod("NormalizeSettingsPageKey",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Func<string, string> pageKey = value => normalize == null ? ""
+                : (string)normalize.Invoke(null, new object[] { value });
+            Check("settings deep link maps watch records keys",
+                pageKey("watch-records") == "watch-records" && pageKey("监听记录") == "watch-records"
+                && pageKey("监视记录") == "watch-records" && pageKey("tasks") == "tasks"
+                && pageKey("任务列表") == "tasks"
+                && ArcFlow.Core.UiText.T("监听记录", ArcFlow.Core.UiText.English) == "Watch history"
+                && ArcFlow.Core.UiText.T("产物路径", ArcFlow.Core.UiText.English) == "Output path"
+                && ArcFlow.Core.UiText.T("结果筛选", ArcFlow.Core.UiText.English) == "Result filter",
+                "keys=" + string.Join("|", new[] { pageKey("watch-records"), pageKey("监听记录"), pageKey("tasks") })
+                + " en=" + ArcFlow.Core.UiText.T("监听记录", ArcFlow.Core.UiText.English));
+        }
+
         private static void WatchBehaviorEngineTests()
         {
             WatchEngineNestedPending();
             WatchEngineCopyNotificationOrder();
             WatchEngineMarkedSingleStreamLoop();
             WatchEngineSameNameFolderLayout();
+            WatchEngineTaskLogEncrypted();
+        }
+
+        private static WatchServiceCore WatchTaskLogEngineCore(string root, string z7, string watchDir,
+            string dataDir, string password, out string appDir, out List<string> recycled)
+        {
+            appDir = Directory.CreateDirectory(Path.Combine(root, "tasklog-app-" + Guid.NewGuid().ToString("N"))).FullName;
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
+            File.WriteAllText(iniPath,
+                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n"
+                + "watchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\n"
+                + "watchInterval=2\r\nwatchStable=3\r\nwatchInProgressMark=1\r\n"
+                + "extractToSameNameFolder=0\r\nextractPrecheck=0\r\n"
+                + "nesting=0\r\nnestingMuilt=0\r\nembeddedAuto=1\r\nmojibakeFix=0\r\n"
+                + "winrarFallback=0\r\nbsdtarFallback=0\r\nautoUpdate=0\r\nresultNotify=0\r\nopenFolderAfter=0\r\ncopyTo=0\r\n"
+                + "delSource=1\r\ndelWhenHasPass=0\r\ndelIntermediate=1\r\nautoAddPass=0\r\n"
+                + "targetDir=" + watchDir + "\r\n"
+                + "[watchDirs]\r\n1=" + watchDir + "\r\n"
+                + "[password]\r\n1=" + password + "\r\n",
+                new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            var list = new List<string>();
+            recycled = list;
+            Action<string> delete = path =>
+            {
+                lock (list) list.Add(Path.GetFullPath(path));
+                try
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                    else if (Directory.Exists(path)) Directory.Delete(path, true);
+                }
+                catch { }
+            };
+            var core = new WatchServiceCore(config, dataDir, z7, request =>
+                ExtractionService.ExtractBatch(new[] { request }, true, delete, SevenZipRunner.RunEngine, lockName).Single());
+            core.RecycleAction = delete;
+            return core;
+        }
+
+        private static void WatchEngineTaskLogEncrypted()
+        {
+            var z7 = selectedEngine;
+            var tmpRoot = Path.GetDirectoryName(TempPath("watch-tasklog-engine"));
+            var t0 = new DateTime(2026, 1, 2, 0, 0, 0);
+            try
+            {
+                var stage = WatchFolder(tmpRoot, "tasklog-stage");
+                File.WriteAllText(Path.Combine(stage, "secret.txt"), "engine-secret-content");
+                if (RunTool(z7, "a -tzip -pTestPass123 -mem=ZipCrypto secret.zip secret.txt", stage).ExitCode != 0)
+                    throw new InvalidOperationException("failed to build encrypted zip");
+                var watchDir = WatchFolder(tmpRoot, "tasklog-watch");
+                var dataDir = Path.Combine(tmpRoot, "tasklog-data");
+                var source = Path.Combine(watchDir, "secret.zip");
+                File.Copy(Path.Combine(stage, "secret.zip"), source);
+                List<string> recycled;
+                string appDir;
+                var core = WatchTaskLogEngineCore(tmpRoot, z7, watchDir, dataDir, "TestPass123", out appDir, out recycled);
+                core.ScanOnce(t0);
+                var scan = core.ScanOnce(t0.AddSeconds(5));
+                var output = Path.Combine(watchDir, "secret.txt");
+                var logPath = Path.Combine(appDir, "ArcFlow.log");
+                var logText = File.Exists(logPath) ? File.ReadAllText(logPath, Encoding.UTF8) : "";
+                var blocks = TaskLogWriter.SplitBlocks(logText);
+                var entry = blocks.Length == 0 ? null : TaskLog.Parse(blocks[blocks.Length - 1]);
+                var unprotectedDisplay = entry == null ? "" : TaskLog.ToText(new TaskLogPaths(), entry, null, true, false);
+                var protectedDisplay = entry == null ? "" : TaskLog.ToText(new TaskLogPaths(), entry, null, true, true);
+                Check("watch engine encrypted auto-password task log follows 553 unprotected display policy",
+                    scan.Processed.Contains(source) && File.Exists(output)
+                    && entry != null && entry.Action == "x" && entry.Result == "成功"
+                    && OutputCommit.Same(entry.File, source)
+                    && entry.Sources.Count >= 1 && OutputCommit.Same(entry.Sources[0], source)
+                    && entry.Outputs.Any(p => OutputCommit.Same(p, output))
+                    && entry.PasswordUsed && entry.Password == "TestPass123"
+                    && entry.PasswordMode == "" && entry.Passwords.Count == 0
+                    && entry.Options.Contains("--notify=off") && entry.Options.Contains("--open-folder=off")
+                    && entry.Stages.Count >= 3
+                    && entry.Stages.Any(s => s.Name == "准备解压") && entry.Stages.Any(s => s.Name == "读取压缩包")
+                    && entry.Steps.Any(s => s.Contains("密码匹配"))
+                    && entry.Steps.Any(s => s.StartsWith("监视结果: 已解压（加密压缩包已自动匹配密码）", StringComparison.Ordinal))
+                    && logText.Contains("  密码: TestPass123\n")
+                    && logText.IndexOf(".解压中", StringComparison.Ordinal) < 0
+                    && unprotectedDisplay.Contains("  密码: TestPass123\n")
+                    && protectedDisplay.Contains("  密码: ***\n") && protectedDisplay.IndexOf("TestPass123", StringComparison.Ordinal) < 0
+                    && TaskLog.PasswordDisplay(entry, false) == "TestPass123"
+                    && TaskLog.PasswordDisplay(entry, true) == "***"
+                    && blocks.Length == 1,
+                    "blocks=" + blocks.Length + " entry=" + (entry == null ? "null" : entry.Result + " file=" + entry.File
+                        + " sources=" + string.Join("|", entry.Sources.ToArray()) + " outputs=" + string.Join("|", entry.Outputs.ToArray())
+                        + " pwdUsed=" + entry.PasswordUsed + " pwd=" + entry.Password + " mode=" + entry.PasswordMode
+                        + " stages=" + entry.Stages.Count
+                        + " steps=" + string.Join("|", entry.Steps.Take(8).ToArray())));
+                var extra = core.ScanOnce(t0.AddSeconds(9));
+                var after = File.Exists(logPath) ? TaskLogWriter.SplitBlocks(File.ReadAllText(logPath, Encoding.UTF8)).Length : 0;
+                Check("watch engine encrypted task log is not duplicated across scans",
+                    extra.Processed.Count + extra.Failed.Count == 0 && after == 1,
+                    "blocks=" + after + " processed=" + string.Join("|", extra.Processed.ToArray()));
+            }
+            finally
+            {
+                try { Directory.Delete(tmpRoot, true); } catch { }
+            }
         }
 
         private static WatchServiceCore WatchSameNameLoopCore(string root, string z7, string watchDir,

@@ -33,6 +33,7 @@ namespace ArcFlow.Settings
         private readonly string dataDir;
         private readonly DataGrid table = new DataGrid();
         private readonly TextBox search = new TextBox { MinWidth = 200 };
+        private readonly ComboBox resultFilter = new ComboBox { MinWidth = 110 };
         private readonly TextBlock countText = new TextBlock();
         private readonly TextBlock noticeText = new TextBlock();
         private readonly TextBlock archiveNotice = new TextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
@@ -49,6 +50,7 @@ namespace ArcFlow.Settings
         private readonly List<WatchLogEntry> entries = new List<WatchLogEntry>();
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
         private string[] searchTerms = new string[0];
+        private string selectedResult = "";
         private string selectedKey;
         private string lastStamp = "";
         private bool refreshing;
@@ -57,18 +59,27 @@ namespace ArcFlow.Settings
         private readonly Action retryWatch;
         private readonly Action pruneWatch;
         private readonly Func<bool> showChain;
+        private readonly double minTableHeight;
+        private readonly double maxTableHeight;
+        private readonly double headerReserve;
 
-        internal WatchLogView(string dataDir = null, Action restartWatch = null, Action retryWatch = null, Action pruneWatch = null, Func<bool> showChain = null)
+        internal WatchLogView(string dataDir = null, Action restartWatch = null, Action retryWatch = null, Action pruneWatch = null,
+            Func<bool> showChain = null, double minTableHeight = MinTableHeight, double maxTableHeight = MaxTableHeight,
+            double headerReserve = 84)
         {
             this.dataDir = string.IsNullOrEmpty(dataDir) ? DefaultDataDir() : dataDir;
             this.restartWatch = restartWatch;
             this.retryWatch = retryWatch;
             this.pruneWatch = pruneWatch;
             this.showChain = showChain;
+            this.minTableHeight = minTableHeight;
+            this.maxTableHeight = maxTableHeight;
+            this.headerReserve = headerReserve;
             Content = BuildContent();
             DataGridHeaderRounding.Attach(table);
             Loaded += (sender, args) =>
             {
+                RebuildResultFilter();
                 HookAdaptiveSizing();
                 Refresh(true);
                 timer.Start();
@@ -144,9 +155,9 @@ namespace ArcFlow.Settings
             // reservation (84) covers the table/detail card borders and padding, the record
             // section bottom margin and a little breathing room, so when the page is scrolled
             // to the records the table header stays fully visible above the detail pane.
-            double combined = Clamp(viewport - 84, MinTableHeight + MinDetailHeight, MaxTableHeight + MaxDetailHeight);
-            double detailHeight = Math.Round(Clamp(combined * 0.32, MinDetailHeight, MaxDetailHeight));
-            double tableHeight = Math.Round(Clamp(combined - detailHeight, MinTableHeight, MaxTableHeight));
+            double combined = Clamp(viewport - headerReserve, minTableHeight + MinDetailHeight, maxTableHeight + MaxDetailHeight);
+            double tableHeight = Math.Round(Clamp(combined * 0.68, minTableHeight, maxTableHeight));
+            double detailHeight = Math.Round(Clamp(combined - tableHeight, MinDetailHeight, MaxDetailHeight));
             if (Math.Abs(tableContent.Height - tableHeight) > 0.5)
                 tableContent.Height = tableHeight;
             if (Math.Abs(detailText.Height - detailHeight) > 0.5)
@@ -190,6 +201,25 @@ namespace ArcFlow.Settings
             };
             searchRow.Children.Add(search);
             toolbar.Children.Add(searchRow);
+            var filterRow = new StackPanel {
+                Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 6)
+            };
+            var filterLabel = new TextBlock { Text = "结果筛选", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            filterLabel.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            filterRow.Children.Add(filterLabel);
+            resultFilter.VerticalAlignment = VerticalAlignment.Center;
+            resultFilter.ToolTip = "按记录结果筛选监视记录";
+            AutomationProperties.SetName(resultFilter, "结果筛选");
+            resultFilter.SelectionChanged += (sender, args) =>
+            {
+                selectedResult = resultFilter.SelectedItem is ComboBoxItem
+                    ? ((ComboBoxItem)resultFilter.SelectedItem).Tag as string ?? "" : "";
+                ApplyFilter();
+            };
+            filterRow.Children.Add(resultFilter);
+            toolbar.Children.Add(filterRow);
+            toolbar.Children.Add(ToolButton("刷新", () => Refresh(true), "立即重新读取监视记录"));
             toolbar.Children.Add(ToolButton("清空记录", ClearRecords, "清空监视记录历史；已处理文件状态保留，不会重复解压。"));
             toolbar.Children.Add(ToolButton("打开数据目录", OpenDataDirectory, "打开保存监视记录和原始日志的文件夹"));
             if (restartWatch != null)
@@ -220,27 +250,31 @@ namespace ArcFlow.Settings
             table.CanUserResizeRows = false;
             table.Style = (Style)Application.Current.FindResource("LogTable");
             table.Columns.Add(new DataGridTextColumn {
-                Header = "时间", Binding = new Binding("Time"), Width = DataGridLength.Auto, MinWidth = 148,
+                Header = "时间", Binding = new Binding("Time"), Width = DataGridLength.Auto, MinWidth = 132,
                 ElementStyle = (Style)Application.Current.FindResource("LogTimeText")
             });
             table.Columns.Add(new DataGridTextColumn {
-                Header = "文件名", Binding = new Binding("Name"), Width = new DataGridLength(1.1, DataGridLengthUnitType.Star), MinWidth = 110,
+                Header = "文件名", Binding = new Binding("Name"), Width = new DataGridLength(1.0, DataGridLengthUnitType.Star), MinWidth = 90,
                 ElementStyle = (Style)Application.Current.FindResource("LogFileText")
             });
             table.Columns.Add(new DataGridTextColumn {
-                Header = "来源目录", Binding = new Binding("SourceDir"), Width = new DataGridLength(1.3, DataGridLengthUnitType.Star), MinWidth = 120,
+                Header = "来源目录", Binding = new Binding("SourceDir"), Width = new DataGridLength(1.0, DataGridLengthUnitType.Star), MinWidth = 90,
                 ElementStyle = (Style)Application.Current.FindResource("LogTrimmedText")
             });
             table.Columns.Add(new DataGridTextColumn {
-                Header = "方式", Binding = new Binding("Mode"), Width = DataGridLength.Auto, MinWidth = 128,
+                Header = "方式", Binding = new Binding("Mode"), Width = new DataGridLength(0.9, DataGridLengthUnitType.Star), MinWidth = 96,
                 ElementStyle = (Style)Application.Current.FindResource("LogTrimmedText")
             });
             table.Columns.Add(new DataGridTextColumn {
-                Header = "结果", Binding = new Binding("Result"), Width = DataGridLength.Auto, MinWidth = 86,
+                Header = "结果", Binding = new Binding("Result"), Width = DataGridLength.Auto, MinWidth = 62,
                 ElementStyle = (Style)Application.Current.FindResource("WatchResultText")
             });
             table.Columns.Add(new DataGridTextColumn {
-                Header = "原因", Binding = new Binding("Reason"), Width = new DataGridLength(1.8, DataGridLengthUnitType.Star), MinWidth = 120,
+                Header = "原因", Binding = new Binding("Reason"), Width = new DataGridLength(1.1, DataGridLengthUnitType.Star), MinWidth = 84,
+                ElementStyle = (Style)Application.Current.FindResource("LogTrimmedText")
+            });
+            table.Columns.Add(new DataGridTextColumn {
+                Header = "产物路径", Binding = new Binding("Output"), Width = new DataGridLength(1.3, DataGridLengthUnitType.Star), MinWidth = 96,
                 ElementStyle = (Style)Application.Current.FindResource("LogTrimmedText")
             });
             AutomationProperties.SetName(table, "监视记录");
@@ -251,7 +285,7 @@ namespace ArcFlow.Settings
             emptyText.HorizontalAlignment = HorizontalAlignment.Center;
             emptyText.VerticalAlignment = VerticalAlignment.Center;
             emptyText.IsHitTestVisible = false;
-            tableContent = new Grid { Height = MinTableHeight };
+            tableContent = new Grid { Height = minTableHeight };
             tableContent.Children.Add(table);
             tableContent.Children.Add(emptyText);
             var tableCard = Card(tableContent, "Surface");
@@ -293,6 +327,30 @@ namespace ArcFlow.Settings
             Grid.SetRow(detailCard, 2);
             root.Children.Add(detailCard);
             return root;
+        }
+
+        private void RebuildResultFilter()
+        {
+            var previous = selectedResult ?? "";
+            resultFilter.Items.Clear();
+            var labels = new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("", "全部结果"),
+                new KeyValuePair<string, string>("已解压", "已解压"),
+                new KeyValuePair<string, string>("失败", "失败"),
+                new KeyValuePair<string, string>("跳过", "跳过"),
+                new KeyValuePair<string, string>("等待", "等待"),
+                new KeyValuePair<string, string>("已提示", "已提示"),
+                new KeyValuePair<string, string>("已取消", "已取消")
+            };
+            var selectedIndex = 0;
+            for (var i = 0; i < labels.Count; i++)
+            {
+                resultFilter.Items.Add(new ComboBoxItem { Content = Localization.T(labels[i].Value), Tag = labels[i].Key });
+                if (labels[i].Key == previous) selectedIndex = i;
+            }
+            selectedResult = labels[selectedIndex].Key;
+            resultFilter.SelectedIndex = selectedIndex;
         }
 
         private static Border Card(UIElement child, string background)
@@ -379,11 +437,12 @@ namespace ArcFlow.Settings
                     else
                         selectedKey = null;
                 }
-                countText.Text = searchTerms.Length == 0
-                    ? "共 " + entries.Count.ToString(CultureInfo.InvariantCulture) + " 条记录"
-                    : "共 " + entries.Count.ToString(CultureInfo.InvariantCulture) + " 条记录（筛选出 " +
-                        rows.Count.ToString(CultureInfo.InvariantCulture) + " 条）";
-                emptyText.Text = searchTerms.Length > 0 ? "没有匹配的监视记录" : "暂无监视记录";
+                countText.Text = searchTerms.Length == 0 && string.IsNullOrEmpty(selectedResult)
+                    ? Localization.T("共 " + entries.Count.ToString(CultureInfo.InvariantCulture) + " 条记录")
+                    : Localization.T("共 " + entries.Count.ToString(CultureInfo.InvariantCulture) + " 条记录（筛选出 " +
+                        rows.Count.ToString(CultureInfo.InvariantCulture) + " 条）");
+                emptyText.Text = Localization.T(searchTerms.Length > 0 || !string.IsNullOrEmpty(selectedResult)
+                    ? "没有匹配的监视记录" : "暂无监视记录");
                 emptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             }
             finally
@@ -395,6 +454,9 @@ namespace ArcFlow.Settings
 
         internal void RefreshLocalization()
         {
+            Localization.ApplyTree(this);
+            RebuildResultFilter();
+            ApplyFilter();
             UpdateDetail();
         }
 
@@ -410,6 +472,9 @@ namespace ArcFlow.Settings
 
         private bool Matches(WatchLogEntry entry)
         {
+            if (!string.IsNullOrEmpty(selectedResult)
+                && !string.Equals(entry.Result, selectedResult, StringComparison.OrdinalIgnoreCase))
+                return false;
             if (searchTerms.Length == 0)
                 return true;
             string text = entry.Time + " " + entry.Name + " " + entry.Path + " " + entry.SourceDir + " " +
@@ -436,16 +501,27 @@ namespace ArcFlow.Settings
                 return;
             }
             var text = new StringBuilder();
-            text.AppendLine(Localization.T("时间：") + row.Time);
-            text.AppendLine(Localization.T("文件：") + row.File);
-            text.AppendLine(Localization.T("来源目录：") + row.SourceDir);
-            text.AppendLine(Localization.T("方式：") + (string.IsNullOrEmpty(row.Mode) ? "—" : Localization.T(row.Mode)));
-            text.AppendLine(Localization.T("结果：") + Localization.T(row.Result));
-            text.AppendLine(Localization.T("原因：") + (string.IsNullOrEmpty(row.Reason) ? "—" : Localization.T(row.Reason)));
-            text.Append(Localization.T("产物：") + (string.IsNullOrEmpty(row.Output) ? "—" : row.Output));
+            text.AppendLine(FieldLabel("时间：") + row.Time + "    " + FieldLabel("方式：") +
+                (string.IsNullOrEmpty(row.Mode) ? "—" : Localization.T(row.Mode)));
+            text.AppendLine(FieldLabel("文件：") + row.File);
+            text.AppendLine(FieldLabel("来源目录：") + row.SourceDir);
+            text.AppendLine(FieldLabel("结果：") + Localization.T(row.Result) + "    " + FieldLabel("原因：") +
+                (string.IsNullOrEmpty(row.Reason) ? "—" : Localization.T(row.Reason)));
+            text.AppendLine(FieldLabel("产物：") + (string.IsNullOrEmpty(row.Output) ? "—" : row.Output));
+            text.Append(FieldLabel("步骤：") + Localization.T("自动解压") + " → " + Localization.T(row.Result) +
+                (string.IsNullOrEmpty(row.Reason) ? "" : "（" + Localization.T(row.Reason) + "）") +
+                (string.IsNullOrEmpty(row.Output) ? "" : " → " + FieldLabel("产物：") + row.Output));
             if (ChainVisible() && !string.IsNullOrEmpty(row.Chain))
                 text.AppendLine().Append(Localization.T("链路：") + row.Chain);
             detailText.Text = text.ToString();
+        }
+
+        private static string FieldLabel(string text)
+        {
+            var value = Localization.T(text);
+            if (Localization.IsEnglish && value.Length > 0 && !char.IsWhiteSpace(value[value.Length - 1]))
+                return value + " ";
+            return value;
         }
 
         private void ClearRecords()
@@ -457,11 +533,11 @@ namespace ArcFlow.Settings
                 selectedKey = null;
                 entries.Clear();
                 ApplyFilter();
-                noticeText.Text = "已清空监视记录";
+                noticeText.Text = Localization.T("已清空监视记录");
             }
             catch (Exception error)
             {
-                noticeText.Text = "清空失败：" + error.Message;
+                noticeText.Text = Localization.T("清空失败：" + error.Message);
             }
         }
 
@@ -473,11 +549,11 @@ namespace ArcFlow.Settings
             try
             {
                 Clipboard.SetText(row.File);
-                noticeText.Text = "已复制路径";
+                noticeText.Text = Localization.T("已复制路径");
             }
             catch (Exception error)
             {
-                noticeText.Text = "复制失败：" + error.Message;
+                noticeText.Text = Localization.T("复制失败：" + error.Message);
             }
         }
 
@@ -510,11 +586,11 @@ namespace ArcFlow.Settings
                     Process.Start(new ProcessStartInfo("explorer.exe", "\"" + parent + "\"") { UseShellExecute = true });
                     return;
                 }
-                noticeText.Text = "找不到文件所在目录";
+                noticeText.Text = Localization.T("找不到文件所在目录");
             }
             catch (Exception error)
             {
-                noticeText.Text = "打开目录失败：" + error.Message;
+                noticeText.Text = Localization.T("打开目录失败：" + error.Message);
             }
         }
 
@@ -527,14 +603,14 @@ namespace ArcFlow.Settings
             {
                 if (!File.Exists(row.Output) && !Directory.Exists(row.Output))
                 {
-                    noticeText.Text = "产物已不存在";
+                    noticeText.Text = Localization.T("产物已不存在");
                     return;
                 }
                 Process.Start(new ProcessStartInfo(row.Output) { UseShellExecute = true });
             }
             catch (Exception error)
             {
-                noticeText.Text = "打开产物失败：" + error.Message;
+                noticeText.Text = Localization.T("打开产物失败：" + error.Message);
             }
         }
 
@@ -548,7 +624,7 @@ namespace ArcFlow.Settings
             }
             catch (Exception error)
             {
-                noticeText.Text = "打开目录失败：" + error.Message;
+                noticeText.Text = Localization.T("打开目录失败：" + error.Message);
             }
         }
 
@@ -572,9 +648,9 @@ namespace ArcFlow.Settings
                 Name = entry.Name;
                 File = entry.Path;
                 SourceDir = entry.SourceDir;
-                Mode = entry.Mode;
-                Result = entry.Result;
-                Reason = entry.Reason;
+                Mode = Localization.T(entry.Mode);
+                Result = Localization.T(entry.Result);
+                Reason = Localization.TranslateDetail(entry.Reason);
                 Output = entry.Output;
                 Chain = entry.Chain;
             }

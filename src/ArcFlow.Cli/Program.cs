@@ -87,6 +87,7 @@ namespace ArcFlow.Cli
             if (args.Length == 0 || (args.Length == 1 && (args[0] == "--settings" || args[0] == "--standalone")))
                 return LaunchSettings("--standalone");
             if (args.Length >= 1 && IsTaskListArgument(args[0])) return LaunchSettings("--task-list");
+            if (args.Length >= 1 && IsWatchRecordsArgument(args[0])) return LaunchSettings("--watch-records");
             EnsureConsoleForCli();
             try { MaintenanceService.RunStartup(AppDir); }
             catch { }
@@ -213,6 +214,12 @@ namespace ArcFlow.Cli
             return text == "--task-list" || text == "--tasks" || text == "/task-list" || text == "/tasklist";
         }
 
+        private static bool IsWatchRecordsArgument(string value)
+        {
+            var text = (value ?? "").Trim().ToLowerInvariant();
+            return text == "--watch-records" || text == "--watchrecords" || text == "/watch-records" || text == "/watchrecords";
+        }
+
         private static string FileVersion(string path)
         {
             if (!File.Exists(path)) return "";
@@ -243,7 +250,7 @@ namespace ArcFlow.Cli
                 + ",\"vaultProtected\":" + Bool(config.IsVaultProtected())
                 + ",\"resultVersion\":1,\"commands\":" + JsonStringArray(commands)
                 + ",\"aliases\":{\"xhere\":\"x\",\"xc\":\"x\",\"xto\":\"x\"}"
-                + ",\"desktopCommands\":[\"xc\",\"xto\",\"o\",\"preview\",\"watch\",\"--settings\",\"--standalone\",\"--task-list\"]"
+                + ",\"desktopCommands\":[\"xc\",\"xto\",\"o\",\"preview\",\"watch\",\"--settings\",\"--standalone\",\"--task-list\",\"--watch-records\"]"
                 + ",\"headlessCommands\":[\"x\",\"xhere\",\"a\",\"copy\",\"t\",\"plan\",\"list\",\"detect\",\"info\"]"
                 + ",\"parallel\":[" + string.Join(",", Enumerable.Range(0, 65)) + "],\"options\":{" + string.Join(",", options) + "}}";
             return Publish(cli, info, "ok");

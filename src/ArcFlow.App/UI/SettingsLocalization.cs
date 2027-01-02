@@ -47,6 +47,8 @@ namespace ArcFlow.Settings
                 pipelineView.RefreshLanguage();
                 if (watchLogView != null)
                     watchLogView.RefreshLocalization();
+                if (watchRecordsView != null)
+                    watchRecordsView.RefreshLocalization();
                 RefreshLanguageControls();
             }
             catch

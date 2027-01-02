@@ -13253,3 +13253,19 @@ deleteExp 移入回收站并清理空目录；改名规则已移至最终产物�
 开启后，下载监视自动解压时把当前正在解压的源文件或嵌套层临时改名为「原名.解压中」，结束后恢复原名；分卷成员不改名。关闭后解压过程不修改文件名（右键「智能解压」和命令行解压本来就不会添加此后缀）。默认开启。	When enabled, download-watch auto extraction temporarily appends an in-progress suffix to the archive currently being extracted (or the current nested layer) and restores the original name when finished; split-volume members are not renamed. When disabled, filenames are not changed during extraction (right-click and command-line extraction never add this suffix). Enabled by default.
 
 已有解压任务正在运行，已取消自动解压并跳过	Another extraction task is running; auto-extraction was cancelled and skipped
+监听记录	Watch history
+监听记录区	Watch history area
+结果筛选	Result filter
+全部结果	All results
+按记录结果筛选监视记录	Filter watch records by result
+立即重新读取监视记录	Reload watch records now
+产物路径	Output path
+步骤：	Steps:
+自动解压	Auto extraction
+监视记录 watch-records 监听记录 监听流水 监听事件 监视日志	watch records watch-records watch history watch log watch events
+展示下载监视事件流水（watch-records.txt）：时间、文件名与来源路径、结果、原因、产物路径、方式（静默后台/展示流程）；支持刷新、筛选、搜索、查看详情、复制路径、打开所在目录或产物。监听自动解压产生的任务记录同时写入「任务列表」。	Shows the download watch event stream from watch-records.txt: time, file name and source path, result, reason, output path and mode (silent background / interactive flow); supports refresh, result filter, search, details, copying paths, opening the folder or output. Auto-extraction tasks from the watcher are also written to Tasks.
+监听记录设置	Watch history settings
+磁盘空间不足	Insufficient disk space
+密码错误或压缩包已加密	Wrong password or encrypted archive
+分卷不齐全，停止解压	Incomplete volume set; extraction stopped
+压缩包已损坏	Corrupted archive

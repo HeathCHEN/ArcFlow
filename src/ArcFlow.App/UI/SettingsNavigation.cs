@@ -136,6 +136,15 @@ namespace ArcFlow.Settings
             activePage = page;
             navigationItems[page].Tag = true;
             SetNavigationGlyph(page, true);
+            try
+            {
+                navigationItems[page].BringIntoView();
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+                {
+                    try { navigationItems[page].BringIntoView(); } catch { }
+                }));
+            }
+            catch { }
             pageHost.Children.Clear();
             pageHost.Children.Add(page.Content);
             if (settingsReady && IsPasswordLibraryOpen)
@@ -403,7 +412,8 @@ namespace ArcFlow.Settings
             for (int i = 1; i < pages.Count; i++)
             {
                 searchIndex.Add(new SearchEntry(pages[i].Title, i, null,
-                    pages[i].Title == "新增内容" ? "更新说明 版本历史" : ""));
+                    pages[i].Title == "新增内容" ? "更新说明 版本历史"
+                    : pages[i].Title == "监听记录" ? "监视记录 watch-records 监听记录 监听流水 监听事件 监视日志" : ""));
                 IndexSettings(pages[i].Content, i, targets);
             }
 
