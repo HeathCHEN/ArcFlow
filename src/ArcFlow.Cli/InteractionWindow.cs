@@ -22,7 +22,7 @@ namespace ArcFlow.Cli
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
-        protected readonly DockPanel Body = new DockPanel { Margin = new Thickness(20, 16, 20, 16) };
+        protected readonly DockPanel Body = new DockPanel { Margin = new Thickness(20, 4, 20, 16) };
         protected readonly DockPanel Footer = new DockPanel { LastChildFill = true };
 
         private static void LoadResources()
@@ -72,7 +72,7 @@ namespace ArcFlow.Cli
             ResizeMode = ResizeMode.NoResize;
             // Win11 ContentDialog-aligned chrome: 1px glass bottom lets DWM render native drop shadow & rounded corners.
             WindowChrome.SetWindowChrome(this, new WindowChrome {
-                CaptionHeight = 38, GlassFrameThickness = new Thickness(0, 0, 0, 1), ResizeBorderThickness = new Thickness(0),
+                CaptionHeight = 44, GlassFrameThickness = new Thickness(0, 0, 0, 1), ResizeBorderThickness = new Thickness(0),
                 UseAeroCaptionButtons = false, CornerRadius = new CornerRadius(8)
             });
             Width = Math.Min(width, SystemParameters.WorkArea.Width - 20);
@@ -86,10 +86,10 @@ namespace ArcFlow.Cli
             using (var stream = typeof(InteractionWindow).Assembly.GetManifestResourceStream("ArcFlow.ico"))
                 Icon = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             var shell = new DockPanel();
-            var caption = new DockPanel { Height = 38 };
+            var caption = new DockPanel { Height = 44 };
             var close = new Button {
                 Content = "\uE8BB", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 10, Width = 46, Height = 38, VerticalAlignment = VerticalAlignment.Stretch,
+                FontSize = 10, Width = 46, Height = 44, VerticalAlignment = VerticalAlignment.Stretch,
                 Style = (Style)FindResource("CaptionClose")
             };
             AutomationProperties.SetName(close, UiText.T("关闭"));
@@ -103,18 +103,14 @@ namespace ArcFlow.Cli
             });
             caption.Children.Add(LabelText(title, 12.5));
             var captionBar = new Border {
-                Background = Paint("DialogHeaderFill"),
-                BorderBrush = Paint("Line"),
-                BorderThickness = new Thickness(0, 0, 0, 1),
+                Background = Paint("DialogSurface"),
                 Child = caption
             };
             DockPanel.SetDock(captionBar, Dock.Top);
             shell.Children.Add(captionBar);
             var footerBar = new Border {
-                Background = Paint("DialogFooterFill"),
-                BorderBrush = Paint("Line"),
-                BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(20, 12, 20, 12),
+                Background = Paint("DialogSurface"),
+                Padding = new Thickness(20, 8, 20, 16),
                 Child = Footer
             };
             DockPanel.SetDock(footerBar, Dock.Bottom);

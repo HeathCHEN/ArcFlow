@@ -131,15 +131,12 @@ namespace ArcFlow.Settings
             var shell = new DockPanel();
             actions = new DockPanel { LastChildFill = false };
             var footer = new Border {
-                BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(20, 12, 20, 12),
+                Padding = new Thickness(20, 8, 20, 16),
                 Child = actions
             };
-            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
-            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
             DockPanel.SetDock(footer, Dock.Bottom);
             shell.Children.Add(footer);
-            content = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
+            content = new StackPanel { Margin = new Thickness(20, 4, 20, 16) };
             shell.Children.Add(content);
             frame.Body.Content = shell;
             return dialog;

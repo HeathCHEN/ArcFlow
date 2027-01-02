@@ -55,7 +55,7 @@ namespace ArcFlow.Cli
                 var surface = new StackPanel();
                 stack.Children.Add(new Border { Background = Paint("Card"), BorderBrush = Paint("Line"),
                     BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Child = surface });
-                var head = new DockPanel { Margin = new Thickness(16, 10, 16, 10) };
+                var head = new DockPanel { Margin = new Thickness(16, 12, 16, 4) };
                 badge = LabelText("", 11);
                 badge.FontWeight = FontWeights.Medium;
                 var pill = new Border { Child = badge, CornerRadius = new CornerRadius(10), Background = Paint("SubtleHover"),
@@ -65,11 +65,9 @@ namespace ArcFlow.Cli
                 phase = LabelText("", 12.5, "Muted");
                 phase.VerticalAlignment = VerticalAlignment.Center;
                 head.Children.Add(phase);
-                surface.Children.Add(new Border {
-                    BorderBrush = Paint("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = head
-                });
+                surface.Children.Add(head);
 
-                var viewport = new Grid { ClipToBounds = true, Background = Brushes.Transparent, Margin = new Thickness(4, 6, 4, 4) };
+                var viewport = new Grid { ClipToBounds = true, Background = Brushes.Transparent, Margin = new Thickness(4, 4, 4, 4) };
                 belt.RenderTransform = slide;
                 AutomationProperties.SetAutomationId(belt, "ConveyorScene");
                 AutomationProperties.SetName(belt, "ConveyorScene");
@@ -82,7 +80,7 @@ namespace ArcFlow.Cli
                 };
                 belt.SizeChanged += (s, e) => { dirty = true; };
                 surface.Children.Add(viewport);
-                var cardFooter = new StackPanel { Margin = new Thickness(16, 10, 16, 10) };
+                var cardFooter = new StackPanel { Margin = new Thickness(16, 6, 16, 12) };
                 detail = LabelText("", 12, "Muted");
                 detail.HorizontalAlignment = HorizontalAlignment.Center;
                 detail.Margin = new Thickness(0, 0, 0, 8);
@@ -98,9 +96,7 @@ namespace ArcFlow.Cli
                 summary.Margin = new Thickness(10, 0, 0, 0);
                 overview.Children.Add(summary);
                 cardFooter.Children.Add(overview);
-                surface.Children.Add(new Border {
-                    BorderBrush = Paint("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Child = cardFooter
-                });
+                surface.Children.Add(cardFooter);
             }
             track = new Grid { Height = 6, ClipToBounds = true, Visibility = Visibility.Hidden,
                 Margin = new Thickness(0, jobs.Length > 0 ? 12 : 0, 0, 0) };

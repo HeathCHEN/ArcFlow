@@ -32,12 +32,10 @@ namespace ArcFlow.Settings
             var links = new StackPanel();
             var footerLinks = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
             var footerBorder = new Border {
-                BorderThickness = new Thickness(0, 1, 0, 0),
                 Margin = new Thickness(4, 6, 4, 2),
                 Padding = new Thickness(0, 4, 0, 0),
                 Child = footerLinks
             };
-            footerBorder.SetResourceReference(Border.BorderBrushProperty, "Line");
             var nav = new ScrollViewer {
                 Content = links,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled

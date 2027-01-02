@@ -138,16 +138,13 @@ namespace ArcFlow.Settings
             confirm.IsDefault = true;
             var actions = ToolActions(new Button { Content = "取消", IsCancel = true }, confirm);
             var footer = new Border {
-                BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(20, 12, 20, 12),
+                Padding = new Thickness(20, 8, 20, 16),
                 Child = actions
             };
-            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
-            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
             var shell = new DockPanel();
             DockPanel.SetDock(footer, Dock.Bottom);
             shell.Children.Add(footer);
-            body.Margin = new Thickness(20, 16, 20, 16);
+            body.Margin = new Thickness(20, 4, 20, 16);
             shell.Children.Add(body);
             frame.Body.Content = shell;
             Localization.Attach(window);

@@ -203,11 +203,9 @@ namespace ArcFlow.Settings
                 pin.UseLayoutRounding = false;
             pin.SetBinding(ToggleButton.IsCheckedProperty, new Binding("Topmost") { Source = this, Mode = BindingMode.TwoWay });
             var footerBar = new Border {
-                BorderThickness = new Thickness(0, 1, 0, 0),
                 Padding = new Thickness(20, 8, 20, 10),
                 Child = pin
             };
-            footerBar.SetResourceReference(Border.BorderBrushProperty, "Line");
             Grid.SetRow(footerBar, 1);
             rightPane.Children.Add(footerBar);
             shell.Children.Add(rightPane);

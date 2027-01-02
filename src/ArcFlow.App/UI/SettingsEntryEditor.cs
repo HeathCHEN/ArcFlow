@@ -30,7 +30,7 @@ namespace ArcFlow.Settings
             };
             SettingsTheme.Attach(dialog);
             var frame = SettingsBackdrop.Configure(dialog, titleText, false, false);
-            var content = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
+            var content = new StackPanel { Margin = new Thickness(20, 4, 20, 16) };
             var messageText = Text(Localization.T(message), 13);
             messageText.TextWrapping = TextWrapping.Wrap;
             content.Children.Add(messageText);
@@ -46,9 +46,7 @@ namespace ArcFlow.Settings
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             actions.Children.Add(cancel);
             actions.Children.Add(confirm);
-            var footer = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 12, 20, 12), Child = actions };
-            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
-            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
+            var footer = new Border { Padding = new Thickness(20, 8, 20, 16), Child = actions };
             var shell = new DockPanel();
             DockPanel.SetDock(footer, Dock.Bottom);
             shell.Children.Add(footer);
@@ -97,10 +95,8 @@ namespace ArcFlow.Settings
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             actions.Children.Add(cancel);
             actions.Children.Add(save);
-            content.Margin = new Thickness(20, 16, 20, 16);
-            var footer = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 12, 20, 12), Child = actions };
-            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
-            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
+            content.Margin = new Thickness(20, 4, 20, 16);
+            var footer = new Border { Padding = new Thickness(20, 8, 20, 16), Child = actions };
             var shell = new DockPanel();
             DockPanel.SetDock(footer, Dock.Bottom);
             shell.Children.Add(footer);
