@@ -7,39 +7,46 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
-using System.Windows.Shapes;
 using System.Windows.Threading;
 using ArcFlow.Core;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Tasks;
 
 namespace ArcFlow.Cli
 {
     internal sealed class ProgressWindow : InteractionWindow
     {
         private readonly TextBlock status, elapsed, context, detail, phase, badge, summary;
-        private readonly Button cancel;
+        private readonly Button cancel, toggle;
+        private readonly TaskPause pause;
+        private string badgeState = "";
+        private bool finishing;
+        internal ConveyorFactory Conveyor { get { return conveyor; } }
+        internal bool Settled { get { return conveyor.Settled; } }
         private readonly Border fill;
         private readonly Grid track;
         private readonly Canvas belt = new Canvas { Height = ConveyorPath.SceneHeight };
         private readonly ConveyorFactory conveyor;
-        private readonly TranslateTransform slide = new TranslateTransform();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         private readonly Dictionary<string, Border> markers = new Dictionary<string, Border>();
         private readonly ExtractionProgress[] jobs;
-        private int selected, lastJob = -1, lastPosition, browse;
+        private int selected, lastSecond = -1, lastJob = -1, lastPosition, browse;
         private double lastBeltWidth = -1, lastBeltHeight = -1;
         private bool dirty, closing, stationChanged;
 
-        internal ProgressWindow(string action, string initial, Action stop, params FlowTraceDocument[] specs)
+        internal ProgressWindow(string action, string initial, Action stop, TaskPause pause, params FlowTraceDocument[] specs)
             : base(UiText.T("ArcFlow - 正在" + action), 700)
         {
             conveyor = new ConveyorFactory(belt, key => Paint(key));
             jobs = specs.Select(spec => new ExtractionProgress(spec)).ToArray();
             cancel = AddButton("取消", false, stop);
+            this.pause = pause;
+            toggle = AddButton("暂停", false, () => { pause.Requested = !pause.Requested; UpdatePause(); });
+            toggle.ToolTip = UiText.T("将在下一个可暂停的位置停止，按 Esc 仍可取消。");
+            AutomationProperties.SetAutomationId(toggle, "PauseResume");
             elapsed = LabelText("", 12, "Muted");
             Footer.Children.Add(elapsed);
             var stack = new StackPanel();
@@ -48,6 +55,8 @@ namespace ArcFlow.Cli
             stack.Children.Add(context);
             status = LabelText(initial, 18);
             status.FontWeight = FontWeights.SemiBold;
+            status.TextWrapping = TextWrapping.Wrap;
+            status.MaxHeight = 54;
             status.Margin = new Thickness(0, 6, 0, 12);
             stack.Children.Add(status);
             if (jobs.Length != 0)
@@ -68,14 +77,17 @@ namespace ArcFlow.Cli
                 surface.Children.Add(head);
 
                 var viewport = new Grid { ClipToBounds = true, Background = Brushes.Transparent, Margin = new Thickness(4, 4, 4, 4) };
-                belt.RenderTransform = slide;
+                AutomationProperties.SetAutomationId(phase, "ConveyorPhase");
+                AutomationProperties.SetAutomationId(badge, "ConveyorState");
+                phase.Margin = new Thickness(0, 0, 12, 0);
+                phase.TextTrimming = TextTrimming.CharacterEllipsis;
                 AutomationProperties.SetAutomationId(belt, "ConveyorScene");
                 AutomationProperties.SetName(belt, "ConveyorScene");
                 viewport.Children.Add(belt);
                 viewport.MouseWheel += (s, e) =>
                 {
                     browse += e.Delta > 0 ? -1 : 1;
-                    DrawBelt(jobs[selected], true);
+                    DrawBelt(jobs[selected]);
                     e.Handled = true;
                 };
                 belt.SizeChanged += (s, e) => { dirty = true; };
@@ -86,15 +98,22 @@ namespace ArcFlow.Cli
                 detail.Margin = new Thickness(0, 0, 0, 8);
                 cardFooter.Children.Add(detail);
                 var overview = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+                var lights = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+                overview.Children.Add(lights);
                 foreach (var step in specs[0].Frames.SelectMany(f => f.Steps))
                 {
                     var mark = new Border { Height = 7, Width = 7, CornerRadius = new CornerRadius(4), Margin = new Thickness(4, 2, 4, 2) };
                     markers.Add(step.Id, mark);
-                    overview.Children.Add(mark);
+                    lights.Children.Add(mark);
                 }
                 summary = LabelText("", 11, "Muted");
                 summary.Margin = new Thickness(10, 0, 0, 0);
                 overview.Children.Add(summary);
+                belt.SizeChanged += (s, e) =>
+                {
+                    overview.Orientation = belt.ActualWidth < 520 ? Orientation.Vertical : Orientation.Horizontal;
+                    summary.MaxWidth = Math.Max(60, belt.ActualWidth - (belt.ActualWidth < 520 ? 50 : markers.Count * 15 + 50));
+                };
                 cardFooter.Children.Add(overview);
                 surface.Children.Add(cardFooter);
             }
@@ -132,16 +151,37 @@ namespace ArcFlow.Cli
             SetFraction(progress.Percent / 100.0);
         }
 
+        private void UpdatePause()
+        {
+            var requested = pause.Requested;
+            toggle.Content = UiText.T(requested ? "继续" : "暂停");
+            var text = UiText.T(requested ? (pause.Paused ? "已暂停" : "正在暂停任务…") : badgeState);
+            if (badge != null) badge.Text = text;
+            if (requested && badge == null) elapsed.Text = text;
+        }
+
         private void Tick()
         {
+            if (finishing)
+            {
+                conveyor.Update(clock.Elapsed.TotalSeconds, -1, false);
+                if (Settled) timer.Stop();
+                return;
+            }
             if (!cancel.IsEnabled) return;
-            elapsed.Text = UiText.Format("已用时 {1} 秒（按 Esc 可取消）", (int)clock.Elapsed.TotalSeconds);
+            int seconds = (int)clock.Elapsed.TotalSeconds;
+            if (seconds != lastSecond || (badge == null && !pause.Requested))
+            {
+                lastSecond = seconds;
+                elapsed.Text = UiText.Format("已用时 {1} 秒（按 Esc 可取消）", seconds);
+            }
             if (dirty) Render();
+            UpdatePause();
             var job = jobs.Length > 0 ? jobs[selected] : null;
             if (job == null) return;
             var fraction = job.Candidates > 0 ? (double)job.Candidate / job.Candidates : job.Percent / 100.0;
             SetFraction(fraction);
-            conveyor.Update(clock.Elapsed.TotalSeconds, fraction, !job.Finished);
+            conveyor.Update(clock.Elapsed.TotalSeconds, fraction, pause.Paused);
         }
 
         private void SetFraction(double fraction)
@@ -181,23 +221,24 @@ namespace ArcFlow.Cli
             if (advance || job.Finished || stationChanged) browse = 0;
             var resized = Math.Abs(belt.ActualWidth - lastBeltWidth) > 0.5 || Math.Abs(belt.ActualHeight - lastBeltHeight) > 0.5;
             if (advance || job.Finished || stationChanged || resized
-                || badge.Text != UiText.T(job.Current == "" ? "待执行" : job.States[job.Current]))
-                DrawBelt(job, false);
+                || badgeState != (job.Current == "" ? "待执行" : job.States[job.Current]))
+                DrawBelt(job);
             if (job.TransferDetail != "") detail.ToolTip = detail.Text = job.TransferDetail;
             stationChanged = false;
             lastJob = selected;
             lastPosition = job.Position;
         }
 
-        private void DrawBelt(ExtractionProgress job, bool manual)
+        private void DrawBelt(ExtractionProgress job)
         {
             var steps = job.Spec.Frames.SelectMany(f => f.Steps).ToList();
             var active = steps.FirstOrDefault(s => s.Id == job.Current);
             var state = active == null ? (job.Finished ? job.Outcome : "待执行") : job.States[active.Id];
             phase.Text = active == null ? UiText.T(job.Finished ? "解压流水线" : "正在准备…")
                 : UiText.T(FlowDisplay.Phase(active.Id)) + "  /  " + UiText.T(FlowDisplay.StepTitle(active.Id));
-            badge.Text = UiText.T(state);
-            badge.Foreground = state == "待执行" ? Paint("Muted") : StateColor(state);
+            badgeState = job.Finished ? job.Outcome : state;
+            badge.Text = UiText.T(badgeState);
+            badge.Foreground = badgeState == "待执行" ? Paint("Muted") : StateColor(badgeState);
             if (job.TransferDetail != "") detail.ToolTip = detail.Text = job.TransferDetail;
             else if (active != null)
             {
@@ -217,35 +258,29 @@ namespace ArcFlow.Cli
                 .Where(s => job.States.ContainsValue(s))
                 .Select(s => UiText.T(s) + " " + job.States.Values.Count(v => v == s)));
             int currentIndex;
-            var stages = ConveyorPlan.BuildStages(job, out currentIndex);
+            var stages = ConveyorPlan.BuildStages(job, out currentIndex, true);
             int visibleCount;
             int clampedBrowse;
-            var windowStart = ConveyorPlan.WindowStart(stages.Count, currentIndex, browse, out visibleCount, out clampedBrowse);
+            ConveyorPlan.WindowStart(stages.Count, currentIndex, browse, out visibleCount, out clampedBrowse);
             browse = clampedBrowse;
-            conveyor.Rebuild(stages, currentIndex, windowStart, visibleCount, clock.Elapsed.TotalSeconds, job.Finished, state == "已完成");
+            conveyor.Set(stages, currentIndex, browse, job.Finished, job.Outcome == "已完成");
             lastBeltWidth = belt.ActualWidth;
             lastBeltHeight = belt.ActualHeight;
         }
 
-        private void Place(UIElement item, double left, double top)
-        {
-            Canvas.SetLeft(item, left);
-            Canvas.SetTop(item, top);
-            belt.Children.Add(item);
-        }
-
         internal void Cancelling()
         {
-            cancel.IsEnabled = false;
+            toggle.IsEnabled = cancel.IsEnabled = false;
             track.Visibility = Visibility.Hidden;
+            if (badge != null) badge.Text = UiText.T("正在取消…");
             status.Text = UiText.T("正在取消…");
             elapsed.Text = UiText.T("等待 7-Zip 结束当前步骤");
         }
 
         internal void Finish(IList<ExtractionResult> results)
         {
-            timer.Stop();
-            cancel.IsEnabled = false;
+            finishing = true;
+            toggle.IsEnabled = cancel.IsEnabled = false;
             for (int i = 0; i < jobs.Length && i < results.Count; i++)
             {
                 jobs[i].Finish(results[i]);
@@ -258,7 +293,7 @@ namespace ArcFlow.Cli
             track.UpdateLayout();
             fill.Width = ok ? track.ActualWidth : 0;
             fill.Background = Paint(ok ? "StatusOk" : "Validation");
-            conveyor.Complete(ok);
+            Tick();
         }
 
         internal void Dismiss()

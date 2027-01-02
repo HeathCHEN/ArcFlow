@@ -354,11 +354,14 @@ namespace ArcFlow.Core.Execution
                 SevenZipRunResult run;
                 try
                 {
-                    run = request.Run(request.SevenZipExe, args, () =>
+                    using (Tasks.TaskPause.Participants(1))
                     {
-                        if (request.Cancel != null && request.Cancel()) { state.Cancelled = true; return true; }
-                        return state.Stop;
-                    });
+                        run = request.Run(request.SevenZipExe, args, () =>
+                        {
+                            if (request.Cancel != null && request.Cancel()) { state.Cancelled = true; return true; }
+                            return state.Stop;
+                        });
+                    }
                 }
                 catch (Exception ex)
                 {

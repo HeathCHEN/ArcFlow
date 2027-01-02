@@ -72,6 +72,8 @@ namespace ArcFlow.Core.Preview
         public string Archive { get { return root.First; } }
         public Func<VaultUnlockRequest, VaultCredential> VaultUnlock;
         public Action<PreviewPasswordEvent> PasswordEvent;
+        public readonly Tasks.TaskPause PasswordPause = new Tasks.TaskPause();
+        public Action<bool> PasswordPauseChanged;
         public PreviewPasswordReport LastPassword { get; private set; }
 
         public PreviewEngine(ConfigSnapshot config, string password, int codePage, Func<bool> cancel,
@@ -171,6 +173,7 @@ namespace ArcFlow.Core.Preview
         public void CancelPasswords()
         {
             passwordCancelRequested = true;
+            PasswordPause.Requested = false;
         }
 
         private void RaisePassword(PreviewPasswordEvent value)
@@ -252,7 +255,8 @@ namespace ArcFlow.Core.Preview
                     report.Tried = tried.Count;
                     report.Total = Math.Max(report.Total, report.Tried);
                     var watch = Stopwatch.StartNew();
-                    Func<bool> stop = () => (cancel != null && cancel()) || passwordCancelRequested
+                    Func<bool> interrupted = () => (cancel != null && cancel()) || passwordCancelRequested;
+                    Func<bool> stop = () => PasswordPause.Check(interrupted, watch, PasswordPauseChanged)
                         || (automatic && watch.Elapsed >= Budget.PasswordTime);
                     if (stop())
                     {
@@ -266,7 +270,10 @@ namespace ArcFlow.Core.Preview
                     });
                     try
                     {
-                        if (attempt(candidate.Value, stop))
+                        var matched = attempt(candidate.Value, stop);
+                        if (PasswordPause.Check(interrupted, watch, PasswordPauseChanged))
+                            throw new OperationCanceledException();
+                        if (matched)
                         {
                             report.Outcome = "matched";
                             report.Source = candidate.Source;

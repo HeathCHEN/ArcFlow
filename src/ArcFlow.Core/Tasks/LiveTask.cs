@@ -39,6 +39,13 @@ namespace ArcFlow.Core.Tasks
 
         public void Started() { running.Set(); }
 
+        internal bool CancelRequested { get { return cancel.WaitOne(0); } }
+        internal bool PauseRequested
+        {
+            get { return pause.WaitOne(0); }
+            set { if (value) pause.Set(); else pause.Reset(); }
+        }
+
         public bool Check(Func<bool> localCancel)
         {
             while (pause.WaitOne(0))

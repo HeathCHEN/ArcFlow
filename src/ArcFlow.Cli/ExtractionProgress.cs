@@ -26,6 +26,8 @@ namespace ArcFlow.Cli
         internal int Percent = -1;
         internal string TransferDetail = "";
         private long activeFrame;
+        internal long ActiveFrame { get { return activeFrame; } }
+        internal ConveyorSlot Slot;
         private string fallbackStage = "";
         private bool extracting;
 
@@ -68,6 +70,7 @@ namespace ArcFlow.Cli
         internal string Outcome;
         internal sealed class StationRecord
         {
+            internal ConveyorSlot Slot;
             internal string Name;
             internal string State;
             internal string StepId = "";
@@ -82,14 +85,14 @@ namespace ArcFlow.Cli
         private long stationFrameId;
         private int stationDepth;
 
-        private void Advance(string title, string stepId = "", long frameId = -1, int depth = -1)
+        private void Advance(string title, string stepId = "", long frameId = -1, int depth = -1, bool exit = false)
         {
             if (Station != "")
             {
                 var state = States[Current];
                 History.Add(new StationRecord
                 {
-                    Name = Station, StepId = stationStepId, FrameId = stationFrameId, FrameDepth = stationDepth,
+                    Slot = Slot, Name = Station, StepId = stationStepId, FrameId = stationFrameId, FrameDepth = stationDepth,
                     State = state == "执行中" || state == "回溯中" ? "已完成" : state
                 });
                 if (History.Count > 64) History.RemoveAt(0);
@@ -98,6 +101,8 @@ namespace ArcFlow.Cli
             stationStepId = stepId ?? "";
             if (frameId >= 0) stationFrameId = frameId;
             if (depth >= 0) stationDepth = depth;
+            if (Position != 0) Slot = Slot.Next(stationFrameId, stationDepth, exit);
+            else Slot = new ConveyorSlot { Frame = stationFrameId, Nested = stationDepth > 0 };
             Position++;
         }
 
@@ -111,7 +116,6 @@ namespace ArcFlow.Cli
         internal void Apply(PipelineProgress p)
         {
             if (Finished) return;
-            Finalizing = p.Finalizing;
             if (p.EventName == "frame-steps")
             {
                 var state = p.Depth == 0 ? root : new Dictionary<string, string>(root);
@@ -144,7 +148,9 @@ namespace ArcFlow.Cli
                 case "step-up-start":
                     InsideEngine = false;
                     activeFrame = p.FrameId;
-                    Advance(FlowDisplay.StepTitle(id), id, p.FrameId, p.Depth);
+                    Finalizing = p.Finalizing;
+                    Advance(id == "nested-mark" && p.EventName == "step-down-start" ? "进入嵌套帧"
+                        : id == "nested-mark" ? "压出嵌套帧" : FlowDisplay.StepTitle(id), id, p.FrameId, p.Depth, id == "nested-mark" && p.EventName == "step-up-start");
                     States = active;
                     FileName = p.FrameLabel;
                     Depth = p.Depth;

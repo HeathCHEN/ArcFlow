@@ -122,10 +122,14 @@ namespace ArcFlow.Cli
         private readonly Func<string> currentSource;
         private ProgressWindow progressForm;
         private volatile bool cancelled;
+        private TaskPause pause;
+        private IDisposable pauseScope;
+        private readonly Func<bool> stopping;
         private bool active;
 
-        public WatchUi(Control ui, Func<ConfigSnapshot> configSource, Func<string> currentSource)
+        public WatchUi(Control ui, Func<ConfigSnapshot> configSource, Func<string> currentSource, Func<bool> stopping)
         {
+            this.stopping = stopping;
             this.ui = ui;
             this.configSource = configSource;
             try { initialConfig = configSource == null ? null : configSource(); } catch { initialConfig = null; }
@@ -146,7 +150,7 @@ namespace ArcFlow.Cli
             }
         }
 
-        public bool IsCancelled() { return cancelled; }
+        public bool IsCancelled() { return pause == null ? cancelled : pause.Check(() => cancelled || stopping()); }
 
         private bool OnUi(Action action)
         {
@@ -174,11 +178,15 @@ namespace ArcFlow.Cli
         public void Begin()
         {
             cancelled = false;
+            pause = new TaskPause();
+            pauseScope = pause.Bind();
             OnUi(() => { active = true; });
         }
 
         public void End()
         {
+            if (pauseScope != null) pauseScope.Dispose();
+            pauseScope = null;
             OnUi(() =>
             {
                 active = false;
@@ -198,7 +206,7 @@ namespace ArcFlow.Cli
                 {
                     cancelled = true;
                     progressForm.Cancelling();
-                }, spec);
+                }, pause, spec);
                 System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(progressForm);
                 progressForm.Show();
             }

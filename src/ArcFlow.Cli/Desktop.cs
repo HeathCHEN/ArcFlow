@@ -345,7 +345,7 @@ namespace ArcFlow.Cli
             var poll = new Timer { Interval = 350 };
             var ui = new Control();
             ui.CreateControl();
-            var watchUi = new WatchUi(ui, () => host.CurrentConfig, () => host.CurrentSource);
+            var watchUi = new WatchUi(ui, () => host.CurrentConfig, () => host.CurrentSource, () => !host.IsRunning);
             host.InteractiveProgress = watchUi.Progress;
             host.PasswordPrompt = watchUi.PromptPassword;
             host.VaultUnlock = watchUi.UnlockVault;

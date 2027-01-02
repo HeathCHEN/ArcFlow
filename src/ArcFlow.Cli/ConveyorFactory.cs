@@ -6,509 +6,434 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using ArcFlow.Core;
-using ArcFlow.Core.Flow;
 
 namespace ArcFlow.Cli
 {
     internal sealed class ConveyorStage
     {
-        internal string Name = "";
-        internal string State = "";
-        internal string StepId = "";
+        internal string Name = "", State = "", StepId = "";
         internal bool Current;
+        internal ConveyorSlot Slot;
     }
 
-    // Pure stage projection shared by the progress window and host tests:
-    // completed history -> current station -> pending steps, with a sliding
-    // window that auto-follows the current station and supports wheel browsing.
-    internal static class ConveyorPlan
-    {
-        internal const int Radius = 5;
-
-        internal static List<ConveyorStage> BuildStages(ExtractionProgress job, out int currentIndex)
-        {
-            var list = new List<ConveyorStage>();
-            currentIndex = -1;
-            if (job == null) return list;
-            foreach (var record in job.History)
-            {
-                if (record.FrameDepth != job.Depth) continue;
-                list.Add(new ConveyorStage { Name = record.Name ?? "", State = record.State ?? "", StepId = record.StepId ?? "" });
-            }
-            var steps = job.Spec.Frames.SelectMany(f => f.Steps).ToList();
-            var active = steps.FirstOrDefault(s => s.Id == job.Current);
-            var state = active == null ? (job.Finished ? job.Outcome : "待执行") : job.States[active.Id];
-            var name = job.Station == "" ? UiText.T(job.Finished ? job.Outcome : "正在准备…") : job.Station;
-            currentIndex = list.Count;
-            list.Add(new ConveyorStage { Name = name, State = state, StepId = job.Current, Current = true });
-            var frameSteps = (job.Finalizing && job.Spec.Frames.Count > 1 ? job.Spec.Frames[1] : job.Spec.Frames[0]).Steps;
-            var pending = frameSteps.Where(s => job.States.ContainsKey(s.Id) && job.States[s.Id] == "待执行").ToList();
-            if (active != null && job.InsideEngine && state == "执行中")
-            {
-                var activeName = UiText.T(FlowDisplay.StepTitle(active.Id));
-                if (!String.Equals(activeName, name, StringComparison.Ordinal)) pending.Insert(0, active);
-            }
-            foreach (var step in pending)
-                list.Add(new ConveyorStage { Name = UiText.T(FlowDisplay.StepTitle(step.Id)), State = job.States[step.Id], StepId = step.Id });
-            return list;
-        }
-
-        internal static int WindowStart(int total, int currentIndex, int browse, out int visibleCount, out int clampedBrowse)
-        {
-            visibleCount = 0;
-            clampedBrowse = 0;
-            if (total <= 0 || currentIndex < 0) return 0;
-            var center = currentIndex + browse;
-            if (center < 0) center = 0;
-            if (center >= total) center = total - 1;
-            var start = Math.Max(0, center - Radius);
-            var end = Math.Min(total, center + Radius + 1);
-            visibleCount = end - start;
-            clampedBrowse = center - currentIndex;
-            return start;
-        }
-    }
-
+    // Retain the rails, cargo and machines across updates. Only the visible
+    // neighborhood is materialized. Camera and cargo sample the same route.
     internal sealed class ConveyorFactory
     {
-        private sealed class StationVisual
+        private sealed class Machine
         {
             internal ConveyorStage Stage;
-            internal Canvas Root;
+            internal bool Finished;
+            internal Canvas Face;
             internal TextBlock Label;
-            internal Ellipse Halo;
-            internal Ellipse Light;
-            internal Grid MeterHost;
-            internal Border MeterFill;
-            internal RotateTransform Spin;
-            internal double MeterWidth = 24;
-            internal double X, Y;
-            internal int Slot;
+            internal RotateTransform Wheel;
+            internal Border Meter;
         }
 
-        private readonly Canvas canvas;
-        private readonly Brush ink, muted, line, card, controlFill, controlFillHover;
-        private readonly Brush iconAccent, stageOk, stageGroup, stageCancel, statusOk, validation, subtleHover;
-        private readonly ContentControl product;
-        private readonly TextBlock productAnchor;
-        private readonly List<StationVisual> stations = new List<StationVisual>();
-        private readonly List<RotateTransform> idleSpins = new List<RotateTransform>();
+        private readonly Canvas scene, world = new Canvas();
+        private readonly TranslateTransform camera = new TranslateTransform();
+        private readonly TranslateTransform cargo = new TranslateTransform();
+        private readonly Brush ink, muted, line, card, accent, ok, error, track, metal;
+        private readonly bool compact;
+        private readonly Dictionary<int, Machine> machines = new Dictionary<int, Machine>();
+        private readonly Dictionary<int, ConveyorSlot> rows = new Dictionary<int, ConveyorSlot>();
+        private readonly List<Path> treads = new List<Path>();
+        private readonly Canvas rails = new Canvas();
+        private readonly Canvas input, output;
+        private readonly Canvas parcel;
+        private readonly HashSet<int> visible = new HashSet<int>();
+        private readonly List<int> expired = new List<int>();
+        private readonly TranslateTransform chain = new TranslateTransform();
         private ConveyorPath path;
-        private Path beltBase, beltSurface, beltTread, beltProgress;
-        private StationVisual currentStation;
-        private int currentSlotIndex = -1;
-        private double productDistance;
-        private double moveFrom, moveTo, moveStart, moveDuration;
-        private double lastTargetDistance = double.NaN;
-        private double lastProgressGeometryDistance = -1;
-        private double lastWidth = -1;
-        private double lastFrameTime;
-        private int lastWindowStart = -1;
-        private bool moving, finished, currentSucceeded;
+        private IList<ConveyorStage> stages;
+        private int current, browse;
+        private double distance, lastTime, phase, focus;
+        private string railKey;
+        private bool finished, deliver;
 
-        internal ConveyorFactory(Canvas canvas, Func<string, Brush> paint)
+        internal bool Settled { get; private set; }
+        internal double Distance { get { return distance; } }
+        internal double CameraY { get { return camera.Y; } }
+        internal double TreadOffset { get { return phase; } }
+
+        internal ConveyorFactory(Canvas canvas, Func<string, Brush> paint, bool compact = false)
         {
-            this.canvas = canvas;
+            this.compact = compact;
+            scene = canvas;
+            scene.ClipToBounds = true;
+            scene.Children.Add(world);
+            world.RenderTransform = camera;
             ink = paint("Ink");
             muted = paint("Muted");
             line = paint("Line");
-            card = paint("Card");
-            controlFill = paint("ControlFill");
-            controlFillHover = paint("ControlFillHover");
-            iconAccent = paint("IconAccent");
-            stageOk = paint("StageOk");
-            stageGroup = paint("StageGroup");
-            stageCancel = paint("StageCancel");
-            statusOk = paint("StatusOk");
-            validation = paint("Validation");
-            subtleHover = paint("SubtleHover");
-            product = CreateProduct();
-            productAnchor = new TextBlock { Width = 26, Height = 18, Text = " ", IsHitTestVisible = false };
-            AutomationProperties.SetAutomationId(productAnchor, "ConveyorProduct");
-            AutomationProperties.SetName(productAnchor, "ConveyorProduct");
-            Canvas.SetZIndex(productAnchor, 101);
+            card = paint("DialogSurface");
+            accent = paint("IconAccent");
+            ok = paint("StatusOk");
+            error = paint("Validation");
+            track = paint("StageTrack");
+            metal = paint("StageGroup");
+            world.Children.Add(rails);
+            input = Port(false);
+            output = Port(true);
+            world.Children.Add(input);
+            world.Children.Add(output);
+            parcel = Package();
+            parcel.RenderTransform = cargo;
+            Canvas.SetZIndex(parcel, 20);
+            world.Children.Add(parcel);
+            var pin = new Ellipse { Width = 4, Height = 4, Fill = muted, RenderTransform = chain };
+            world.Children.Add(pin);
         }
 
-        private ContentControl CreateProduct()
+        private static void Place(Canvas host, UIElement item, double x, double y)
         {
-            var item = new Canvas { Width = 26, Height = 18 };
-            var shadow = new Ellipse { Width = 20, Height = 5, Fill = ink, Opacity = 0.16 };
-            Canvas.SetLeft(shadow, 3);
-            Canvas.SetTop(shadow, 12);
-            item.Children.Add(shadow);
-            var box = new Border
-            {
-                Width = 20, Height = 14, CornerRadius = new CornerRadius(3),
-                Background = stageOk, BorderBrush = ink, BorderThickness = new Thickness(1)
-            };
-            Canvas.SetLeft(box, 3);
-            Canvas.SetTop(box, 2);
-            item.Children.Add(box);
-            var tape = new Border { Width = 4, Height = 14, Background = card, Opacity = 0.8 };
-            Canvas.SetLeft(tape, 11);
-            Canvas.SetTop(tape, 2);
-            item.Children.Add(tape);
-            var label = new Border { Width = 9, Height = 3, CornerRadius = new CornerRadius(1), Background = card, Opacity = 0.9 };
-            Canvas.SetLeft(label, 5);
-            Canvas.SetTop(label, 10);
-            item.Children.Add(label);
-            var arrow = new Path
-            {
-                Data = Geometry.Parse("M0,0 L3.6,3 L0,6"), Stroke = ink, StrokeThickness = 1.2,
-                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-                Opacity = 0.65
-            };
-            Canvas.SetLeft(arrow, 17);
-            Canvas.SetTop(arrow, 6);
-            item.Children.Add(arrow);
-            var host = new ContentControl
-            {
-                Width = 26, Height = 18, Content = item, IsTabStop = false, Focusable = false,
-                IsHitTestVisible = false
-            };
-            Canvas.SetZIndex(host, 100);
-            return host;
+            Canvas.SetLeft(item, x);
+            Canvas.SetTop(item, y);
+            host.Children.Add(item);
         }
 
-        private Brush StatePaint(string state)
+        private static TextBlock Anchor(string id, double width, double height)
         {
-            if (state == "失败" || state == "已取消") return validation;
-            if (state == "已完成") return statusOk;
-            if (state == "执行中" || state == "回溯中") return iconAccent;
-            if (state == "待执行") return stageGroup;
-            if (state == "未启用") return line;
-            return stageCancel;
+            var text = new TextBlock { Text = " ", Width = width, Height = height, IsHitTestVisible = false };
+            AutomationProperties.SetAutomationId(text, id);
+            AutomationProperties.SetName(text, id);
+            return text;
         }
 
-        internal void Rebuild(IList<ConveyorStage> stages, int currentIndex, int windowStart, int visibleCount, double time, bool done, bool ok)
+        private static Brush ColorBrush(string hex)
         {
-            finished = done;
-            currentSucceeded = ok;
-            var width = canvas.ActualWidth > 0.5 ? canvas.ActualWidth : 616;
-            var widthChanged = Math.Abs(width - lastWidth) > 0.5;
-            lastWidth = width;
-            if (path == null || widthChanged) path = new ConveyorPath(width);
-            canvas.Children.Clear();
-            stations.Clear();
-            idleSpins.Clear();
-            currentStation = null;
-            currentSlotIndex = -1;
-            var snap = widthChanged || windowStart != lastWindowStart || double.IsNaN(lastTargetDistance);
-            lastWindowStart = windowStart;
+            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            brush.Freeze();
+            return brush;
+        }
 
-            var geometry = path.BuildGeometry();
-            beltBase = new Path
-            {
-                Data = geometry, Stroke = line, StrokeThickness = 12,
-                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            canvas.Children.Add(beltBase);
-            beltSurface = new Path
-            {
-                Data = geometry, Stroke = stageGroup, StrokeThickness = 8, Opacity = 0.85,
-                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            canvas.Children.Add(beltSurface);
-            beltProgress = new Path
-            {
-                Data = null, Stroke = iconAccent, StrokeThickness = 4, Opacity = 0.92,
-                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            canvas.Children.Add(beltProgress);
-            beltTread = new Path
-            {
-                Data = geometry, Stroke = ink, StrokeThickness = 2, Opacity = 0.34,
-                StrokeDashArray = new DoubleCollection { 3, 5 },
-                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            canvas.Children.Add(beltTread);
-            DrawFactoryDecor();
+        private static Path Plate(string geometry, Brush fill, Brush stroke)
+        {
+            var shape = PathShape(geometry, stroke);
+            shape.Fill = fill;
+            return shape;
+        }
 
-            var visible = 0;
-            if (stages != null)
-                visible = Math.Min(Math.Min(visibleCount, ConveyorPath.Capacity), Math.Max(0, stages.Count - windowStart));
-            for (var offset = 0; offset < visible; offset++)
+        private Canvas Package()
+        {
+            var c = new Canvas { Width = 26, Height = 24, IsHitTestVisible = false };
+            var edge = ColorBrush("#724623");
+            c.Children.Add(Plate("M1,5 L16,5 25,1 25,18 16,23 1,23 Z", ColorBrush("#D88B42"), edge));
+            c.Children.Add(Plate("M1,5 L16,5 16,23 1,23 Z", ColorBrush("#F6BD70"), edge));
+            c.Children.Add(Plate("M1,5 L10,1 25,1 16,5 Z", ColorBrush("#FFE2A1"), edge));
+            c.Children.Add(Plate("M6,5 L15,1 20,1 11,5 11,11 8.5,10 6,11 Z", ColorBrush("#FFF2CB"), null));
+            c.Children.Add(Plate("M3,15 H11 V20 H3 Z", Brushes.White, null));
+            c.Children.Add(PathShape("M5,16 V19 M7,16 V18 M9,16 V19 M19,10 L22,8 M19,13 L22,11", edge));
+            c.Children.Add(Anchor("ConveyorProduct", 26, 24));
+            return c;
+        }
+
+        private Canvas Port(bool exit)
+        {
+            var c = new Canvas { Width = 42, Height = 42 };
+            var flange = new Border { Width = 13, Height = 13, CornerRadius = new CornerRadius(2),
+                BorderThickness = new Thickness(1), BorderBrush = muted, Background = metal };
+            Place(c, flange, exit ? -1 : 33, 23.5);
+            Place(c, new Ellipse { Width = 6, Height = 6, Stroke = muted, Fill = card }, exit ? 2 : 37, 27);
+            if (exit)
             {
-                var stage = stages[windowStart + offset];
-                var point = path.SlotPoint(offset);
-                var visual = BuildStation(stage, offset, point, currentIndex == windowStart + offset);
-                stations.Add(visual);
-                if (stage.Current)
-                {
-                    currentStation = visual;
-                    currentSlotIndex = offset;
-                }
-                canvas.Children.Add(visual.Root);
-                canvas.Children.Add(visual.Label);
-            }
-            DrawIdleSlots(visible);
-            canvas.Children.Add(product);
-            canvas.Children.Add(productAnchor);
-            lastProgressGeometryDistance = -1;
-            var target = currentSlotIndex >= 0 ? path.SlotDistance(currentSlotIndex) : double.NaN;
-            if (double.IsNaN(target))
-            {
-                productVisibility(false);
-                moving = false;
-                lastTargetDistance = double.NaN;
-                return;
-            }
-            productVisibility(true);
-            if (snap)
-            {
-                productDistance = target;
-                moveFrom = target;
-                moveTo = target;
-                moving = false;
-            }
-            else if (Math.Abs(target - lastTargetDistance) > 0.5)
-            {
-                moveFrom = productDistance;
-                moveTo = target;
-                moveStart = time;
-                var delta = Math.Abs(moveTo - moveFrom);
-                moveDuration = Math.Max(0.34, Math.Min(0.85, delta / 520.0 + 0.28));
-                moving = true;
+                c.Children.Add(Plate("M2,27 H12 L17,32 H32 L36,21 H41 L36,39 H10 Z", track, muted));
+                c.Children.Add(Plate("M6,29 L11,35 H35 L34,38 H11 Z", metal, null));
+                c.Children.Add(PathShape("M14,16 H28 M23,11 L28,16 23,21", accent));
+                c.Children.Add(LineShape(18, 35, 28, 35, muted));
             }
             else
             {
-                moveTo = target;
+                c.Children.Add(Plate("M3,5 H35 L28,20 V28 H34 V33 H21 L14,24 Z", track, muted));
+                c.Children.Add(Plate("M2,3 H36 V8 H2 Z M15,22 H28 V26 H17 Z", metal, muted));
+                c.Children.Add(PathShape("M19,11 V18 M15,15 L19,19 23,15 M31,18 H40 M37,15 L40,18 37,21", accent));
+                c.Children.Add(PathShape("M8,16 V39 H34 M10,33 H17 M11,30 V38", muted));
             }
-            lastTargetDistance = target;
-            UpdateProduct(time);
+            c.Children.Add(Anchor(exit ? "ConveyorOutlet" : "ConveyorInlet", 42, 42));
+            return c;
         }
 
-        private void productVisibility(bool visible)
+        private Machine BuildStation(ConveyorStage stage, int id)
         {
-            product.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
-            if (productAnchor != null) productAnchor.Visibility = product.Visibility;
-            if (!visible && beltProgress != null)
+            bool active = stage.Current && !finished;
+            bool done = stage.State == "已完成" || stage.State == "等待回溯";
+            bool failed = stage.State == "失败" || stage.State == "已取消";
+            var color = failed ? error : active ? accent : done ? ok : muted;
+            var item = new Machine { Stage = stage, Finished = finished };
+            var root = item.Face = new Canvas { Width = 66, Height = 78 };
+            var face = new Border { Width = 66, Height = 26, Background = active ? accent : track,
+                BorderBrush = active || done || failed ? color : line, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5) };
+            Place(root, face, 0, 0);
+            var front = active ? card : color;
+            var icon = BuildMachineIcon(stage, front);
+            icon.RenderTransform = new ScaleTransform(1.15, 1.15);
+            Place(root, icon, 8, 6);
+            Place(root, Anchor("MachineIcon" + id, 17, 15), 8, 6);
+            if (active)
             {
-                beltProgress.Data = null;
-                lastProgressGeometryDistance = -1;
+                var gear = BuildGear(front);
+                gear.Fill = null;
+                gear.RenderTransformOrigin = new Point(0.5, 0.5);
+                gear.RenderTransform = item.Wheel = new RotateTransform();
+                Place(root, gear, 47, 7);
+                Place(root, new Border { Width = 15, Height = 3, CornerRadius = new CornerRadius(1.5),
+                    Background = front, Opacity = 0.3 }, 28, 12);
+                item.Meter = new Border { Height = 3, Background = front, CornerRadius = new CornerRadius(1.5) };
+                Place(root, item.Meter, 28, 12);
             }
-        }
-
-        private void DrawIdleSlots(int fromSlot)
-        {
-            for (var slot = fromSlot; slot < ConveyorPath.Capacity; slot++)
+            else
             {
-                var point = path.SlotPoint(slot);
-                var decor = new Canvas { Width = 56, Height = 26, Opacity = 0.42, IsHitTestVisible = false };
-                Canvas.SetLeft(decor, point.X - 28);
-                Canvas.SetTop(decor, point.Y - 36);
-                var variant = slot % 4;
-                if (variant == 0)
+                for (int i = 0; i < 3; i++)
+                    Place(root, new Border { Width = 2, Height = 7, Background = color, Opacity = 0.45 }, 29 + i * 4, 10);
+                if (done || failed)
                 {
-                    var crate = new Border
-                    {
-                        Width = 14, Height = 10, CornerRadius = new CornerRadius(2),
-                        BorderBrush = stageGroup, BorderThickness = new Thickness(1.1), Background = controlFill
-                    };
-                    Canvas.SetLeft(crate, 21);
-                    Canvas.SetTop(crate, 8);
-                    decor.Children.Add(crate);
-                    decor.Children.Add(LineShape(27, 8, 27, 18, stageGroup));
-                }
-                else if (variant == 1)
-                {
-                    var gear = BuildGear(stageGroup);
-                    var spin = new RotateTransform(0);
-                    gear.RenderTransformOrigin = new Point(0.5, 0.5);
-                    gear.RenderTransform = spin;
-                    idleSpins.Add(spin);
-                    Canvas.SetLeft(gear, 22);
-                    Canvas.SetTop(gear, 5);
-                    decor.Children.Add(gear);
-                }
-                else if (variant == 2)
-                {
-                    var robot = BuildMachineIcon(new ConveyorStage { Name = "robot" }, stageGroup);
-                    Canvas.SetLeft(robot, 21);
-                    Canvas.SetTop(robot, 8);
-                    decor.Children.Add(robot);
+                    Place(root, new Ellipse { Width = 14, Height = 14, Fill = color }, 46, 6);
+                    Place(root, PathShape(failed ? "M4,4 L10,10 M4,10 L10,4" : "M3,7 L6,10 11,4.5", card), 46, 6);
+                    Place(root, Anchor("StationBadge" + id, 14, 14), 46, 6);
                 }
                 else
+                    Place(root, new Ellipse { Width = 6, Height = 6, Fill = metal }, 50, 10);
+            }
+            foreach (int x in new[] { 5, 57 })
+                Place(root, new Border { Width = 4, Height = 16, Background = active ? accent : metal }, x, 26);
+            var label = item.Label = new TextBlock { Text = stage.Name, ToolTip = stage.Name, Foreground = active ? accent : done ? ink : muted,
+                FontSize = 11.5, FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                Width = path.Pitch - 5, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = compact ? TextWrapping.NoWrap : TextWrapping.Wrap, MaxHeight = 32 };
+            AutomationProperties.SetName(label, stage.Name);
+            AutomationProperties.SetAutomationId(label, stage.Current ? "CurrentStation" : "Station" + id);
+            Place(root, label, 33 - label.Width / 2, 58);
+            return item;
+        }
+
+        // Each lane and bend is retained until the visible set changes. Moving
+        // dash offset animates the chain plates without rebuilding geometry.
+        private void Rail(int level, bool bend, bool up, bool nested)
+        {
+            var y = ConveyorPath.TopY + level * ConveyorPath.RowGap;
+            bool right = (level & 1) == 0;
+            var end = right ? path.Right : path.Left;
+            var g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(new Point(bend ? end : path.Width - end, y), false, false);
+                if (!bend) c.LineTo(new Point(end, y), true, false);
+                else c.ArcTo(new Point(end, y + (up ? -1 : 1) * ConveyorPath.RowGap),
+                    new Size(ConveyorPath.Radius, ConveyorPath.Radius), 0, false,
+                    right != up ? SweepDirection.Clockwise : SweepDirection.Counterclockwise, true, false);
+            }
+            g.Freeze();
+            var edge = nested ? accent : muted;
+            rails.Children.Add(new Path { Data = g, Stroke = edge, StrokeThickness = 14, Opacity = 0.85 });
+            rails.Children.Add(new Path { Data = g, Stroke = track, StrokeThickness = 11 });
+            var tread = new Path { Data = g, Stroke = nested ? accent : metal, StrokeThickness = 8,
+                StrokeDashArray = new DoubleCollection { 1.25, 0.5 }, Opacity = nested ? 0.72 : 1 };
+            rails.Children.Add(tread);
+            treads.Add(tread);
+            if (bend) return;
+            // Registration marks and axle pins on the straight runs.
+            for (int i = 0; i < ConveyorPath.Columns - 1; i++)
+            {
+                double x = path.Left + (i + 1) * path.Pitch;
+                Place(rails, PathShape(right ? "M0,0 L3,3 0,6" : "M3,0 L0,3 3,6", edge), x - 1.5, y - 3);
+            }
+        }
+
+        internal void Set(IList<ConveyorStage> list, int index, int offset, bool done, bool success)
+        {
+            stages = list;
+            current = index;
+            browse = offset;
+            finished = done;
+            deliver = done && success;
+            Settled = false;
+            rows.Clear();
+            foreach (var s in stages)
+            {
+                var slot = s.Slot;
+                rows[slot.Row] = slot;
+                if (slot.Nested && !slot.Lower)
                 {
-                    var a = new Border { Width = 11, Height = 6, CornerRadius = new CornerRadius(1.5), BorderBrush = stageGroup, BorderThickness = new Thickness(1.1) };
-                    Canvas.SetLeft(a, 18); Canvas.SetTop(a, 12);
-                    var b = new Border { Width = 11, Height = 6, CornerRadius = new CornerRadius(1.5), BorderBrush = stageGroup, BorderThickness = new Thickness(1.1) };
-                    Canvas.SetLeft(b, 27); Canvas.SetTop(b, 7);
-                    decor.Children.Add(a); decor.Children.Add(b);
+                    slot.Row++;
+                    slot.Level++;
+                    slot.Lower = true;
+                    rows[slot.Row] = slot;
                 }
-                canvas.Children.Add(decor);
             }
         }
 
-        private void DrawFactoryDecor()
+        private ConveyorSlot Row(int row)
         {
-            // Input feeder near the start of the first lane.
-            var feeder = new Canvas { Width = 28, Height = 18 };
-            var hopper = new Path
-            {
-                Data = Geometry.Parse("M2,1 L24,1 L19,10 L7,10 Z"), Fill = subtleHover,
-                Stroke = muted, StrokeThickness = 1.2, StrokeLineJoin = PenLineJoin.Round
-            };
-            feeder.Children.Add(hopper);
-            var feedBox = new Border { Width = 9, Height = 6, CornerRadius = new CornerRadius(1.5), Background = stageOk, BorderBrush = ink, BorderThickness = new Thickness(0.8) };
-            Canvas.SetLeft(feedBox, 9);
-            Canvas.SetTop(feedBox, 3);
-            feeder.Children.Add(feedBox);
-            var feedArrow = new Path
-            {
-                Data = Geometry.Parse("M0,4 L6,4 M3.5,1.5 L6,4 L3.5,6.5"), Stroke = muted,
-                StrokeThickness = 1.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            Canvas.SetLeft(feedArrow, 21);
-            Canvas.SetTop(feedArrow, 10);
-            feeder.Children.Add(feedArrow);
-            Canvas.SetLeft(feeder, Math.Max(6, path.Left - 38));
-            Canvas.SetTop(feeder, path.LaneY(0) - 22);
-            canvas.Children.Add(feeder);
-
-            // Output bin at the end of the last lane.
-            var output = new Canvas { Width = 28, Height = 18 };
-            var tray = new Path
-            {
-                Data = Geometry.Parse("M3,6 L25,6 L22,16 L6,16 Z"), Fill = subtleHover,
-                Stroke = muted, StrokeThickness = 1.2, StrokeLineJoin = PenLineJoin.Round
-            };
-            output.Children.Add(tray);
-            var line1 = new Line { X1 = 8, Y1 = 10, X2 = 20, Y2 = 10, Stroke = muted, StrokeThickness = 1.1, Opacity = 0.75 };
-            var line2 = new Line { X1 = 9, Y1 = 13, X2 = 19, Y2 = 13, Stroke = muted, StrokeThickness = 1.1, Opacity = 0.55 };
-            output.Children.Add(line1);
-            output.Children.Add(line2);
-            var done = new Ellipse { Width = 8, Height = 8, Fill = card, Stroke = statusOk, StrokeThickness = 1.2 };
-            Canvas.SetLeft(done, 17);
-            Canvas.SetTop(done, 0);
-            output.Children.Add(done);
-            var tick = new TextBlock { Text = "✓", FontSize = 6.5, FontWeight = FontWeights.Bold, Foreground = statusOk };
-            Canvas.SetLeft(tick, 18.5);
-            Canvas.SetTop(tick, -0.5);
-            output.Children.Add(tick);
-            Canvas.SetLeft(output, Math.Min(path.Width - 34, path.Right + 10));
-            Canvas.SetTop(output, path.HorizontalEndY - 9);
-            canvas.Children.Add(output);
+            ConveyorSlot slot;
+            if (rows.TryGetValue(row, out slot)) return slot;
+            return new ConveyorSlot { Level = row, Row = row };
         }
 
-        private StationVisual BuildStation(ConveyorStage stage, int slot, ConveyorPoint point, bool isCurrent)
+        private ConveyorPoint Sample(double d)
         {
-            var state = stage.State ?? "";
-            var completed = state == "已完成";
-            var failed = state == "失败" || state == "已取消";
-            var color = StatePaint(state);
-            if (isCurrent && state == "执行中") color = iconAccent;
-            var root = new Canvas { Width = 58, Height = 34 };
-            // Place station body cleanly above the belt (belt top is point.Y - 6; box bottom is point.Y - 10).
-            Canvas.SetLeft(root, point.X - 29);
-            Canvas.SetTop(root, point.Y - 38);
+            int row = (int)Math.Floor(d / path.Stride);
+            var slot = Row(row);
+            ConveyorSlot next;
+            bool up = slot.Lower && rows.TryGetValue(row + 1, out next) && next.Level < slot.Level;
+            return path.PointAt(d, slot.Level, up);
+        }
 
-            var stem = new Border { Width = 2, Height = 5, Background = color, Opacity = 0.55, IsHitTestVisible = false };
-            Canvas.SetLeft(stem, 28);
-            Canvas.SetTop(stem, 28);
-            root.Children.Add(stem);
-
-            var halo = new Ellipse
+        private void LayoutRails(int row, int endRow)
+        {
+            var first = Math.Max(0, row - 3);
+            var last = Math.Min(endRow, row + 3);
+            var key = first + "/" + last + "/" + endRow + "/" + Row(row).Level + "/" + Row(last).Nested;
+            if (key == railKey) return;
+            railKey = key;
+            rails.Children.Clear();
+            treads.Clear();
+            var levels = new HashSet<int>();
+            for (int i = first; i <= last; i++)
             {
-                Width = 54, Height = 32, Fill = color, Opacity = isCurrent ? 0.16 : 0,
-                Visibility = isCurrent ? Visibility.Visible : Visibility.Collapsed, IsHitTestVisible = false
-            };
-            Canvas.SetLeft(halo, 2);
-            Canvas.SetTop(halo, 0);
-            root.Children.Add(halo);
+                var slot = Row(i);
+                if (!levels.Add(slot.Level)) continue;
+                Rail(slot.Level, false, false, slot.Nested);
+                if (slot.Lower) Rail(slot.Level, true, true, true);
+                if (slot.Level < Row(endRow).Level && (!slot.Lower || rows.Values.Any(r => r.Level == slot.Level + 1)))
+                    Rail(slot.Level, true, false, slot.Nested && !slot.Lower);
+            }
+            input.Visibility = first == 0 ? Visibility.Visible : Visibility.Hidden;
+            Canvas.SetLeft(input, path.Left - 45);
+            Canvas.SetTop(input, ConveyorPath.TopY - 30);
+            var tail = Row(endRow);
+            output.Visibility = last == endRow && !tail.Nested ? Visibility.Visible : Visibility.Hidden;
+            bool left = (tail.Level & 1) == 1;
+            output.RenderTransform = new ScaleTransform(left ? -1 : 1, 1, 21, 21);
+            Canvas.SetLeft(output, left ? path.Left - 43 : path.Right + 1);
+            Canvas.SetTop(output, ConveyorPath.TopY + tail.Level * ConveyorPath.RowGap - 30);
+        }
 
-            var body = new Border
+        private void LayoutStations(double center, double fraction)
+        {
+            visible.Clear();
+            int nearest = current + browse;
+            while (nearest > 0 && path.Distance(stages[nearest].Slot) > center) nearest--;
+            while (nearest + 1 < stages.Count && path.Distance(stages[nearest].Slot)
+                + path.Distance(stages[nearest + 1].Slot) < 2 * center) nearest++;
+            for (int i = Math.Max(0, nearest - 5); i <= Math.Min(stages.Count - 1, nearest + 5); i++)
             {
-                Width = 46, Height = 22, CornerRadius = new CornerRadius(6),
-                Background = isCurrent ? controlFillHover : controlFill,
-                BorderBrush = color, BorderThickness = new Thickness(isCurrent ? 2 : 1.2)
-            };
-            if (completed) body.Opacity = 0.92;
-            else if (state == "待执行") body.Opacity = 0.80;
-            Canvas.SetLeft(body, 6);
-            Canvas.SetTop(body, 6);
-            root.Children.Add(body);
-
-            var iconColor = isCurrent ? iconAccent : (completed ? statusOk : (failed ? validation : muted));
-            var icon = BuildMachineIcon(stage, iconColor);
-            Canvas.SetLeft(icon, 12);
-            Canvas.SetTop(icon, 11);
-            root.Children.Add(icon);
-
-            var meterHost = new Grid { Width = 24, Height = 3, Background = line, ClipToBounds = true, Visibility = Visibility.Collapsed };
-            var meterFill = new Border { Background = isCurrent ? iconAccent : color, HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
-            meterHost.Children.Add(meterFill);
-            Canvas.SetLeft(meterHost, 20);
-            Canvas.SetTop(meterHost, 22);
-            root.Children.Add(meterHost);
-
-            var light = new Ellipse { Width = 5, Height = 5, Fill = color };
-            Canvas.SetLeft(light, 42);
-            Canvas.SetTop(light, 9);
-            root.Children.Add(light);
-
-            RotateTransform spin = null;
-            if (completed)
-            {
-                var badge = new Border
+                var stage = stages[i];
+                var slot = stage.Slot;
+                var d = path.Distance(slot);
+                var point = Sample(d);
+                var y = point.Y + camera.Y;
+                if (y < -28 || y > scene.Height + 52) continue;
+                double gap = Math.Abs(center - d);
+                // The same physical socket can be reused on a later lap.
+                // Retire its previous occupant before revealing the next.
+                double alpha = 1;
+                if (slot.Nested)
                 {
-                    Width = 15, Height = 15, CornerRadius = new CornerRadius(8),
-                    Background = card, BorderBrush = statusOk, BorderThickness = new Thickness(1.3)
-                };
-                badge.Child = new TextBlock
+                    var other = d < center ? i + 2 * ConveyorPath.Columns : i - 2 * ConveyorPath.Columns;
+                    if (other >= 0 && other < stages.Count && stages[other].Slot.Level == slot.Level)
+                        alpha = Math.Min(1, (path.Stride - gap) / 60);
+                }
+                if (alpha <= 0) continue;
+                int id = slot.Row * ConveyorPath.Columns + slot.Column;
+                visible.Add(id);
+                Machine machine;
+                if (!machines.TryGetValue(id, out machine) || machine.Finished != finished ||
+                    machine.Stage.Name != stage.Name || machine.Stage.State != stage.State || machine.Stage.Current != stage.Current)
                 {
-                    Text = "✓", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = statusOk,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-                };
-                Canvas.SetLeft(badge, 40);
-                Canvas.SetTop(badge, 0);
-                root.Children.Add(badge);
+                    if (machine != null) world.Children.Remove(machine.Face);
+                    machines[id] = machine = BuildStation(stage, id);
+                    Place(world, machine.Face, point.X - 33, point.Y - 47);
+                }
+                // A paused camera can stop half way between rows. Fade the
+                // outgoing caption before the viewport can cut through a line.
+                var caption = machine.Label;
+                double room = scene.Height - y - 11 - caption.ActualHeight;
+                caption.Opacity = Math.Min(1, Math.Max(0, room / 5));
+                machine.Face.Opacity = alpha * Math.Min(1, Math.Max(0, (y - 6) / 38));
+                if (machine.Wheel != null)
+                {
+                    machine.Wheel.Angle = phase * 3.6;
+                    machine.Meter.Width = fraction < 0 ? 9 + 5 * Math.Sin(phase * 0.08) : 15 * Math.Min(1, fraction);
+                }
             }
-            else if (isCurrent && !failed)
+            expired.Clear();
+            foreach (var id in machines.Keys) if (!visible.Contains(id)) expired.Add(id);
+            foreach (var id in expired)
             {
-                spin = new RotateTransform(0);
-                var gear = BuildGear(iconAccent);
-                gear.RenderTransformOrigin = new Point(0.5, 0.5);
-                gear.RenderTransform = spin;
-                Canvas.SetLeft(gear, 39);
-                Canvas.SetTop(gear, 1);
-                root.Children.Add(gear);
+                world.Children.Remove(machines[id].Face);
+                machines.Remove(id);
             }
-            else if (!isCurrent)
-            {
-                var idle = new Ellipse { Width = 7, Height = 7, Stroke = stageGroup, StrokeThickness = 1.2, Fill = card };
-                Canvas.SetLeft(idle, 43);
-                Canvas.SetTop(idle, 3);
-                root.Children.Add(idle);
-            }
+        }
 
-            var pitch = path.LaneLength / ConveyorPath.Columns;
-            var labelWidth = Math.Max(72, pitch - 10);
-            var label = new TextBlock
+        private double CameraTarget(int row, int endRow)
+        {
+            if (compact) return 0;
+            if (endRow == 0) return -ConveyorPath.RowGap / 2;
+            var lane = Row(row);
+            int top = Math.Min(Row(endRow).Level - 1, lane.Level - (lane.Lower ? 1 : 0));
+            return Math.Max(0, top) * ConveyorPath.RowGap;
+        }
+
+        internal double ProductY { get { return camera.Y + cargo.Y; } }
+        internal double ProductX { get { return cargo.X; } }
+
+        internal void Update(double time, double fraction, bool paused)
+        {
+            var dt = Math.Min(0.05, Math.Max(0, time - lastTime));
+            lastTime = time;
+            if (stages == null || scene.ActualWidth < 1 || paused) return;
+            if (path == null || Math.Abs(path.Width - scene.ActualWidth) > 0.5)
             {
-                Text = stage.Name ?? "", Width = labelWidth, FontSize = 11,
-                Foreground = isCurrent ? ink : muted,
-                FontWeight = isCurrent ? FontWeights.SemiBold : FontWeights.Normal,
-                TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            label.ToolTip = (stage.Name ?? "") + " · " + UiText.T(state);
-            AutomationProperties.SetAutomationId(label, isCurrent ? "CurrentStation" : "Station" + slot);
-            Canvas.SetLeft(label, point.X - label.Width / 2);
-            // Place label cleanly below belt (belt bottom is point.Y + 6; label starts at point.Y + 10).
-            Canvas.SetTop(label, point.Y + 10);
-            return new StationVisual
+                var old = path;
+                path = new ConveyorPath(scene.ActualWidth, compact);
+                if (old != null)
+                {
+                    distance = distance / old.Stride * path.Stride;
+                    focus = focus / old.Stride * path.Stride;
+                }
+                foreach (var m in machines.Values) world.Children.Remove(m.Face);
+                machines.Clear();
+                railKey = null;
+            }
+            phase += dt * 54;
+            var target = stages[current].Slot;
+            var tail = stages[stages.Count - 1].Slot;
+            int endRow = tail.Row + (tail.Nested && !tail.Lower ? 1 : 0);
+            var goal = path.Distance(target);
+            if (deliver) goal = endRow * path.Stride + path.LaneLength;
+            else if (!finished && fraction >= 0) goal += 36 * (Math.Min(1, fraction) - 0.5);
+            distance = ConveyorPath.Follow(distance, goal, dt);
+            var pos = Sample(distance);
+            var look = browse == 0 ? distance : path.Distance(stages[current + browse].Slot);
+            focus = Math.Abs(focus - look) <= 36 ? look : ConveyorPath.Follow(focus, look, dt);
+            int row = (int)(focus / path.Stride);
+            var offset = CameraTarget(row, endRow);
+            if (row < endRow)
             {
-                Stage = stage, Root = root, Label = label, Halo = halo, Light = light,
-                MeterHost = meterHost, MeterFill = meterFill, Spin = spin, MeterWidth = 24,
-                Slot = slot, X = point.X, Y = point.Y
-            };
+                // Start panning before the turn so even a rapid burst of
+                // completed stages keeps the parcel inside the viewport.
+                double turn = Math.Max(0, 1 - ((row + 1) * path.Stride - focus) / (ConveyorPath.BendLength + path.Pitch / 2));
+                offset += (CameraTarget(row + 1, endRow) - offset) * turn * turn * (3 - 2 * turn);
+            }
+            camera.Y += Math.Max(-12, Math.Min(12, (-offset - camera.Y) * Math.Min(1, dt * 14)));
+            Settled = Math.Abs(distance - goal) < 0.25 && Math.Abs(focus - look) < 0.25 && Math.Abs(camera.Y + offset) < 1;
+            LayoutRails(row, endRow);
+            LayoutStations(focus, fraction);
+            foreach (var tread in treads) tread.StrokeDashOffset = -(phase % 14) / 8;
+            cargo.X = pos.X - 13;
+            cargo.Y = pos.Y - 17;
+            chain.X = path.Left + 3 + phase % 14;
+            chain.Y = ConveyorPath.TopY - 2;
         }
 
         private Canvas BuildMachineIcon(ConveyorStage stage, Brush color)
         {
             var icon = new Canvas { Width = 14, Height = 12 };
-            var text = ((stage.StepId ?? "") + " " + (stage.Name ?? "")).ToLowerInvariant();
+            var text = stage.Name.ToLowerInvariant();
+            if (!text.Contains("列目录") && !text.Contains("list") && !text.Contains("检测") && !text.Contains("预检")
+                && !text.Contains("precheck") && !text.Contains("preflight"))
+                text = stage.StepId + " " + text;
             if (text.Contains("密码") || text.Contains("password") || text.Contains("解锁") || text.Contains("vault"))
             {
                 icon.Children.Add(new Ellipse { Width = 5.5, Height = 5.5, Stroke = color, StrokeThickness = 1.3, Margin = new Thickness(0, 0, 0, 0) });
@@ -528,7 +453,7 @@ namespace ArcFlow.Cli
                 icon.Children.Add(PathShape("M6.8,4.5 L6.8,8 M5.2,6.4 L6.8,8 L8.4,6.4", color));
             }
             else if (text.Contains("列目录") || text.Contains("扫描") || text.Contains("检测") || text.Contains("预检") ||
-                     text.Contains("list") || text.Contains("scan") || text.Contains("preflight") || text.Contains("slice"))
+                     text.Contains("list") || text.Contains("precheck") || text.Contains("scan") || text.Contains("preflight") || text.Contains("slice"))
             {
                 var lens = new Ellipse { Width = 7, Height = 7, Stroke = color, StrokeThickness = 1.3 };
                 Canvas.SetLeft(lens, 1);
@@ -630,119 +555,5 @@ namespace ArcFlow.Cli
             };
         }
 
-        internal void Update(double elapsed, double fraction, bool working)
-        {
-            lastFrameTime = elapsed;
-            if (beltTread != null)
-                beltTread.StrokeDashOffset = -((elapsed * 24.0) % 16.0);
-            for (var i = 0; i < idleSpins.Count; i++)
-                idleSpins[i].Angle = (elapsed * 36.0 + i * 47.0) % 360.0;
-            if (currentStation != null)
-            {
-                if (currentStation.Halo != null)
-                    currentStation.Halo.Opacity = working ? 0.14 + 0.12 * (0.5 + 0.5 * Math.Sin(elapsed * 4.4)) : 0.12;
-                if (currentStation.Light != null)
-                    currentStation.Light.Opacity = working ? 0.4 + 0.6 * (0.5 + 0.5 * Math.Sin(elapsed * 5.6)) : 1.0;
-                if (currentStation.Spin != null)
-                    currentStation.Spin.Angle = working ? (elapsed * 140.0) % 360.0 : 0;
-                if (currentStation.MeterHost != null)
-                {
-                    var show = fraction >= 0 && fraction <= 1.0001;
-                    currentStation.MeterHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                    if (show)
-                    {
-                        var width = currentStation.MeterWidth * Math.Max(0, Math.Min(1, fraction));
-                        if (Math.Abs(currentStation.MeterFill.Width - width) > 0.05) currentStation.MeterFill.Width = width;
-                    }
-                }
-            }
-            UpdateProduct(elapsed);
-        }
-
-        private void UpdateProduct(double time)
-        {
-            if (product == null || currentSlotIndex < 0 || double.IsNaN(moveTo))
-            {
-                if (product != null) product.Visibility = Visibility.Hidden;
-                if (productAnchor != null) productAnchor.Visibility = Visibility.Hidden;
-                if (beltProgress != null) beltProgress.Data = null;
-                lastProgressGeometryDistance = -1;
-                return;
-            }
-            if (moving)
-            {
-                var t = moveDuration <= 0 ? 1 : (time - moveStart) / moveDuration;
-                if (t >= 1)
-                {
-                    t = 1;
-                    moving = false;
-                    productDistance = moveTo;
-                }
-                else
-                {
-                    if (t < 0) t = 0;
-                    var eased = t * t * (3 - 2 * t);
-                    productDistance = moveFrom + (moveTo - moveFrom) * eased;
-                }
-            }
-            else productDistance = moveTo;
-            double bobX = 0, bobY = 0;
-            if (!finished && currentSlotIndex >= 0)
-            {
-                if (moving) bobY = Math.Sin(time * 9.0) * 0.7;
-                else
-                {
-                    bobX = Math.Sin(time * 5.2) * 2.1;
-                    bobY = Math.Cos(time * 3.4) * 2.5;
-                }
-            }
-            var point = path.PointAt(productDistance);
-            Canvas.SetLeft(product, point.X - 13 + bobX);
-            Canvas.SetTop(product, point.Y - 9 + bobY);
-            if (productAnchor != null)
-            {
-                Canvas.SetLeft(productAnchor, point.X - 13 + bobX);
-                Canvas.SetTop(productAnchor, point.Y - 9 + bobY);
-            }
-            if (product.Visibility != Visibility.Visible) product.Visibility = Visibility.Visible;
-            if (productAnchor != null && productAnchor.Visibility != Visibility.Visible) productAnchor.Visibility = Visibility.Visible;
-            if (beltProgress != null && Math.Abs(productDistance - lastProgressGeometryDistance) > 0.75)
-            {
-                beltProgress.Data = path.BuildGeometry(0, productDistance);
-                lastProgressGeometryDistance = productDistance;
-            }
-        }
-
-        internal void Complete(bool ok)
-        {
-            finished = true;
-            currentSucceeded = ok;
-            moving = false;
-            if (currentStation != null)
-            {
-                if (currentStation.Halo != null) currentStation.Halo.Opacity = 0.1;
-                if (currentStation.Light != null) currentStation.Light.Opacity = 1;
-                if (currentStation.Spin != null) currentStation.Spin.Angle = 0;
-                if (currentStation.MeterHost != null)
-                {
-                    currentStation.MeterHost.Visibility = ok ? Visibility.Visible : Visibility.Collapsed;
-                    if (ok)
-                    {
-                        currentStation.MeterFill.Background = statusOk;
-                        currentStation.MeterFill.Width = currentStation.MeterWidth;
-                    }
-                }
-            }
-            if (currentSlotIndex >= 0 && !double.IsNaN(moveTo))
-            {
-                productDistance = moveTo;
-                UpdateProduct(lastFrameTime);
-            }
-            if (ok && beltProgress != null && path != null)
-            {
-                beltProgress.Data = path.BuildGeometry();
-                lastProgressGeometryDistance = path.TotalLength;
-            }
-        }
     }
 }

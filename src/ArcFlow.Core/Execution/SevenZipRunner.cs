@@ -216,7 +216,7 @@ namespace ArcFlow.Core.Execution
                         var drainErr = capture ? null : p.StandardError.BaseStream.CopyToAsync(System.IO.Stream.Null);
                         while (!p.WaitForExit(100))
                         {
-                            if (cancel == null || !cancel()) continue;
+                            if (cancel == null || !Tasks.TaskPause.Poll(p, cancel)) continue;
                             result.Cancelled = true;
                             break;
                         }

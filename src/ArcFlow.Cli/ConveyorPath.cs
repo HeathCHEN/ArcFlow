@@ -1,6 +1,4 @@
 using System;
-using System.Windows;
-using System.Windows.Media;
 
 namespace ArcFlow.Cli
 {
@@ -9,143 +7,95 @@ namespace ArcFlow.Cli
         internal double X, Y, TangentX, TangentY;
     }
 
-    // The factory conveyor is a three-lane serpentine path with two rounded
-    // U-turns. Slots are assigned in travel order so completed stations stay
-    // behind the travelling product and upcoming stations wait ahead.
+    // Row is monotonically increasing along the cargo journey. Level is the
+    // physical lane: each nested frame recirculates over its own pair of lanes.
+    // A new child, sibling, or parent continuation branches at the lower switch.
+    internal struct ConveyorSlot
+    {
+        internal long Frame;
+        internal int Row, Level, Column;
+        internal bool Nested, Lower;
+
+        internal ConveyorSlot Next(long frame, int depth, bool exit = false)
+        {
+            var next = this;
+            // When the last operation fills the lower run, take the outlet
+            // immediately. The return marker belongs on the continuation,
+            // otherwise a single pop would force an empty extra revolution.
+            if (exit && (frame != Frame || (Lower && Column == ConveyorPath.Columns - 1)))
+            {
+                int skip = Nested && !Lower ? 2 : 1;
+                return new ConveyorSlot { Frame = frame, Row = Row + skip, Level = Level + skip };
+            }
+            if (frame != Frame && (Nested || depth > 0))
+            {
+                int rows = Nested && !Lower ? 2 : 1;
+                return new ConveyorSlot { Frame = frame, Nested = depth > 0, Row = Row + rows, Level = Level + rows };
+            }
+            next.Frame = frame;
+            if (++next.Column == ConveyorPath.Columns)
+            {
+                next.Column = 0;
+                next.Row++;
+                next.Level += Lower ? -1 : 1;
+                next.Lower = Nested && !Lower;
+            }
+            return next;
+        }
+    }
+
     internal sealed class ConveyorPath
     {
-        internal const int Rows = 3;
+        internal const int Rows = 2;
         internal const int Columns = 4;
         internal const int Capacity = Rows * Columns;
-        // Clear vertical budget per lane: station box + badge above belt (38px), belt stroke half (6px),
-        // gap + single-line label below belt (20px), plus 12px inter-row clearance => RowGap 76px.
-        internal const double SceneHeight = 234;
-        private const double TopY = 44;
-        private const double RowGap = 76;
-        private const double Radius = RowGap / 2;
-        private const double BendLength = Math.PI * Radius;
-        // SideMargin keeps the full U-turn bend (Radius + belt half-stroke = 44px) plus feeder/output bin inside canvas.
-        private const double SideMargin = 58;
+        internal const double SceneHeight = 198;
+        internal const double TopY = 52;
+        internal const double RowGap = 98;
+        internal const double Radius = RowGap / 2;
+        internal const double BendLength = Math.PI * Radius;
+        internal readonly double Width, Left, Right, LaneLength;
+        internal double Stride { get { return LaneLength + BendLength; } }
+        internal double Pitch { get { return LaneLength / Columns; } }
 
-        internal readonly double Width;
-        internal readonly double Left;
-        internal readonly double Right;
-        internal readonly double LaneLength;
-        internal readonly double TotalLength;
-
-        internal ConveyorPath(double width)
+        internal ConveyorPath(double width, bool compact = false)
         {
-            Width = Math.Max(320, width);
-            var margin = Width < 520 ? 50.0 : SideMargin;
-            Left = margin;
-            Right = Width - margin;
+            Width = Math.Max(300, width);
+            Left = compact ? 48 : 66;
+            Right = Width - Left;
             LaneLength = Right - Left;
-            TotalLength = Rows * LaneLength + (Rows - 1) * BendLength;
         }
 
-        internal double SlotDistance(int slot)
+        internal double Distance(ConveyorSlot slot)
         {
-            if (slot < 0) slot = 0;
-            if (slot >= Capacity) slot = Capacity - 1;
-            var row = slot / Columns;
-            var column = slot % Columns;
-            return row * (LaneLength + BendLength) + LaneLength * ((column + 0.5) / Columns);
+            return slot.Row * Stride + (slot.Column + 0.5) * Pitch;
         }
 
-        internal ConveyorPoint SlotPoint(int slot)
+        internal ConveyorPoint PointAt(double distance, int level, bool returning)
         {
-            if (slot < 0) slot = 0;
-            if (slot >= Capacity) slot = Capacity - 1;
-            var row = slot / Columns;
-            var column = slot % Columns;
-            var fraction = (column + 0.5) / Columns;
-            var point = new ConveyorPoint { Y = TopY + row * RowGap };
-            if (row % 2 == 0)
+            var row = (int)Math.Floor(distance / Stride);
+            double offset = distance - row * Stride;
+            var side = row % 2 == 0 ? 1.0 : -1.0;
+            var y = TopY + level * RowGap;
+            var end = side > 0 ? Right : Left;
+            if (offset <= LaneLength)
+                return new ConveyorPoint { X = end - side * (LaneLength - offset), Y = y, TangentX = side };
+            double angle = (offset - LaneLength) / Radius;
+            double vertical = returning ? -1 : 1;
+            return new ConveyorPoint
             {
-                point.X = Left + LaneLength * fraction;
-                point.TangentX = 1;
-            }
-            else
-            {
-                point.X = Right - LaneLength * fraction;
-                point.TangentX = -1;
-            }
-            return point;
+                X = end + side * Radius * Math.Sin(angle), Y = y + vertical * Radius * (1 - Math.Cos(angle)),
+                TangentX = side * Math.Cos(angle), TangentY = vertical * Math.Sin(angle)
+            };
         }
 
-        internal double LaneY(int row)
+        // A stalled dispatcher must never cause a large catch-up jump.
+        internal static double Follow(double distance, double target, double dt)
         {
-            return TopY + row * RowGap;
-        }
-
-        internal double HorizontalStartY { get { return TopY; } }
-        internal double HorizontalEndY { get { return TopY + (Rows - 1) * RowGap; } }
-        internal double BendRadius { get { return Radius; } }
-
-        internal ConveyorPoint PointAt(double distance)
-        {
-            if (double.IsNaN(distance) || distance < 0) distance = 0;
-            if (distance > TotalLength) distance = TotalLength;
-            var remaining = distance;
-            for (var row = 0; row < Rows; row++)
-            {
-                var y = TopY + row * RowGap;
-                if (remaining <= LaneLength || row == Rows - 1)
-                {
-                    var offset = Math.Min(remaining, LaneLength);
-                    if (row % 2 == 0)
-                        return new ConveyorPoint { X = Left + offset, Y = y, TangentX = 1, TangentY = 0 };
-                    return new ConveyorPoint { X = Right - offset, Y = y, TangentX = -1, TangentY = 0 };
-                }
-                remaining -= LaneLength;
-                if (remaining <= BendLength)
-                {
-                    var angle = -Math.PI / 2 + (remaining / BendLength) * Math.PI;
-                    var side = row % 2 == 0 ? 1.0 : -1.0;
-                    var centerX = row % 2 == 0 ? Right : Left;
-                    var centerY = y + Radius;
-                    return new ConveyorPoint
-                    {
-                        X = centerX + side * Radius * Math.Cos(angle),
-                        Y = centerY + Radius * Math.Sin(angle),
-                        TangentX = -side * Math.Sin(angle),
-                        TangentY = Math.Cos(angle)
-                    };
-                }
-                remaining -= BendLength;
-            }
-            return SlotPoint(Capacity - 1);
-        }
-
-        internal StreamGeometry BuildGeometry()
-        {
-            return BuildGeometry(0, TotalLength);
-        }
-
-        internal StreamGeometry BuildGeometry(double from, double to)
-        {
-            if (from < 0) from = 0;
-            if (to > TotalLength) to = TotalLength;
-            if (to < from) to = from;
-            var geometry = new StreamGeometry();
-            using (var context = geometry.Open())
-            {
-                var start = PointAt(from);
-                context.BeginFigure(new Point(start.X, start.Y), false, false);
-                const double step = 5.0;
-                for (var distance = from + step; distance < to; distance += step)
-                {
-                    var point = PointAt(distance);
-                    context.LineTo(new Point(point.X, point.Y), true, false);
-                }
-                if (to > from + 0.01)
-                {
-                    var end = PointAt(to);
-                    context.LineTo(new Point(end.X, end.Y), true, false);
-                }
-            }
-            geometry.Freeze();
-            return geometry;
+            var gap = target - distance;
+            if (Math.Abs(gap) < 0.2) return target;
+            var speed = Math.Min(1100, 300 + Math.Abs(gap) * 2);
+            return distance + Math.Sign(gap) * Math.Min(Math.Abs(gap), Math.Min(36, speed * dt));
         }
     }
 }

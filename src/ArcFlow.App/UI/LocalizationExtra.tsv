@@ -791,3 +791,11 @@ xc 使用 --result 时必须指定 --code-page。	xc requires --code-page when u
 --volume 需要类似 100m、1g 的大小（可用 b/k/m/g 结尾）。	--volume requires a size such as 100m or 1g (suffix: b/k/m/g).
 --exclude-name 需要文件名中的普通文字。	--exclude-name requires literal filename text.
 --rename-ext 用法：旧后缀:新后缀。	Usage: --rename-ext=old:new.
+进入嵌套帧	Enter nested frame
+压出嵌套帧	Exit nested frame
+将在下一个可暂停的位置停止，按 Esc 仍可取消。	Pauses at the next checkpoint. Esc still cancels the operation.
+预览就绪	Preview ready
+准备预览	Prepare preview
+读取目录	Read listing
+结构投影	Plan layout
+尝试密码	Try passwords

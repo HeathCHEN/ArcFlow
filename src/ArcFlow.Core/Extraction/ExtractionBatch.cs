@@ -205,8 +205,10 @@ namespace ArcFlow.Core.Extraction
                             // Keep the cross-process lock and the all-or-nothing recycle barrier around the whole batch.
                             try
                             {
-                                System.Threading.Tasks.Parallel.ForEach(batch,
-                                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = limit }, execute);
+                                using (Tasks.TaskPause.Participants(-1))
+                                    System.Threading.Tasks.Parallel.ForEach(batch,
+                                        new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = limit },
+                                        ctx => { using (Tasks.TaskPause.Participants(1)) execute(ctx); });
                             }
                             catch (AggregateException ex)
                             {

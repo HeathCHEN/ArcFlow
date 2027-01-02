@@ -240,6 +240,7 @@ namespace ArcFlow.Tests
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 2 && args[0] == "--isolated-conveyor-ui") return ConveyorScenes(args[1]);
             var strict = args.Contains("--strict");
             var groups = args.Where(a => a != "--strict").ToArray();
             var group = groups.Length == 0 ? "pure" : groups[0];

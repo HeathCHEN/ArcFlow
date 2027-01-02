@@ -145,42 +145,68 @@ namespace ArcFlow.Tests
         private static void TestConveyorModel()
         {
             var path = new ConveyorPath(616);
-            Check("conveyor layout has three winding lanes",
-                ConveyorPath.Rows == 3 && ConveyorPath.Capacity == 12
-                && path.TotalLength > 3 * path.LaneLength
-                && path.TotalLength < 3 * path.LaneLength + 2 * Math.PI * path.BendRadius + 1);
-            var points = Enumerable.Range(0, ConveyorPath.Capacity).Select(i => path.SlotPoint(i)).ToList();
-            var distances = Enumerable.Range(0, ConveyorPath.Capacity).Select(i => path.SlotDistance(i)).ToList();
-            var rows = points.Select(p => Math.Round(p.Y)).Distinct().Count();
-            var monotonic = true;
-            for (var i = 1; i < distances.Count; i++)
-                if (distances[i] <= distances[i - 1]) monotonic = false;
-            var lane0Right = points[0].X < points[3].X && Math.Abs(points[0].Y - points[3].Y) < 0.01;
-            var lane1Left = points[4].X > points[7].X && points[4].Y > points[3].Y;
-            var lane2Right = points[8].X < points[11].X && points[8].Y > points[7].Y;
-            var bend = path.PointAt(path.LaneLength + Math.PI * path.BendRadius / 2);
-            var minBendLeft = path.Left - path.BendRadius - 6;
-            var maxBendRight = path.Right + path.BendRadius + 6;
-            var stationTopRow0 = path.LaneY(0) - 38;
-            var labelBottomRow0 = path.LaneY(0) + 26;
-            var stationTopRow1 = path.LaneY(1) - 38;
-            var labelBottomRow1 = path.LaneY(1) + 26;
-            var stationTopRow2 = path.LaneY(2) - 38;
-            var labelBottomRow2 = path.LaneY(2) + 26;
-            Check("conveyor slots follow S-shaped lanes and rounded U-turns",
-                rows == 3 && monotonic && lane0Right && lane1Left && lane2Right
-                && bend.X > path.Right && bend.Y > path.LaneY(0) && bend.Y < path.LaneY(1),
-                "rows=" + rows + " mono=" + monotonic + " lanes=" + lane0Right + "/" + lane1Left + "/" + lane2Right
-                + " bend=" + bend.X + "," + bend.Y + " right=" + path.Right + " y0=" + path.LaneY(0) + " y1=" + path.LaneY(1));
-            Check("conveyor geometry has no overlap or clipping across all three lanes",
-                minBendLeft >= 0 && maxBendRight <= path.Width
-                && stationTopRow0 >= 0 && labelBottomRow2 <= ConveyorPath.SceneHeight
-                && stationTopRow1 > labelBottomRow0 && stationTopRow2 > labelBottomRow1
-                && (path.Left - 38) >= 0 && (path.Right + 10 + 28) <= path.Width,
-                "leftBend=" + minBendLeft + " rightBend=" + maxBendRight + " width=" + path.Width
-                + " r0=" + stationTopRow0 + ".." + labelBottomRow0
-                + " r1=" + stationTopRow1 + ".." + labelBottomRow1
-                + " r2=" + stationTopRow2 + ".." + labelBottomRow2 + " sceneH=" + ConveyorPath.SceneHeight);
+            var top = new ConveyorSlot { Frame = 1 };
+            var loop = top.Next(2, 1);
+            var slot = loop;
+            var distances = new List<double>();
+            for (int i = 0; i < 17; i++)
+            {
+                distances.Add(path.Distance(slot));
+                slot = slot.Next(2, 1);
+            }
+            Check("nested track enters a separate pair of lanes and recirculates without rewinding",
+                loop.Row == 1 && slot.Level == loop.Level && slot.Row == loop.Row + 4
+                && distances.Zip(distances.Skip(1), (a, b) => b > a).All(v => v));
+            var deeper = slot.Next(3, 2);
+            var sibling = deeper.Next(4, 2);
+            var returning = sibling.Next(2, 1);
+            var outer = returning.Next(1, 0);
+            Check("inner siblings and parent continuation leave through lower switch",
+                deeper.Level == loop.Level + 2 && sibling.Level == deeper.Level + 2
+                && returning.Level == sibling.Level + 2 && outer.Level == returning.Level + 2 && !outer.Nested);
+            bool smooth = true;
+            foreach (var width in new double[] { 360, 510, 616, 920 })
+            {
+                var route = new ConveyorPath(width);
+                var distance = 0.0;
+                var previous = route.PointAt(0, 0, false);
+                while (distance < route.Stride * 5)
+                {
+                    var next = ConveyorPath.Follow(distance, route.Stride * 5, distance % 3 == 0 ? 2 : 0.033);
+                    int row = (int)(next / route.Stride);
+                    var pt = route.PointAt(next, row == 0 ? 0 : (row % 2 == 0 ? 2 : 1), row > 0 && row % 2 == 0);
+                    smooth &= next > distance && Math.Sqrt(Math.Pow(pt.X - previous.X, 2) + Math.Pow(pt.Y - previous.Y, 2)) <= 36.01
+                        && pt.X > 13 && pt.X < width - 13 && pt.Y >= 47 && pt.Y + 30 <= ConveyorPath.SceneHeight + ConveyorPath.RowGap;
+                    previous = pt;
+                    distance = next;
+                }
+            }
+            Check("cargo stays on continuous lanes and round trips even after dispatcher stalls", smooth);
+            var gate = new ArcFlow.Core.Tasks.TaskPause { Requested = true };
+            var stop = new System.Threading.ManualResetEvent(false);
+            var waiting = System.Threading.Tasks.Task.Factory.StartNew(() => gate.Check(() => stop.WaitOne(0)));
+            bool paused = System.Threading.SpinWait.SpinUntil(() => gate.Paused, 2000);
+            gate.Requested = false;
+            Check("pause acknowledges checkpoint and resumes", paused && waiting.Wait(2000) && !waiting.Result);
+            gate.Requested = true;
+            waiting = System.Threading.Tasks.Task.Factory.StartNew(() => gate.Check(() => stop.WaitOne(0)));
+            paused = System.Threading.SpinWait.SpinUntil(() => gate.Paused, 2000);
+            stop.Set();
+            Check("cancel releases a paused producer", paused && waiting.Wait(2000) && waiting.Result);
+            stop.Dispose();
+            using (gate.Bind())
+            using (ArcFlow.Core.Tasks.TaskPause.Participants(1))
+            using (var parked = new System.Threading.ManualResetEvent(false))
+            {
+                var firstWorker = System.Threading.Tasks.Task.Factory.StartNew(() =>
+                    gate.Check(null, null, value => { if (value) parked.Set(); }));
+                bool pending = parked.WaitOne(2000) && !gate.Paused;
+                var secondWorker = System.Threading.Tasks.Task.Factory.StartNew(() => gate.Check(null));
+                bool both = System.Threading.SpinWait.SpinUntil(() => gate.Paused, 2000);
+                gate.Requested = false;
+                Check("parallel pause waits for all producers to park", pending && both &&
+                    firstWorker.Wait(2000) && secondWorker.Wait(2000) && !firstWorker.Result && !secondWorker.Result);
+            }
 
             var root = Path.GetDirectoryName(TempPath("conveyor"));
             try

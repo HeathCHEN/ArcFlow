@@ -371,10 +371,10 @@ namespace ArcFlow.Cli
             Func<Func<bool>, Action<PipelineProgress>, T> run, Action<InteractiveExtractionSession> configure = null)
         {
             if (!progress || !DesktopInteractive(cli)) return run(() => live.Check(null), null);
-            using (var session = new InteractiveExtractionSession(true, UiText.T("正在" + action + "：") + Path.GetFileName(cli.Sources[0]), action))
+            using (var session = new InteractiveExtractionSession(true, UiText.T("正在" + action + "：") + Path.GetFileName(cli.Sources[0]), action, live: live))
             {
                 if (configure != null) configure(session);
-                return session.Run(() => run(() => live.Check(session.IsCancelled), session.ReportCopy));
+                return session.Run(() => run(session.IsCancelled, session.ReportCopy));
             }
         }
 
@@ -546,11 +546,11 @@ namespace ArcFlow.Cli
             var initial = names.Count == 1
                 ? UiText.T("正在解压：") + names[0]
                 : UiText.Format("正在处理 {1} 个压缩包", names.Count);
-            using (var session = new InteractiveExtractionSession(showProgress, initial, requests: requests))
+            using (var session = new InteractiveExtractionSession(showProgress, initial, requests: requests, live: live))
             {
                 foreach (var request in requests)
                 {
-                    request.Cancel = () => live.Check(session.IsCancelled);
+                    request.Cancel = session.IsCancelled;
                     request.PasswordPrompt = session.PromptPassword;
                     request.ConfirmExisting = session.ConfirmExisting;
                     request.VaultUnlock = session.UnlockVault;

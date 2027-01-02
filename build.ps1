@@ -69,6 +69,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
     $settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'
     $uiFiles = @(Get-ChildItem -LiteralPath (Join-Path $appDir 'UI') -Filter '*.cs' -File | ForEach-Object FullName)
+    # Link the WPF factory into both desktop hosts without a runtime dependency between executables.
+    foreach ($file in 'ConveyorFactory.cs','ConveyorPath.cs') {
+        $copy = Join-Path $stage $file
+        $source = [IO.File]::ReadAllText((Join-Path $root "src\ArcFlow.Cli\$file"))
+        [IO.File]::WriteAllText($copy, $source.Replace('namespace ArcFlow.Cli','namespace ArcFlow.Settings'))
+        $uiFiles += $copy
+    }
     $settingsArgs = @(
         '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$settingsExe",
         "/win32icon:$icon",

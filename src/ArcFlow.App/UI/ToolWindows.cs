@@ -305,9 +305,20 @@ namespace ArcFlow.Settings
             private readonly TextBlock fileStatus = ToolText("", 13);
             private readonly TextBlock embeddedStatus = ToolText("", 13);
             // 加密包自动取密码：进行中只显示状态与取消；密码库全部不命中后才出现手动输入入口。
-            private readonly StackPanel passwordRow = new StackPanel {
-                Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8)
-            };
+            private readonly DockPanel passwordRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            private readonly DockPanel pathRow = new DockPanel();
+            private readonly Canvas previewBelt = new Canvas { Height = 84 };
+            private readonly Border previewCard = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1) };
+            private readonly Grid previewSlot = new Grid { Margin = new Thickness(0, 0, 0, 10), ClipToBounds = true };
+            private readonly DispatcherTimer previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+            private readonly Stopwatch previewClock = new Stopwatch();
+            private readonly ConveyorFactory previewFactory;
+            private readonly Button pausePassword;
+            private double previewFraction, transition;
+            private bool previewPaused, pauseRequested, triedPassword, cancellingAttempts;
+            private int previewStep;
+            private readonly Action arrangePreview;
+            private bool hasStructure;
             private readonly TextBlock passwordHint = ToolText("", 13);
             private readonly Button inputPassword;
             private readonly Button cancelPassword;
@@ -373,14 +384,29 @@ namespace ArcFlow.Settings
                 inputPassword = ToolButton("输入密码", () => PromptUnlock(false, passwordHint.Text));
                 cancelPassword = ToolButton("取消尝试", () =>
                 {
-                    passwordHint.Text = "正在取消密码库尝试…";
+                    cancellingAttempts = true;
+                    passwordHint.Text = Localization.T("正在取消密码库尝试…");
+                    pausePassword.IsEnabled = cancelPassword.IsEnabled = false;
                     send(new[] { "cancel-password" });
                 });
                 inputPassword.Margin = new Thickness(6, 0, 0, 0);
                 cancelPassword.Margin = new Thickness(6, 0, 0, 0);
+                pausePassword = ToolButton("暂停", () =>
+                {
+                    pauseRequested = !pauseRequested;
+                    pausePassword.Content = Localization.T(pauseRequested ? "继续" : "暂停");
+                    send(new[] { pauseRequested ? "pause-password" : "resume-password" });
+                });
+                AutomationProperties.SetAutomationId(pausePassword, "PreviewPause");
+                pausePassword.Visibility = Visibility.Collapsed;
+                passwordHint.TextWrapping = TextWrapping.NoWrap;
+                passwordHint.TextTrimming = TextTrimming.CharacterEllipsis;
+                foreach (var button in new[] { inputPassword, cancelPassword, pausePassword })
+                {
+                    DockPanel.SetDock(button, Dock.Right);
+                    passwordRow.Children.Add(button);
+                }
                 passwordRow.Children.Add(passwordHint);
-                passwordRow.Children.Add(inputPassword);
-                passwordRow.Children.Add(cancelPassword);
                 passwordRow.Visibility = Visibility.Collapsed;
                 cancelPassword.Visibility = Visibility.Collapsed;
                 header.Children.Add(passwordRow);
@@ -392,11 +418,20 @@ namespace ArcFlow.Settings
                 AutomationProperties.SetAutomationId(viewLabel, "PreviewViewLabel");
                 AutomationProperties.SetName(viewLabel, "预计解压结构");
                 AutomationProperties.SetName(destination, "目标路径");
-                var pathRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+                pathRow.VerticalAlignment = VerticalAlignment.Center;
                 DockPanel.SetDock(viewLabel, Dock.Left);
                 pathRow.Children.Add(viewLabel);
                 pathRow.Children.Add(destination);
-                header.Children.Add(pathRow);
+                previewCard.SetResourceReference(Border.BackgroundProperty, "Card");
+                previewCard.SetResourceReference(Border.BorderBrushProperty, "Line");
+                previewCard.Child = previewBelt;
+                AutomationProperties.SetAutomationId(previewBelt, "PreviewConveyor");
+                previewFactory = new ConveyorFactory(previewBelt, ToolBrush, true);
+                previewSlot.Children.Add(pathRow);
+                previewSlot.Children.Add(previewCard);
+                header.Children.Add(previewSlot);
+                previewTimer.Tick += (s, e) => AnimatePreview();
+                Window.Closed += (s, e) => { previewTimer.Stop(); passwordTagTimer.Stop(); };
 
                 AutomationProperties.SetName(searchBox, "搜索条目");
                 searchBox.TextChanged += (sender, args) => ApplyFilter();
@@ -505,6 +540,19 @@ namespace ArcFlow.Settings
                 treeHost.Children.Add(treePanel);
                 treeHost.Children.Add(passwordTag);
                 layout.Children.Add(treeHost);
+                // Keep the footer and retry controls accessible on a short
+                // high-DPI desktop. Avoid unused file commands while locked.
+                arrangePreview = () =>
+                {
+                    bool small = Window.ActualHeight > 0 && Window.ActualHeight < 565;
+                    title.Visibility = detail.Visibility = small ? Visibility.Collapsed : Visibility.Visible;
+                    var showActions = small && (loading || !hasStructure) ? Visibility.Collapsed : Visibility.Visible;
+                    batchBar.Visibility = fileBar.Visibility = searchRow.Visibility = showActions;
+                    fileStatus.TextWrapping = TextWrapping.NoWrap;
+                    fileStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+                    passwordRow.MinHeight = loading ? 32 : 0;
+                };
+                Window.SizeChanged += (s, e) => arrangePreview();
                 frame.Body.Content = layout;
                 tree.Loaded += (sender, args) => PositionPasswordTag();
                 tree.SizeChanged += (sender, args) => PositionPasswordTag();
@@ -523,9 +571,62 @@ namespace ArcFlow.Settings
                 StartLoading();
             }
 
+            private void PreviewStep(int index, bool done = false)
+            {
+                previewStep = index;
+                var names = new[] { "读取目录", "尝试密码", "结构投影", "预览就绪" };
+                var ids = new[] { "archive-scan", "password", "layout-smart", "copy-outputs" };
+                var list = new List<ConveyorStage>();
+                for (int i = 0; i < names.Length; i++)
+                {
+                    var state = i > index ? "待执行" : i == index && !done ? "执行中" : "已完成";
+                    if (i == 1 && index > 1 && !triedPassword) state = "已跳过";
+                    if (done && i == index && index != 3) state = "已跳过";
+                    list.Add(new ConveyorStage { Name = Localization.T(names[i]), StepId = ids[i],
+                        State = state, Current = i == index, Slot = new ConveyorSlot { Column = i } });
+                }
+                previewFactory.Set(list, index, 0, done, done && index == 3);
+            }
+
+            private void AnimatePreview()
+            {
+                double time = previewClock.Elapsed.TotalSeconds;
+                previewFactory.Update(time, previewFraction, previewPaused);
+                if (loading || (!previewFactory.Settled && time < transition + 0.8)) return;
+                if (pathRow.Visibility != Visibility.Visible)
+                {
+                    pathRow.Visibility = Visibility.Visible;
+                    transition = time;
+                }
+                double t = Math.Min(1, (time - transition) / 0.24);
+                t = t * t * (3 - 2 * t);
+                previewCard.Opacity = 1 - t;
+                pathRow.Opacity = t;
+                previewSlot.Height = 86 - 54 * t;
+                if (t < 1) return;
+                previewTimer.Stop();
+                previewCard.Visibility = Visibility.Collapsed;
+                previewSlot.Height = Double.NaN;
+            }
+
             private void StartLoading()
             {
                 loading = true;
+                cancellingAttempts = pauseRequested = previewPaused = triedPassword = false;
+                pausePassword.IsEnabled = cancelPassword.IsEnabled = true;
+                pausePassword.Visibility = Visibility.Collapsed;
+                pausePassword.Content = Localization.T("暂停");
+                previewFraction = -1;
+                hasStructure = false;
+                arrangePreview();
+                previewSlot.Height = 86;
+                pathRow.Opacity = 0;
+                pathRow.Visibility = Visibility.Hidden;
+                previewCard.Opacity = 1;
+                previewCard.Visibility = Visibility.Visible;
+                PreviewStep(0);
+                previewClock.Restart();
+                previewTimer.Start();
                 fileActionPending = false;
                 selectedNode = null;
                 archive.IsEnabled = extract.IsEnabled = false;
@@ -1052,7 +1153,20 @@ namespace ArcFlow.Settings
                         archive.IsEnabled = true;
                         unlock.Visibility = fields[5] == "1" ? Visibility.Visible : Visibility.Collapsed;
                         extract.IsEnabled = fields[6] == "1";
+                        if (loading)
+                        {
+                            transition = previewClock.Elapsed.TotalSeconds;
+                            previewPaused = pauseRequested = false;
+                            PreviewStep(fields[4] == "1" ? 3 : previewStep, true);
+                        }
+                        if (loading && cancelPassword.Visibility != Visibility.Visible)
+                        {
+                            passwordHint.Text = "";
+                            passwordRow.Visibility = Visibility.Collapsed;
+                        }
                         loading = false;
+                        hasStructure = fields[4] == "1";
+                        arrangePreview();
                         fileActionPending = false;
                         batchPending = false;
                         UpdateFileButtons();
@@ -1081,17 +1195,37 @@ namespace ArcFlow.Settings
                             embeddedStatus.ToolTip = fields[2];
                         }
                         break;
+                    case "password-paused":
+                        previewPaused = fields[1] == "1";
+                        summary.Text = Localization.T(previewPaused ? "已暂停" : "正在读取压缩包目录…");
+                        break;
                     case "password":
                         if (fields.Length >= 5)
                         {
                             bool busy = fields[1] == "1";
                             bool canInput = fields[2] == "1";
-                            passwordHint.Text = fields[4];
+                            bool trying = busy && fields.Length >= 7;
+                            pausePassword.IsEnabled = trying && !cancellingAttempts;
+                            cancelPassword.IsEnabled = busy && !cancellingAttempts;
+                            pausePassword.Visibility = trying ? Visibility.Visible : Visibility.Collapsed;
+                            if (loading && trying)
+                            {
+                                triedPassword = true;
+                                previewFraction = Double.Parse(fields[5]) / Math.Max(1, Double.Parse(fields[6]));
+                                if (previewStep != 1) PreviewStep(1);
+                            }
+                            else if (loading && !busy)
+                            {
+                                previewFraction = -1;
+                                PreviewStep(2);
+                            }
+                            if (!busy) cancellingAttempts = false;
+                            passwordHint.Text = loading && !busy ? Localization.T("正在准备只读预览…") : fields[4];
                             passwordHint.ToolTip = fields[4].Length > 0 ? fields[4] : null;
                             inputPassword.Visibility = canInput && !busy ? Visibility.Visible : Visibility.Collapsed;
                             cancelPassword.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
                             inputPassword.IsEnabled = !busy;
-                            passwordRow.Visibility = (busy || canInput || fields[4].Length > 0)
+                            passwordRow.Visibility = (loading || busy || canInput || fields[4].Length > 0)
                                 ? Visibility.Visible : Visibility.Collapsed;
                         }
                         break;

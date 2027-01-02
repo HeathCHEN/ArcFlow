@@ -86,6 +86,12 @@ namespace ArcFlow.Settings
             lock (gate)
             {
                 if (closed) return;
+                if (data[0] == "pause-password" || data[0] == "resume-password")
+                {
+                    var current = engine;
+                    if (current != null) current.PasswordPause.Requested = data[0] == "pause-password";
+                    return;
+                }
                 if (data[0] == "cancel-password")
                 {
                     var current = engine;
@@ -278,7 +284,7 @@ namespace ArcFlow.Settings
                     else
                         text = Localization.Format("正在尝试用密码（第 {1}/{2} 条）…", value.Index, value.Total);
                     if (value.Scope == "outer")
-                        Emit("password", "1", "0", "0", text);
+                        Emit("password", "1", "0", "0", text, value.Index.ToString(), value.Total.ToString());
                     else
                         Emit("status", text);
                     break;
@@ -303,6 +309,7 @@ namespace ArcFlow.Settings
             engine = new PreviewEngine(config, password, codePage, Cancelled, Path.GetTempPath(), null, options);
             engine.VaultUnlock = vaultUnlock ?? (Func<VaultUnlockRequest, VaultCredential>)PromptVaultUnlock;
             engine.PasswordEvent = OnPasswordEvent;
+            engine.PasswordPauseChanged = paused => Emit("password-paused", paused ? "1" : "0");
             engine.Workspace.Reap(DateTime.UtcNow);
             Emit("password", "1", "0", "0", Localization.T("正在读取目录，可取消自动尝试。"));
             var listing = engine.Load(path, false, password == "", "outer", password == "" ? null : password);
@@ -314,6 +321,7 @@ namespace ArcFlow.Settings
                 Locked(PasswordNotice(report, password != "", "outer"), password != "", true);
                 return;
             }
+            engine.PasswordPause.Requested = false;
             flowTrace.Loaded(listing.Encrypted);
             Emit("password", "0", "0", "0", "");
 

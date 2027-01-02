@@ -9,6 +9,7 @@ using ArcFlow.Core.Flow;
 using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Tasks;
 
 namespace ArcFlow.Cli
 {
@@ -18,13 +19,15 @@ namespace ArcFlow.Cli
         private readonly ProgressWindow window;
         private readonly object promptGate = new object();
         private volatile bool cancelled;
+        private readonly TaskPause pause;
         private bool completed;
 
-        public InteractiveExtractionSession(bool visible, string initial, string action = "解压", IList<ExtractionRequest> requests = null)
+        public InteractiveExtractionSession(bool visible, string initial, string action = "解压", IList<ExtractionRequest> requests = null, LiveTask live = null)
         {
+            pause = new TaskPause(live);
             if (!visible) return;
             var specs = requests == null ? new FlowTraceDocument[0] : requests.Select(FlowConfigBuilder.BuildExtraction).ToArray();
-            window = new ProgressWindow(action, initial, Cancel, specs);
+            window = new ProgressWindow(action, initial, Cancel, pause, specs);
             if (requests == null) return;
             for (int i = 0; i < requests.Count; i++)
             {
@@ -35,7 +38,7 @@ namespace ArcFlow.Cli
             }
         }
 
-        public bool IsCancelled() { return cancelled; }
+        public bool IsCancelled() { return pause.Check(() => cancelled); }
 
         public void ReportCopy(PipelineProgress progress)
         {
@@ -56,7 +59,7 @@ namespace ArcFlow.Cli
             var frame = new DispatcherFrame();
             var worker = new Thread(() =>
             {
-                try { result = work(); }
+                try { using (pause.Bind()) result = work(); }
                 catch (Exception ex) { error = ex; }
                 finally
                 {
@@ -66,8 +69,14 @@ namespace ArcFlow.Cli
                         var batch = result as IList<ExtractionResult>;
                         if (window == null || batch == null) { frame.Continue = false; return; }
                         window.Finish(batch);
-                        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-                        timer.Tick += (s, e) => { timer.Stop(); frame.Continue = false; };
+                        var finishTime = System.Diagnostics.Stopwatch.StartNew();
+                        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+                        timer.Tick += (s, e) =>
+                        {
+                            if (finishTime.ElapsedMilliseconds < 450 || (!window.Settled && !cancelled && finishTime.ElapsedMilliseconds < 3200)) return;
+                            timer.Stop();
+                            frame.Continue = false;
+                        };
                         timer.Start();
                     }));
                 }
