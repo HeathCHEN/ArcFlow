@@ -93,7 +93,7 @@ namespace ArcFlow.Tests
                 Check("cli info invalid option", r.Exit == 2 && r.Out == "" && r.Err.Contains("ArcFlow: 无效的命令参数：--bad=x"));
                 var englishApp = NewAppDir(tmpDir, "app-en", zipDir);
                 var englishIni = Path.Combine(englishApp, "ArcFlow.ini");
-                const string englishConfig = "[set]\r\nlanguage=en\r\n";
+                var englishConfig = TestSettings + zipDir + "\r\nlanguage=en\r\n";
                 File.WriteAllText(englishIni, englishConfig);
                 r = RunProcess(Path.Combine(englishApp, "ArcFlow.exe"), tmpDir, "info", "--bad=x");
                 Check("invalid command respects language without migration", r.Exit == 2
