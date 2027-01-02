@@ -347,6 +347,47 @@ try {
     } catch {
         Report 'ui_zh_embedded_auto_expand' $false $_.Exception.Message
     } finally { Stop-Preview }
+
+    try {
+        $null = New-Ini 'confirm' 'zh-CN' '0' @('1=') @('1=') @('1=') @('1=')
+        $inert = Join-Path $OutDir 'empty.cmd'
+        $risk = Join-Path $OutDir 'confirm.zip'
+        [IO.File]::WriteAllBytes($inert, [byte[]]@())
+        Compress-Archive -LiteralPath $inert -DestinationPath $risk
+        $win = Start-Preview $risk
+        if (!(Wait-Condition { Find-TreeItem $win 'empty.cmd' })) { throw 'Missing inert test entry' }
+        (Find-TreeItem $win 'empty.cmd').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $open = Find-Button $win '直接打开'
+        $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $owner = [Windows.Automation.PropertyCondition]::new($uia::ProcessIdProperty, [int]$script:preview.Id)
+        $confirmed = Wait-Condition {
+            foreach ($w in $uia::RootElement.FindAll($types::Children, $owner)) {
+                if (((Get-Texts $w) -join "`n") -match '此文件可能运行程序') {
+                    (Find-Button $w '取消').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    return $true
+                }
+            }
+            return $false
+        }
+        Report 'ui_cancel_direct_open' ($confirmed -and !$script:preview.HasExited) "confirmed=$confirmed"
+    } catch {
+        Report 'ui_cancel_direct_open' $false $_.Exception.Message
+    } finally { Stop-Preview }
+
+    try {
+        $win = Start-Preview $multi
+        if (!(Wait-Condition { Find-TreeItem $win 'a.txt' })) { throw 'Missing original entry' }
+        (Find-Button $win '智能解压').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $closed = $script:preview.WaitForExit(8000)
+        $logged = Wait-Condition {
+            [IO.File]::ReadAllText((Join-Path $appDir 'ArcFlow.log')).Contains($multi) -and
+                (Test-Path -LiteralPath (Join-Path $outRoot 'a.txt')) -and
+                (Test-Path -LiteralPath (Join-Path $outRoot 'b.txt'))
+        }
+        Report 'ui_smart_extract_starts_logged_task' ($closed -and $logged) "closed=$closed logged=$logged"
+    } catch {
+        Report 'ui_smart_extract_starts_logged_task' $false $_.Exception.Message
+    } finally { Stop-Preview }
 } finally {
     Stop-Preview
     foreach ($key in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnv[$key]) }

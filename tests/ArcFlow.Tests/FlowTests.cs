@@ -592,7 +592,7 @@ namespace ArcFlow.Tests
                 var engineDir = Path.GetDirectoryName(selectedEngine);
                 var nestedZip = Path.Combine(FixtureDir, "fixtures", "nested.zip");
                 var config = new ConfigSnapshot("", root,
-                    "[set]\r\nzipDir=" + engineDir + "\r\npreviewAutoProbe=1\r\nembeddedAuto=1\r\npreviewCache=0\r\n");
+                    "[set]\r\nzipDir=" + engineDir + "\r\nnesting=1\r\npreviewAutoProbe=1\r\nembeddedAuto=1\r\npreviewCache=0\r\n");
                 var messages = new List<string[]>();
                 PreviewStandaloneHost host = null;
                 try

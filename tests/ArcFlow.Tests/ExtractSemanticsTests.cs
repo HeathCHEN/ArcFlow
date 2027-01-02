@@ -583,6 +583,11 @@ namespace ArcFlow.Tests
                     mojiPreviewListing != null && mojiPreviewListing.Entries.Any(e => e.Path == "中文.txt")
                     && mojiPreviewRequest.CodePage == "65001",
                     "codePage=" + mojiPreviewRequest.CodePage);
+                var mojiStage = preview.Stage(mojibake, new[] { "中文.txt" }, false);
+                Check("preview stages selected entry with detected code page", File.Exists(Path.Combine(mojiStage, "中文.txt")));
+                preview.Workspace.Release(mojiStage);
+                preview.Load(Path.Combine(fx, "sample.zip"), false, false);
+                Eq("new preview does not inherit detected code page", 0, preview.ExtractionCodePage);
                 using (var cachedPreview = new PreviewEngine(previewConfig, "", 0, () => false,
                     Directory.CreateDirectory(Path.Combine(tmpDir, "pw2")).FullName))
                 {

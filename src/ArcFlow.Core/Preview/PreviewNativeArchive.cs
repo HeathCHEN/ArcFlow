@@ -86,7 +86,7 @@ namespace ArcFlow.Core.Preview
             internal FileStream Input;
             internal string Password;
             internal Func<bool> Cancel;
-            internal ArchiveListing Listing;
+            internal readonly List<ArchiveListEntry> NativeItems = new List<ArchiveListEntry>();
             internal string Destination;
             internal bool Error;
             internal int Completed;
@@ -133,7 +133,7 @@ namespace ArcFlow.Core.Preview
                 try
                 {
                     CloseOutput();
-                    var entry = Listing.Entries[(int)index];
+                    var entry = NativeItems[(int)index];
                     if (!PreviewTree.SafeEntry(entry.Path)) return Failed;
                     var name = Path.Combine(Destination, entry.Path);
                     if (!OutputCommit.Within(name, Destination)) return Failed;
@@ -230,18 +230,23 @@ namespace ArcFlow.Core.Preview
             finally { PropVariantClear(value); }
         }
 
-        private static ArchiveListing ReadItems(IArchive archive, string path, Func<bool> cancel)
+        private static ArchiveListing ReadItems(IArchive archive, string path, Func<bool> cancel, List<ArchiveListEntry> nativeItems)
         {
             uint count;
             if (archive.GetNumberOfItems(out count) != 0 || count > Int32.MaxValue) throw new InvalidDataException();
-            var listing = new ArchiveListing { Archive = path, Encrypted = true, Readable = true,
-                TotalEntries = (int)count, ReturnedEntries = (int)count };
+            var listing = new ArchiveListing { Archive = path, Encrypted = true, Readable = true };
             var value = Marshal.AllocCoTaskMem(24);
             try
             {
                 for (uint i = 0; i < count; i++)
                 {
                     OutputCommit.Check(cancel);
+                    // kpidIsAnti marks a deletion. Preserve the DLL's original item indices.
+                    if ((bool?)Property(archive, i, 21, value) == true)
+                    {
+                        nativeItems.Add(null);
+                        continue;
+                    }
                     var entry = new ArchiveListEntry {
                         Path = ((string)Property(archive, i, 3, value) ?? "").Replace('/', '\\').TrimEnd('\\'),
                         Folder = (bool?)Property(archive, i, 6, value) ?? false,
@@ -249,10 +254,12 @@ namespace ArcFlow.Core.Preview
                         Time = (string)Property(archive, i, 12, value) ?? "",
                         Encrypted = (bool?)Property(archive, i, 15, value) ?? false
                     };
+                    nativeItems.Add(entry);
                     listing.Entries.Add(entry);
                     if (entry.Folder) listing.Folders++;
                     else { listing.Files++; listing.Bytes = checked(listing.Bytes + entry.Size); }
                 }
+                listing.TotalEntries = listing.ReturnedEntries = listing.Entries.Count;
                 return listing;
             }
             finally { Marshal.FreeCoTaskMem(value); }
@@ -285,11 +292,14 @@ namespace ArcFlow.Core.Preview
                     try
                     {
                         if (archive.Open(callback, IntPtr.Zero, callback) != 0) return null;
-                        var listing = callback.Listing = ReadItems(archive, path, cancel);
+                        var listing = ReadItems(archive, path, cancel, callback.NativeItems);
                         if (!test && destination == null) return listing;
                         var indices = new List<uint>();
-                        for (int i = 0; i < listing.Entries.Count; i++)
-                            if (selected == null || selected.Contains(listing.Entries[i].Path)) indices.Add((uint)i);
+                        for (int i = 0; i < callback.NativeItems.Count; i++)
+                        {
+                            var item = callback.NativeItems[i];
+                            if (item != null && (selected == null || selected.Contains(item.Path))) indices.Add((uint)i);
+                        }
                         if (indices.Count == 0 || (selected != null && indices.Count != selected.Count)) return null;
                         int result = archive.Extract(indices.ToArray(), (uint)indices.Count, test ? 1 : 0, callback);
                         return result == 0 && !callback.Error && callback.Completed > 0 ? listing : null;

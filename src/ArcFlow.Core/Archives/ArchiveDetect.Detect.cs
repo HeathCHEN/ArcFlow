@@ -93,6 +93,7 @@ namespace ArcFlow.Core.Archives
     internal sealed class DetectListingEntry
     {
         public string Path = "";
+        public bool Anti;
         public bool Folder;
         public long Size;
         public string Time = "";
@@ -567,8 +568,12 @@ namespace ArcFlow.Core.Archives
                 if (!inEntries) continue;
                 if (line.StartsWith("Path = ", StringComparison.Ordinal))
                 {
-                    if (current != null && current.Path != "") data.Entries.Add(current);
+                    if (current != null && current.Path != "" && !current.Anti) data.Entries.Add(current);
                     current = new DetectListingEntry { Path = line.Substring(7) };
+                }
+                else if (current != null && line == "Anti = +")
+                {
+                    current.Anti = true;
                 }
                 else if (current != null && line.StartsWith("Folder = ", StringComparison.Ordinal))
                 {
@@ -592,7 +597,7 @@ namespace ArcFlow.Core.Archives
                     current.Time = normalized.Success ? normalized.Groups[1].Value : time;
                 }
             }
-            if (current != null && current.Path != "") data.Entries.Add(current);
+            if (current != null && current.Path != "" && !current.Anti) data.Entries.Add(current);
             foreach (var entry in data.Entries)
                 if (entry.Encrypted) data.Encrypted = true;
         }

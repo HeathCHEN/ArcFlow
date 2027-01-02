@@ -955,6 +955,11 @@ namespace ArcFlow.Settings
             {
                 if (node == null || node.IsFolder || node.EntryPath.Length == 0 || fileActionPending)
                     return;
+                if (action == "open-file" && ArcFlow.Core.Preview.PreviewTree.RequiresOpenConfirmation(node.EntryPath)
+                    && !SettingsMessageDialog.Confirm(Window, Localization.T("直接打开"),
+                        Localization.T("此文件可能运行程序。仅在信任其来源时打开。") + "\n\n" + node.EntryPath,
+                        "直接打开", defaultCancel: true))
+                    return;
                 fileActionPending = true;
                 UpdateFileButtons();
                 fileStatus.Text = action == "open-file" ? Tr("正在打开…", "Opening…") : Tr("正在解压…", "Extracting…");

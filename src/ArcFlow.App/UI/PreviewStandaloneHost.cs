@@ -11,6 +11,7 @@ using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Preview;
+using ArcFlow.Core.Util;
 
 namespace ArcFlow.Settings
 {
@@ -23,6 +24,7 @@ namespace ArcFlow.Settings
         private readonly int codePage;
         private readonly Action<string[]> receive;
         private readonly Action<Action> post;
+        private readonly Action<ProcessStartInfo> launch;
         private readonly object gate = new object();
         private readonly Queue<string[]> requests = new Queue<string[]>();
         private volatile int generation;
@@ -33,14 +35,17 @@ namespace ArcFlow.Settings
         private PreviewProjectionResult plan;
         private PreviewTree tree;
         private PreviewFlowTrace flowTrace;
+        private readonly Dictionary<string, int> skipped = new Dictionary<string, int>();
+        private readonly List<ProbeSkipDetail> examples = new List<ProbeSkipDetail>();
 
         internal PreviewStandaloneHost(IEnumerable<string> archives, ConfigSnapshot config, int codePage,
-            Action<Action> post, Action<string[]> receive)
+            Action<Action> post, Action<string[]> receive, Action<ProcessStartInfo> launch = null)
         {
             this.archives = archives.ToList();
             this.config = config;
             this.codePage = codePage;
             this.post = post;
+            this.launch = launch ?? LaunchTask;
             this.receive = receive;
             // Keep the worker alive through WPF shutdown for owned staging cleanup.
             new Thread(Work) { Name = "ArcFlow preview", IsBackground = false }.Start();
@@ -96,6 +101,8 @@ namespace ArcFlow.Settings
         private void Retire()
         {
             tree = null;
+            skipped.Clear();
+            examples.Clear();
             plan = null;
             projector = null;
             if (engine != null) engine.Dispose();
@@ -125,6 +132,7 @@ namespace ArcFlow.Settings
                             else Load(data[1], data[2]);
                             data[2] = "";
                         }
+                        else if (engine != null && data[0] == "extract") StartExtraction();
                         else if (tree != null) Dispatch(data);
                     }
                     catch (OperationCanceledException)
@@ -242,9 +250,12 @@ namespace ArcFlow.Settings
                 }
             }
 
+            var autoProbe = config.GetBool("previewAutoProbe", true);
+            var skipNesting = plan != null && plan.Items.Count == 1 &&
+                !config.GetBool(plan.Items[0].Folder ? "nestingMuilt" : "nesting");
             if (plan != null)
             {
-                if (config.GetBool("previewAutoProbe", true))
+                if (autoProbe && !skipNesting)
                 {
                     flowTrace.ProbeStarted();
                     Emit("embedded", "1", Localization.T("正在检查内层压缩包…"));
@@ -256,7 +267,7 @@ namespace ArcFlow.Settings
                 }
                 else
                 {
-                    flowTrace.ProbeDisabled("自动探测已关闭");
+                    flowTrace.ProbeDisabled(autoProbe ? "已按当前嵌套设置跳过自动展开" : "自动探测已关闭");
                 }
             }
 
@@ -267,16 +278,20 @@ namespace ArcFlow.Settings
 
             if (plan != null)
             {
-                if (config.GetBool("previewAutoProbe", true))
+                if (autoProbe && !skipNesting)
                 {
                     var budget = engine.Budget;
-                    Emit("embedded", "0", budget.Attempts == 0
+                    var status = budget.Attempts == 0 && skipped.Count == 0
                         ? Localization.T("未发现内藏压缩包")
-                        : Localization.Format("已检查 {1} 个候选，展开 {2} 个压缩包。", budget.Attempts, budget.Expanded));
+                        : Localization.Format("已检查 {1} 个候选，展开 {2} 个压缩包。", budget.Attempts, budget.Expanded);
+                    Emit("embedded", "0", status + PreviewProbePolicy.SkipStatusSuffix(examples, skipped,
+                        null, bytes => SizeText(bytes, false), Localization.IsEnglish));
                 }
                 else
                 {
-                    Emit("embedded", "0", Localization.T("预览后台自动探测已关闭（设置 → 解压设置 → 预览设置）"));
+                    Emit("embedded", "0", Localization.T(autoProbe
+                        ? "已按当前嵌套设置跳过自动展开，本次未扫描内藏压缩包"
+                        : "预览后台自动探测已关闭（设置 → 解压设置 → 预览设置）"));
                 }
                 if (tree != null) Page("0", false);
             }
@@ -290,7 +305,7 @@ namespace ArcFlow.Settings
         {
             var hint = Localization.T(conditional
                 ? "目录为预计结果。需读取文件内容的改名、嵌套解压及同名冲突以实际结果为准。"
-                : "预计结构按当前解压设置计算；嵌套包会在后台逐步展开，改名规则已应用。");
+                : "预计结构按当前解压设置计算，改名规则已应用。");
             if (result != null && result.Renames != null && result.Renames.Count > 0)
             {
                 var parts = new List<string>();
@@ -360,13 +375,23 @@ namespace ArcFlow.Settings
             foreach (var node in items)
             {
                 if (Cancelled()) throw new OperationCanceledException();
-                if (engine.Budget.Exhausted) return;
                 if (node.Type == "folder") { AutoExpand(node.Children); continue; }
-                if (node.Depth >= 8) continue;
                 bool carrier = node.Type == "leaf";
                 if (carrier && (!config.GetBool("embeddedAuto", true) ||
                     !PreviewProbePolicy.CarrierExt(Path.GetExtension(node.EntryPath).TrimStart('.')))) continue;
-                if (!engine.Budget.TryBeginProbe(carrier, node.Size)) continue;
+                var reason = "limit";
+                if (node.Depth >= 8 || !engine.Budget.TryBeginProbe(carrier, node.Size, out reason))
+                {
+                    int count;
+                    skipped.TryGetValue(reason, out count);
+                    skipped[reason] = count + 1;
+                    if (examples.Count < 4)
+                        examples.Add(new ProbeSkipDetail { Name = node.Header, Kind = reason, Size = node.Size });
+                    projector.MarkConditional();
+                    continue;
+                }
+                Emit("progress", Localization.Format("正在检查第 {1} 个候选：{2}", engine.Budget.Attempts, node.Header),
+                    "", "", "", "activity");
                 if (!Expand(node, carrier, true))
                 {
                     // Ordinary carrier files with no embedded archive are not a
@@ -511,6 +536,31 @@ namespace ArcFlow.Settings
             return (unknown ? Localization.T("至少 ") : "") + text;
         }
 
+        private static void LaunchTask(ProcessStartInfo start)
+        {
+            using (var process = Process.Start(start))
+                if (process == null) throw new InvalidOperationException(Localization.T("未能启动任务。"));
+        }
+
+        private void StartExtraction()
+        {
+            engine.CheckSource();
+            var directory = AppDomain.CurrentDomain.BaseDirectory;
+            var page = engine.ExtractionCodePage;
+            var arguments = "x " + (page == 0 ? "" : "--code-page=" + page.ToString(CultureInfo.InvariantCulture) + " ")
+                + "-- " + PathUtil.QuoteArg(engine.Archive);
+            try
+            {
+                launch(new ProcessStartInfo(Path.Combine(directory, "ArcFlow.exe"), arguments)
+                    { WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true });
+                Emit("close");
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                Emit("error", Localization.T("无法启动智能解压。") + "\n" + ex.Message);
+            }
+        }
+
         private void Dispatch(string[] data)
         {
             switch (data[0])
@@ -521,6 +571,11 @@ namespace ArcFlow.Settings
                 case "expand-node":
                     var node = tree.Find(data[1]);
                     engine.CheckSource();
+                    if (node != null && engine.Budget.ExceedsSize(node.Size))
+                    {
+                        Emit("status", Localization.T("内层压缩包超过预览解出上限，未展开。"));
+                        break;
+                    }
                     if (flowTrace != null) flowTrace.ResumeForManualProbe();
                     var expanded = node != null && node.Type == "archive" && Expand(node, false, false);
                     if (flowTrace != null)
@@ -533,11 +588,6 @@ namespace ArcFlow.Settings
                     }
                     Emit(new[] { "update", node.ParentId, node.Id }.Concat(Fields(node)).ToArray());
                     Emit("status", Localization.T("已展开内层压缩包。"));
-                    break;
-                case "extract":
-                    var result = engine.Smart(Destination(false));
-                    if (result.Success) Emit("close");
-                    else Emit("error", Localization.T("智能解压未完成，请检查密码、分卷和目标目录。") + Outputs(result.Outputs));
                     break;
                 case "open-file":
                     engine.CheckSource();
@@ -572,7 +622,7 @@ namespace ArcFlow.Settings
 
         private static string Outputs(List<string> paths)
         {
-            return paths.Count == 0 ? "" : "\n已提交：\n" + String.Join("\n", paths);
+            return paths.Count == 0 ? "" : "\n" + Localization.T("已提交：") + "\n" + String.Join("\n", paths);
         }
 
         private void ExtractSelected(string[] data)

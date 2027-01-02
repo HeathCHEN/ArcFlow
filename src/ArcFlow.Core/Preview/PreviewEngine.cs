@@ -21,7 +21,7 @@ namespace ArcFlow.Core.Preview
         private readonly string exe;
         private readonly int codePage;
         private readonly Func<bool> cancel;
-        private string detectedCodePage = "";
+        public int ExtractionCodePage { get; private set; }
         private readonly string commandPassword;
         private PasswordSession passwords;
         private VaultCredential vaultCredential;
@@ -153,10 +153,16 @@ namespace ArcFlow.Core.Preview
                 return unlocked;
             }, cancel);
             if (!nested) CheckSource();
-            if (!nested && listing != null && !string.IsNullOrEmpty(listing.DetectedCodePage))
-                detectedCodePage = listing.DetectedCodePage;
+            if (!nested) ExtractionCodePage = ListingCodePage(listing);
             if (listing != null) listings[path] = listing;
             return listing;
+        }
+
+        private int ListingCodePage(ArchiveListing listing)
+        {
+            int detected;
+            return codePage == 0 && listing != null && Int32.TryParse(listing.DetectedCodePage, out detected)
+                && detected > 0 && detected <= 65535 ? detected : codePage;
         }
 
         // A fresh reservation for every attempt prevents failed output or an old
@@ -172,6 +178,7 @@ namespace ArcFlow.Core.Preview
             if (matches.Count != entries.Count || matches.Select(e => e.Path.Replace('/', '\\')).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Count)
                 throw new InvalidOperationException("条目缺失或名称重复，无法安全提取。");
             bool encrypted = listing.Encrypted || matches.Any(e => e.Encrypted);
+            var entryCodePage = ListingCodePage(listing);
             string stage = null;
             try
             {
@@ -181,13 +188,13 @@ namespace ArcFlow.Core.Preview
                     {
                         Workspace.Release(stage);
                         stage = Workspace.Create();
-                        return PreviewNativeArchive.Run(exe, archive, password, codePage, stop, stage, selected) != null;
+                        return PreviewNativeArchive.Run(exe, archive, password, entryCodePage, stop, stage, selected) != null;
                     })) throw new InvalidOperationException("无法解密所选条目，请重新输入密码。");
                 }
                 else
                 {
                     stage = Workspace.Create();
-                    var args = "x -y -aou -spd" + (codePage > 0 ? " -mcp=" + codePage : "") +
+                    var args = "x -y -aou -spd" + (entryCodePage > 0 ? " -mcp=" + entryCodePage : "") +
                         " -o" + PathUtil.QuoteArg(stage) + " -- " + PathUtil.QuoteArg(archive);
                     foreach (var entry in entries) args += " " + PathUtil.QuoteArg(entry);
                     if (args.Length > 32000) throw new InvalidOperationException("选择的条目过多，请分批提取。");
@@ -247,8 +254,7 @@ namespace ArcFlow.Core.Preview
                 OpenFolderAfter = config.GetBool("openFolderAfter", false),
                 Password = Candidates(Archive).FirstOrDefault() ?? "",
                 Credential = vaultCredential ?? (passwords == null ? null : passwords.Credential),
-                CodePage = detectedCodePage != "" ? detectedCodePage :
-                    (codePage == 0 ? "" : codePage.ToString(CultureInfo.InvariantCulture)), Cancel = cancel
+                CodePage = ExtractionCodePage == 0 ? "" : ExtractionCodePage.ToString(CultureInfo.InvariantCulture), Cancel = cancel
             };
         }
 

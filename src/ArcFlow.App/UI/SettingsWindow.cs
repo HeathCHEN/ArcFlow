@@ -374,34 +374,35 @@ namespace ArcFlow.Settings
             var previewMaxEmbeddedRow = Number("previewMaxEmbeddedProbes", "内藏探测次数上限", 9999,
                 "限制一次预览最多做多少次内藏压缩包签名探测；0 表示不限制。");
             var previewMaxProbeMBRow = Number("previewMaxProbeMB", "单候选文件大小上限（MB）", 102400,
-                "候选文件超过该体积（MB）时不再自动解出或切片探测。");
+                "超过该体积的候选文件不会自动探测，也不能手动展开内层。");
             var previewPasswordBudgetRow = Number("previewPasswordBudgetSec", "内层密码自动尝试超时（秒）", 600,
                 "内层压缩包自动尝试密码库候选的总时长上限；超时后停止自动尝试，并保留手动输入入口。");
             var previewPageSizeRow = Number("previewPageSize", "预览分页加载条目数", 10000,
                 "预览目录每次分页加载显示的条目数。");
-            var previewMaxTreeCacheRow = Number("previewMaxTreeCacheNodes", "预览树缓存节点上限", 100000,
-                "预览展开树超过该节点数时不再写入树缓存，避免大型目录占用过多缓存空间。");
+            var previewMaxTreeCacheRow = Number("previewMaxTreeCacheNodes", "预览目录缓存节点上限", 100000,
+                "单个压缩包的目录超过该节点数时不写入缓存。");
             BindToggleToChildren(previewAutoToggle, previewMaxNestedRow, previewMaxCandidatesRow, previewMaxEmbeddedRow,
-                previewMaxProbeMBRow, previewPasswordBudgetRow, previewPageSizeRow, previewMaxTreeCacheRow);
+                previewPasswordBudgetRow);
             var previewCard = CollapsibleSettingCard(previewAutoToggle,
                 new FrameworkElement[] { previewMaxNestedRow, previewMaxCandidatesRow, previewMaxEmbeddedRow,
-                    previewMaxProbeMBRow, previewPasswordBudgetRow, previewPageSizeRow, previewMaxTreeCacheRow },
+                    previewPasswordBudgetRow },
                 "预览自动探测设置", "展开或收起预览自动探测设置");
             previewCard.Margin = new Thickness(0, 0, 0, 13);
             var previewCacheToggle = (CheckBox)Check("previewCache", "缓存压缩包结构",
-                "再次预览同一文件时，直接复用目录及后台展开的内层/内藏结构，无需重新解出、切片或扫描内藏签名。源压缩包变化，或改名/排除/嵌套/同名文件夹设置、自动识别开关变化后缓存自动失效。关闭后下列缓存上限设置将禁用；点击本行可展开或收起。");
+                "按包缓存完整且未加密的目录清单，不缓存展开树。再次预览内层或内藏压缩包时仍需解出或切片。");
             var previewCacheMaxMBRow = Number("previewCacheMaxMB", "缓存占用上限（MB）", 10240,
                 "超过上限时按最近使用时间清理旧缓存。填 0 表示不限制。");
             var previewCacheMaxDaysRow = Number("previewCacheMaxDays", "缓存保留期限（天）", 3650,
                 "超过天数的缓存会被清理。填 0 表示不限制。");
             var previewCacheMaxFilesRow = Number("previewCacheMaxFiles", "缓存压缩包数量上限", 5000,
                 "超过数量时按最近使用时间清理旧缓存。填 0 表示不限制。");
-            BindToggleToChildren(previewCacheToggle, previewCacheMaxMBRow, previewCacheMaxDaysRow, previewCacheMaxFilesRow);
+            BindToggleToChildren(previewCacheToggle, previewCacheMaxMBRow, previewCacheMaxDaysRow, previewCacheMaxFilesRow, previewMaxTreeCacheRow);
             var previewCacheCard = CollapsibleSettingCard(previewCacheToggle,
-                new FrameworkElement[] { previewCacheMaxMBRow, previewCacheMaxDaysRow, previewCacheMaxFilesRow },
+                new FrameworkElement[] { previewCacheMaxMBRow, previewCacheMaxDaysRow, previewCacheMaxFilesRow, previewMaxTreeCacheRow },
                 "压缩包结构缓存设置", "展开或收起压缩包结构缓存设置");
             previewCacheCard.Margin = new Thickness(0, 0, 0, 13);
             AddPage("预览与缓存", "解压设置", "\uE8A1",
+                Section("预览设置", previewPageSizeRow, previewMaxProbeMBRow),
                 SectionCards("后台自动探测", previewCard),
                 SectionCards("压缩包结构缓存", previewCacheCard),
                 Section("缓存维护",

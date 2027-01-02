@@ -27,7 +27,7 @@ namespace ArcFlow.Core.Cache
             days = config.GetInt("previewCacheMaxDays", 30);
             mb = config.GetInt("previewCacheMaxMB", 200);
             files = config.GetInt("previewCacheMaxFiles", 200);
-            var parts = new List<string> { "directory-v1", codePage.ToString() };
+            var parts = new List<string> { "directory-v2", codePage.ToString() };
             foreach (var key in new[] { "zipDir", "embeddedAuto", "previewAutoProbe", "previewMaxNested",
                 "previewMaxProbeCandidates", "previewMaxEmbeddedProbes", "previewMaxProbeMB", "previewPasswordBudgetSec",
                 "previewPageSize", "previewMaxTreeCacheNodes", "nesting", "nestingMuilt", "extractToSameNameFolder" })

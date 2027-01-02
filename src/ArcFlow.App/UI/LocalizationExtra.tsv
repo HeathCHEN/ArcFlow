@@ -188,6 +188,7 @@ detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/�
 正在应用解压规则…	Applying extraction rules…
 准备检查内藏压缩包…	Preparing to check embedded archives…
 预计结构按当前解压设置计算；嵌套包会在后台逐步展开，改名规则已应用。	Planned structure is calculated from current extraction settings; nested archives expand progressively in the background, and rename rules are applied.
+预计结构按当前解压设置计算，改名规则已应用。	Planned structure is calculated from current extraction settings with rename rules applied.
 预览后台自动探测已关闭（设置 → 解压设置 → 预览设置）	Background auto-probe for preview is off (Settings → Extraction → Preview)
 已缓存上次预览结构	Cached last preview structure
 已检查 {1} 个候选，仍有候选未检查	Checked {1} candidate(s); some candidates remain unchecked
@@ -348,6 +349,8 @@ ArcFlow - 直接打开	ArcFlow - Open directly
 压缩包已加密，需要密码	Encrypted; password required for listing
 已取消密码尝试。	Password attempt cancelled.
 正在检查内层压缩包…	Checking inner archives…
+正在检查第 {1} 个候选：{2}	Checking candidate {1}: {2}
+内层压缩包超过预览解出上限，未展开。	Inner archive exceeds the preview extraction limit and was not expanded.
 已检查 {1} 个候选，展开 {2} 个压缩包。	Checked {1} candidate(s); expanded {2} archive(s).
 请点击「输入密码预览」输入密码。	Click "Enter password to preview" to enter the password.
 智能解压未完成，请检查密码、分卷和目标目录。	Smart Extract did not complete; check the password, volumes, and output folder.
@@ -633,6 +636,7 @@ ArcFlow 密码列表	ArcFlow password list
 未能提交全部选中项。	Could not publish all selected items.
 已展开内层压缩包: 	Expanded nested archive:\s
 已提交：	Published:
+此文件可能运行程序。仅在信任其来源时打开。	This file may run a program. Open it only if you trust its source.
 手动指定代码页解压	Extract with filename code page
 ArcFlow - 正在压缩	ArcFlow - Compressing
 ArcFlow - 正在复制	ArcFlow - Copying

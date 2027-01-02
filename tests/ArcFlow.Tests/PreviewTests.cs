@@ -65,6 +65,11 @@ namespace ArcFlow.Tests
 
         private static void TestPreviewProjection()
         {
+            Check("preview confirms raw executable and shortcut names only",
+                PreviewTree.RequiresOpenConfirmation(@"dir\report.Ps1")
+                && PreviewTree.RequiresOpenConfirmation("link.library-ms")
+                && PreviewTree.RequiresOpenConfirmation("a.txt.EXE")
+                && !PreviewTree.RequiresOpenConfirmation(@"dir.exe\safe.txt"));
             var root = Path.GetDirectoryName(TempPath("preview-projection"));
             try
             {
@@ -382,6 +387,10 @@ namespace ArcFlow.Tests
                     budget.TryBeginProbe(false, 100) && budget.TryBeginProbe(true, 100)
                     && !budget.TryBeginProbe(true, 100) && !budget.TryBeginProbe(false, 2L * 1048576)
                     && !budget.TryBeginProbe(false, 0) && budget.Attempts == 2 && budget.EmbeddedAttempts == 1);
+                string skipReason;
+                Check("preview reports carrier budget separately from entry size",
+                    !budget.TryBeginProbe(true, 100, out skipReason) && skipReason == "budget"
+                    && !budget.TryBeginProbe(false, 1048577, out skipReason) && skipReason == "size");
                 budget.Charge(TimeSpan.FromSeconds(1));
                 Check("preview password budget charges elapsed", budget.PasswordTime == TimeSpan.FromSeconds(1));
                 budget.MarkExpanded();
@@ -633,6 +642,9 @@ namespace ArcFlow.Tests
                     Check("preview host switches to second archive",
                         SpinWait.SpinUntil(() => PreviewHasMessage(hostMessages, m => m[0] == "state"
                             && m[1].StartsWith("2 个文件") && m[1].Contains("解压后")), 8000));
+                    Check("preview second archive page arrived",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(hostMessages,
+                            m => m[0] == "items" && m[1] == "0" && m.Contains(secondZip)), 8000));
                     int before;
                     lock (hostMessages)
                     {
@@ -643,7 +655,9 @@ namespace ArcFlow.Tests
                     host.SelectArchive(1);
                     Check("preview host switching back replaces tree",
                         SpinWait.SpinUntil(() => PreviewHasMessageAfter(hostMessages, before,
-                            m => m[0] == "state" && m[1].StartsWith("1 个文件") && m[1].Contains("解压后")), 8000));
+                            m => m[0] == "items" && m[1] == "0" && m.Contains(firstZip)), 8000)
+                        && PreviewHasMessageAfter(hostMessages, before,
+                            m => m[0] == "state" && m[1].StartsWith("1 个文件") && m[1].Contains("解压后")));
                     lock (hostMessages)
                     {
                         var afterSwitch = hostMessages.Skip(before).Where(m => m[0] == "items" && m[1] == "0").ToList();
@@ -677,6 +691,18 @@ namespace ArcFlow.Tests
                     + "passProbeEnabled=0\r\n[renameName]\r\n1=a<--->x\r\n[renameExt]\r\n1=txt<--->md\r\n"
                     + "[excludeExt]\r\n1=tmp\r\n";
                 var config = new ConfigSnapshot("", root, ini);
+                var delta = Directory.CreateDirectory(Path.Combine(root, "delta")).FullName;
+                File.WriteAllText(Path.Combine(delta, "removed.txt"), "removed");
+                Eq("create anti base", 0, RunTool(selectedEngine, "a base.7z removed.txt", delta).ExitCode);
+                File.Move(Path.Combine(delta, "removed.txt"), Path.Combine(delta, "kept.txt"));
+                Eq("create anti update", 0, RunTool(selectedEngine, "u base.7z -u- -up0q3r2x2y2z2!delta.7z *.txt", delta).ExitCode);
+                var diff = Path.Combine(delta, "delta.7z");
+                var deltaListing = ArchiveListService.List(diff, null, selectedEngine, 0).Listing;
+                Check("preview excludes deletion markers from counts and entries",
+                    deltaListing != null && deltaListing.Files == 1 && deltaListing.Entries.Single().Path == "kept.txt");
+                var native = PreviewNativeArchive.Run(selectedEngine, diff, "", 0, () => false, outDir, new[] { "kept.txt" });
+                Check("native preview preserves item indices across deletion markers",
+                    native != null && native.TotalEntries == 1 && File.Exists(Path.Combine(outDir, "kept.txt")));
                 var messages = new List<string[]>();
                 PreviewStandaloneHost host = null;
                 try
@@ -838,7 +864,7 @@ namespace ArcFlow.Tests
                 var nestedZip = Path.Combine(fx, "nested.zip");
                 var nestedIni = "[set]\r\nzipDir=" + engineDir + "\r\ntargetDir=" + outDir
                     + "\r\nextractToSameNameFolder=0\r\npreviewCache=0\r\npreviewAutoProbe=1\r\n"
-                    + "embeddedAuto=0\r\npassProbeEnabled=0\r\n"
+                    + "nesting=1\r\nembeddedAuto=0\r\npassProbeEnabled=0\r\n"
                     + "[renameName]\r\n1=deep<--->renamed\r\n";
                 var nestedMessages = new List<string[]>();
                 PreviewStandaloneHost nestedHost = null;
@@ -859,7 +885,8 @@ namespace ArcFlow.Tests
                                 nodeId = items[i];
                     }
                     Check("preview host nested node projected after auto expand",
-                        nodeId != null, "id=" + nodeId);
+                        nodeId != null && PreviewHasMessage(nestedMessages, m => m[0] == "progress"
+                            && m[1].Contains("inner.zip") && m[5] == "activity"), "id=" + nodeId);
                     if (nodeId != null)
                     {
                         var beforeNested = 0;
@@ -887,6 +914,25 @@ namespace ArcFlow.Tests
                 finally
                 {
                     if (nestedHost != null) nestedHost.Dispose();
+                }
+
+                var manualMessages = new List<string[]>();
+                var manualConfig = new ConfigSnapshot("", root, nestedIni.Replace("nesting=1", "nesting=0"));
+                System.Diagnostics.ProcessStartInfo started = null;
+                using (var manual = new PreviewStandaloneHost(new[] { nestedZip }, manualConfig, 936,
+                    action => action(), fields => { lock (manualMessages) manualMessages.Add(fields); },
+                    start => { started = start; }))
+                {
+                    manual.SelectArchive(1);
+                    Check("preview respects disabled nesting without disabling manual expansion",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(manualMessages,
+                            m => m[0] == "items" && m[4] == "archive" && m[5] == "inner.zip"), 8000)
+                        && PreviewHasMessage(manualMessages, m => m[0] == "embedded" && m[2].Contains("嵌套设置")));
+                    manual.HandleUiMessage(new[] { "extract" });
+                    Check("preview launches interactive x with original source and code page then closes",
+                        SpinWait.SpinUntil(() => PreviewHasMessage(manualMessages, m => m[0] == "close"), 8000)
+                        && started != null && Path.GetFileName(started.FileName) == "ArcFlow.exe"
+                        && started.Arguments == "x --code-page=936 -- \"" + nestedZip + "\"");
                 }
 
                 // English preview strings come from the shared TSV resources.

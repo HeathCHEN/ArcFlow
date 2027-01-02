@@ -27,11 +27,20 @@ namespace ArcFlow.Core.Preview
         }
 
         public bool Exhausted { get { return Expanded >= nested || Attempts >= candidates; } }
+        public bool ExceedsSize(long size) { return size > bytes; }
 
         public bool TryBeginProbe(bool carrier, long size)
         {
-            if (Exhausted || size <= 0 || size > bytes) return false;
-            if (carrier && embedded > 0 && EmbeddedAttempts >= embedded) return false;
+            string reason;
+            return TryBeginProbe(carrier, size, out reason);
+        }
+
+        public bool TryBeginProbe(bool carrier, long size, out string reason)
+        {
+            reason = Expanded >= nested ? "limit"
+                : Attempts >= candidates || (carrier && embedded > 0 && EmbeddedAttempts >= embedded) ? "budget"
+                : size <= 0 ? "unreadable" : ExceedsSize(size) ? "size" : "";
+            if (reason != "") return false;
             Attempts++;
             if (carrier) EmbeddedAttempts++;
             return true;
@@ -155,6 +164,12 @@ namespace ArcFlow.Core.Preview
         {
             PreviewItem item;
             return index.TryGetValue(id, out item) ? item : null;
+        }
+
+        public static bool RequiresOpenConfirmation(string entryPath)
+        {
+            return Regex.IsMatch(entryPath, @"\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|reg|hta|pif|url|scf|cpl|msc|jar|xll|diagcab|application|appref-ms|settingcontent-ms|search-ms|website|contact|library-ms)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
         public static bool SafeEntry(string path)

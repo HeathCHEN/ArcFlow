@@ -6270,7 +6270,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-再次预览同一文件时，直接复用目录及后台展开的内层/内藏结构，无需重新解出、切片或扫描内藏签名。源压缩包变化，或改名/排除/嵌套/同名文件夹设置、自动识别开关变化后缓存自动失效。关闭后下列缓存上限设置将禁用；点击本行可展开或收起。	Reuses the cached directory and background-expanded inner/embedded structure when previewing the same file again, without re-extracting, slicing or scanning embedded signatures. Cache is invalidated when the source archive changes or rename/exclude/nested/same-name-folder settings or auto-detection change. When off, the cache limit settings below are disabled; click this row to expand or collapse.
+按包缓存完整且未加密的目录清单，不缓存展开树。再次预览内层或内藏压缩包时仍需解出或切片。	Caches complete, unencrypted listings per archive, not expanded trees. Nested or embedded archives still need to be extracted or sliced on subsequent previews.
 
 
 
@@ -12750,7 +12750,7 @@ Star 收藏	Star
 
 
 
-候选文件超过该体积（MB）时不再自动解出或切片探测。	Candidates larger than this size (MB) are no longer auto-extracted or slice-probed.
+超过该体积的候选文件不会自动探测，也不能手动展开内层。	Candidates above this size will not be probed automatically or expanded manually.
 
 
 
@@ -12790,15 +12790,8 @@ Star 收藏	Star
 
 
 
-预览树缓存节点上限	Preview tree cache node limit
-
-
-
-
-
-
-
-预览展开树超过该节点数时不再写入树缓存，避免大型目录占用过多缓存空间。	When the expanded preview tree exceeds this node count, it is no longer written to the tree cache to avoid excessive cache usage from large directories.
+预览目录缓存节点上限	Preview listing cache node limit
+单个压缩包的目录超过该节点数时不写入缓存。	Archive listings with more nodes than this limit are not cached.
 
 
 

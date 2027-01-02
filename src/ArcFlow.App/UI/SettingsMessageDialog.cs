@@ -27,7 +27,8 @@ namespace ArcFlow.Settings
             dialog.ShowDialog();
         }
 
-        internal static bool Confirm(Window owner, string title, string message, string confirmLabel, string cancelLabel = "取消")
+        internal static bool Confirm(Window owner, string title, string message, string confirmLabel, string cancelLabel = "取消",
+            bool defaultCancel = false)
         {
             StackPanel content;
             var dialog = CreateWindow(owner, title, out content);
@@ -38,7 +39,8 @@ namespace ArcFlow.Settings
             cancel.IsCancel = true;
             cancel.Margin = new Thickness(6, 0, 0, 0);
             var confirm = ActionButton(confirmLabel, () => { dialog.DialogResult = true; }, true);
-            confirm.IsDefault = true;
+            cancel.IsDefault = defaultCancel;
+            confirm.IsDefault = !defaultCancel;
             actions.Children.Add(cancel);
             actions.Children.Add(confirm);
             content.Children.Add(actions);

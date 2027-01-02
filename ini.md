@@ -95,7 +95,7 @@
 | 生效 | logLevel | set | 2.0(0) | 0 | 0 禁写 log.txt；1–5 依次增加删除、改名、命令错误、命令成功和其他记录。 |  |
 | 生效 | cmdLog | set | 2.11(9) | 0 | 写入 cmdLog.txt；密码参数掩码，保护库禁写。 |  |
 | 生效 | compactSettings  | set | 4.12.13 | 0 | 设置窗口简洁模式 | 1 收起设置项下方说明，悬停名称查看说明 |
-| 生效 | previewCache  | set | 4.11.0 | 1 | 缓存压缩包结构（预览缓存） | 源包/规则/embeddedAuto 变化后自动失效 |
+| 有限支持 | previewCache  | set | 4.11.0 | 1 | 按包缓存完整且未加密的目录清单 | 不缓存展开树、授权或暂存路径；内层仍需重新取出 |
 | 生效 | previewCacheMaxMB  | set | 4.11.0 | 200 | 预览缓存占用上限（MB） | 0 不限制 |
 | 生效 | previewCacheMaxDays  | set | 4.11.0 | 30 | 预览缓存保留天数 | 0 不限制 |
 | 生效 | previewCacheMaxFiles  | set | 4.11.0 | 200 | 最多缓存多少个压缩包 | 0 不限制 |
@@ -106,7 +106,7 @@
 | 生效 | previewMaxProbeMB  | set | 4.15.11 | 10240 | 单候选探测体积上限（MB） | 最小 1 |
 | 生效 | previewPasswordBudgetSec  | set | 4.15.11 | 15 | 内层密码自动尝试总时长（秒） | 最小 1 |
 | 生效 | previewPageSize  | set | 4.15.11 | 250 | 预览每次加载条目数 | 最小 1 |
-| 生效 | previewMaxTreeCacheNodes  | set | 4.15.11 | 4000 | 预览树缓存最大节点数 | 最小 1 |
+| 生效 | previewMaxTreeCacheNodes  | set | 4.15.11 | 4000 | 每份预览目录缓存最大节点数 | 1 至 100000 |
 | 有限支持 | icon | set | 2.0(0) | 空 | 右键菜单图标路径；托盘尝试图标文件，失败回退 ico.ico 或程序图标，不替换所有窗口。 |  |
 | 生效 | 1,2,3...  | password | 2.0(0) | 密码... | 如源有密码遍历密码,成功解压 | 按顺序遍历(把常用的添加在前面) |
 | 生效 | openZipName | menu | 2.0(0) | 用7-Zip打开 | `o`右键菜单名称 |  |
