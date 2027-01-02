@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using ArcFlow.Core;
 using ArcFlow.Core.Tasks;
 
@@ -12,6 +15,7 @@ namespace ArcFlow.Settings
         private readonly StackPanel rows = new StackPanel { Margin = new Thickness(4, 4, 8, 4) };
         private string detail, language;
         private int batchCount;
+        private bool expanded;
 
         internal TaskPipelineView()
         {
@@ -24,15 +28,22 @@ namespace ArcFlow.Settings
         internal void Show(string text, int count)
         {
             if (detail == text && batchCount == count && language == Localization.Current) return;
+            if (detail != text) expanded = false;
             detail = text;
             batchCount = count;
             language = Localization.Current;
             rows.Children.Clear();
             if (string.IsNullOrEmpty(text)) { ScrollToTop(); return; }
+            Rebuild();
+        }
 
-            var entry = TaskLog.Parse(text);
+        private void Rebuild()
+        {
+            rows.Children.Clear();
+            if (string.IsNullOrEmpty(detail)) return;
+            var entry = TaskLog.Parse(detail);
             if (entry == null) return;
-            var flow = new TaskPipeline(entry, count);
+            var flow = new TaskPipeline(entry, batchCount);
             var info = new StackPanel();
             info.Children.Add(Label(flow.Summary, "Ink", true));
             if (flow.Reason != null) info.Children.Add(Label(flow.Reason, "Validation"));
@@ -42,8 +53,58 @@ namespace ArcFlow.Settings
                 CornerRadius = new CornerRadius(7), Margin = new Thickness(0, 0, 0, 4) };
             banner.SetResourceReference(Border.BackgroundProperty, "BadgeFill");
             rows.Children.Add(banner);
+            if (flow.HasDetails)
+            {
+                rows.Children.Add(DetailToggle());
+                if (expanded) rows.Children.Add(DetailPanel(flow));
+            }
             for (int i = 0; i < flow.Stations.Count; i++)
                 rows.Children.Add(Station(flow.Stations[i], i, flow.Stations.Count));
+        }
+
+        private FrameworkElement DetailToggle()
+        {
+            string text = Localization.T(expanded ? "收起产物明细" : "查看全部产物明细");
+            var toggle = new ToggleButton {
+                Content = text, IsChecked = expanded, MinWidth = 0, Height = 24,
+                Padding = new Thickness(9, 0, 9, 0), FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Left, Cursor = Cursors.Hand,
+                Margin = new Thickness(0, 0, 0, 4), ToolTip = text
+            };
+            toggle.Style = (Style)Application.Current.FindResource("AppearanceSegment");
+            AutomationProperties.SetName(toggle, Localization.T(expanded ? "收起产物明细" : "显示全部产物明细"));
+            toggle.Checked += (sender, args) => { if (!expanded) { expanded = true; Rebuild(); } };
+            toggle.Unchecked += (sender, args) => { if (expanded) { expanded = false; Rebuild(); } };
+            return toggle;
+        }
+
+        private static FrameworkElement DetailPanel(TaskPipeline flow)
+        {
+            var panel = new StackPanel();
+            AddSection(panel, Localization.Format("产物：{1} 项", flow.Outputs.Count), flow.Outputs);
+            AddSection(panel, Localization.Format("移动 {1} 项", flow.Moved.Count), flow.Moved);
+            AddSection(panel, Localization.Format("复制 {1} 项", flow.Copies.Count), flow.Copies);
+            AddSection(panel, Localization.Format("重命名 {1} 项", flow.Renames.Count), flow.Renames);
+            var box = new Border { Child = panel, Padding = new Thickness(10, 6, 10, 8),
+                CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 0, 4) };
+            box.SetResourceReference(Border.BackgroundProperty, "ControlFill");
+            return box;
+        }
+
+        private static void AddSection(StackPanel panel, string title, IList<string> items)
+        {
+            if (items == null || items.Count == 0) return;
+            var head = Label(title, "Ink", true);
+            head.Margin = new Thickness(0, panel.Children.Count == 0 ? 0 : 8, 0, 2);
+            panel.Children.Add(head);
+            foreach (var item in items)
+            {
+                string display = Localization.TranslateDetail(item);
+                var line = Label(display, "Muted");
+                line.Margin = new Thickness(10, 1, 0, 1);
+                line.ToolTip = display;
+                panel.Children.Add(line);
+            }
         }
 
         internal void RefreshLanguage()
@@ -77,9 +138,11 @@ namespace ArcFlow.Settings
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
-            var rail = new Border { Width = 3, Margin = new Thickness(0, index == 0 ? 14 : 0, 0, 0) };
-            if (index == count - 1) { rail.Height = 14; rail.VerticalAlignment = VerticalAlignment.Top; }
-            rail.SetResourceReference(Border.BackgroundProperty, "Line");
+            var rail = new Border { Width = 2, HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, index == 0 ? 14 : 0, 0, 0) };
+            if (index == count - 1) { rail.Height = 14; rail.VerticalAlignment = VerticalAlignment.Top; rail.Margin = new Thickness(0); }
+            if (count <= 1) rail.Visibility = Visibility.Collapsed;
+            rail.SetResourceReference(Border.BackgroundProperty, "StageGroup");
             row.Children.Add(rail);
             var number = Label(stage == null ? "…" : (index + 1).ToString("00"), color);
             number.HorizontalAlignment = HorizontalAlignment.Center;

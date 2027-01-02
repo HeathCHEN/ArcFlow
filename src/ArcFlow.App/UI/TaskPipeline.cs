@@ -18,7 +18,16 @@ namespace ArcFlow.Settings
         }
 
         internal readonly List<Station> Stations = new List<Station>();
+        internal readonly List<string> Outputs = new List<string>();
+        internal readonly List<string> Moved = new List<string>();
+        internal readonly List<string> Copies = new List<string>();
+        internal readonly List<string> Renames = new List<string>();
         internal string Input, Summary, Output, Reason;
+
+        internal bool HasDetails
+        {
+            get { return Outputs.Count + Moved.Count + Copies.Count + Renames.Count > 0; }
+        }
 
         private static string First(IList<string> paths)
         {
@@ -30,7 +39,8 @@ namespace ArcFlow.Settings
         {
             Input = First(entry.Sources);
             if (Input == "") Input = entry.File;
-            Output = First(entry.Outputs);
+            Outputs.AddRange(entry.Outputs);
+            Output = First(Outputs);
             var summary = new List<string> { Localization.T(TaskLog.ActionName(entry)), Localization.T(entry.Result) };
             if (batchCount > 1)
             {
@@ -58,14 +68,20 @@ namespace ArcFlow.Settings
             var steps = TaskLog.FormatTaskSteps(null, entry, "");
             foreach (var step in steps)
             {
-                if (step.StartsWith("移动: ")) { moved++; continue; }
+                if (step.StartsWith("移动: ")) { moved++; Moved.Add(step.Substring(4)); continue; }
                 if (step.StartsWith("复制: ") || step.StartsWith("复制到: "))
                 {
                     // BuildExtractionEntry also writes a destination for every recorded copy.
-                    copies.Add(step.Substring(step.IndexOf(':') + 2));
+                    var destination = step.Substring(step.IndexOf(':') + 2);
+                    if (copies.Add(destination)) Copies.Add(destination);
                     continue;
                 }
-                if (Regex.IsMatch(step, "^(按规则改名|改名|重命名): ")) { renamed++; continue; }
+                if (Regex.IsMatch(step, "^(按规则改名|改名|重命名): "))
+                {
+                    renamed++;
+                    Renames.Add(step.Substring(step.IndexOf(": ", StringComparison.Ordinal) + 2));
+                    continue;
+                }
                 if (step.StartsWith("失败: ") || step.StartsWith("检查失败: "))
                 {
                     if (failure == null) failure = Note(step);
@@ -95,7 +111,7 @@ namespace ArcFlow.Settings
                 }
             }
             Reason = failure ?? skipped;
-            if (entry.Outputs.Count > 0) summary.Add(Localization.Format("产物：{1} 项", entry.Outputs.Count));
+            if (Outputs.Count > 0) summary.Add(Localization.Format("产物：{1} 项", Outputs.Count));
             if (entry.Files > 0 || entry.Size > 0)
                 summary.Add(Localization.Format("{1} 个文件 / {2}", entry.Files, UiText.Measure(TaskLog.FormatSize(entry.Size))));
             else
@@ -107,7 +123,7 @@ namespace ArcFlow.Settings
                     summary.Add(Localization.Format("解压大小 {1}", UiText.Measure(TaskLog.FormatSize(bytes))));
             }
             if (moved > 0) summary.Add(Localization.Format("移动 {1} 项", moved));
-            if (copies.Count > 0) summary.Add(Localization.Format("复制 {1} 项", copies.Count));
+            if (Copies.Count > 0) summary.Add(Localization.Format("复制 {1} 项", Copies.Count));
             if (renamed > 0) summary.Add(Localization.Format("重命名 {1} 项", renamed));
             Summary = string.Join("  ·  ", summary.Where(s => !string.IsNullOrEmpty(s)));
             if (extra.Count > 0)

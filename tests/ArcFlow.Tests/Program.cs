@@ -2395,12 +2395,18 @@ namespace ArcFlow.Tests
                 flow.Stations.Count == 4 && flow.Stations[1].Depth == 1 && flow.Stations[1].Notes.Count == 2
                 && flow.Stations[1].Stage.Status == "fail" && flow.Reason.Contains("bad archive")
                 && TaskLog.StageStatusText(flow.Stations[2].Stage) == "跳过" && flow.Stations[3].Stage.Status == "cancel");
+            Check("pipeline expandable details deduplicated",
+                flow.HasDetails && flow.Outputs.Count == 42 && flow.Moved.Count == 42
+                && flow.Copies.Count == 1 && flow.Copies[0] == @"C:\copy"
+                && flow.Renames.Count == 1 && flow.Renames[0] == "old -> new"
+                && flow.Outputs[41] == @"C:\out\41" && flow.Moved[41] == @"C:\out\41");
             Check("pipeline password masked", flow.Summary.Contains("***") && !raw.Contains("secret-value"));
             var old = TaskLog.Parse("[2020-02-02 00:00:00] C:\\old.zip\n  结果: 跳过\n  - 跳过: unavailable\n  - 密码: secret-value");
             var masked = TaskLog.ToText(null, old, null, true);
             var legacy = new Settings.TaskPipeline(TaskLog.Parse(masked), 1);
             Check("pipeline untimed legacy notes", legacy.Stations.All(s => s.Stage == null)
-                && legacy.Reason.Contains("unavailable") && !masked.Contains("secret-value"));
+                && legacy.Reason.Contains("unavailable") && !masked.Contains("secret-value")
+                && !legacy.HasDetails);
         }
 
         private static void TestTaskLog()

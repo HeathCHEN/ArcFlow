@@ -9104,6 +9104,9 @@ exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/fail
 密码匹配	Password matched
 调用日文乱码处理软件	Opening filename repair tool
 检查失败	Check failed
+查看全部产物明细	Show all output details
+收起产物明细	Hide output details
+显示全部产物明细	Show all output details
 
 
 

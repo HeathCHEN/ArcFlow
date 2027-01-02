@@ -78,6 +78,21 @@ foreach ($lang in 'zh-CN','en') {
             if (!$text.Contains($value)) { throw "Missing $value" }
         }
         if ($text -match 'demo-secret|data42.xp3' -or ($en -and $text -match '[一-鿿]')) { throw 'Unmasked, expanded or untranslated pipeline' }
+        $toggle = Find $pipeline @('显示全部产物明细','Show all output details')[[int]$en]
+        if (!$toggle) { throw 'Missing output details toggle' }
+        $toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Start-Sleep -Milliseconds 500
+        $expanded = @($pipeline.FindAll(4,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '|'
+        $expanded | Set-Content "$base\out\$lang-expanded.txt" -Encoding UTF8
+        if ($expanded -notmatch 'data42\.xp3') { throw 'Expanded output details missing items' }
+        if ($en -and $expanded -match '[一-鿿]') { throw ('Untranslated expanded output details: ' + (([regex]::Matches($expanded,'[一-鿿]+') | ForEach-Object Value | Select-Object -Unique) -join ',')) }
+        Screenshot $window "$lang-expanded"
+        $collapse = Find $pipeline @('收起产物明细','Hide output details')[[int]$en]
+        if (!$collapse) { throw 'Missing collapse output details toggle' }
+        $collapse.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Start-Sleep -Milliseconds 500
+        $collapsed = @($pipeline.FindAll(4,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join '|'
+        if ($collapsed -match 'data42.xp3') { throw 'Output details did not collapse' }
         $scroll = $pipeline.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
         if ($scroll.Current.VerticallyScrollable) {
             $scroll.SetScrollPercent(-1,100)
