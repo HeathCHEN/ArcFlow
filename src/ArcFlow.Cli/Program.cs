@@ -92,6 +92,17 @@ namespace ArcFlow.Cli
             catch { }
             CliArguments cli;
             try { cli = CliArguments.Parse(args); }
+            catch (ArgumentException ex)
+            {
+                // Invalid commands must not bootstrap or migrate the configuration.
+                try
+                {
+                    var language = IniDocument.Load(PathUtil.ConfigPath(AppDir)).Get("set", "language");
+                    return Invalid(UiText.T(ex.Message, language));
+                }
+                catch (IOException) { return Invalid(ex.Message); }
+                catch (UnauthorizedAccessException) { return Invalid(ex.Message); }
+            }
             catch (Exception ex) { return Invalid(ex.Message); }
             try
             {

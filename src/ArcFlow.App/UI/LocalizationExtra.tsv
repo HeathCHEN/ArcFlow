@@ -766,3 +766,28 @@ o 打开压缩包时不支持 --result、--notify 或 --open-folder。	o does no
 7-Zip 报告 1 个警告	7-Zip reported 1 warning
 检测到乱码，已跳过自动复制	Garbled filenames detected; automatic copy skipped
 压缩包为空或只包含空文件夹	The archive is empty or contains only empty folders
+保存请求不完整。	Incomplete save request.
+保存请求编号无效。	Invalid save request ID.
+未知设置项。	Unknown setting.
+未知规则列表。	Unknown rule list.
+ArcFlow 解压流程	ArcFlow extraction pipeline
+ArcFlow 预览流程	ArcFlow preview pipeline
+ArcFlow 监听流水线	ArcFlow watch pipeline
+实时配置	Current configuration
+预览会话	Preview session
+任务收尾帧	Task finalization frame
+预览收尾帧	Preview finalization frame
+Pipeline 注册	Registered in pipeline
+copy 需要 --to=目标文件夹。	copy requires --to=<destination folder>.
+--layout、--folder-name 和 --folder 互斥。	--layout, --folder-name and --folder are mutually exclusive.
+xc 使用 --result 时必须指定 --code-page。	xc requires --code-page when using --result.
+缺少输入路径或输入路径不存在。	Input path is missing or does not exist.
+--result 需要尚不存在的 .json 绝对路径，且父目录须已存在。	--result requires an absolute path to a new .json file in an existing folder.
+--code-page 需要有效的代码页编号，例如 936。	--code-page requires a valid code page number, e.g. 936.
+--parallel 需要 0 到 64 的整数。	--parallel requires an integer from 0 to 64.
+--limit 需要 0 到 1000000 的整数（0 表示不限制）。	--limit requires an integer from 0 to 1000000 (0 means unlimited).
+--level 需要 0 到 9 的整数。	--level requires an integer from 0 to 9.
+--threads 需要 0 到 64 的整数。	--threads requires an integer from 0 to 64.
+--volume 需要类似 100m、1g 的大小（可用 b/k/m/g 结尾）。	--volume requires a size such as 100m or 1g (suffix: b/k/m/g).
+--exclude-name 需要文件名中的普通文字。	--exclude-name requires literal filename text.
+--rename-ext 用法：旧后缀:新后缀。	Usage: --rename-ext=old:new.

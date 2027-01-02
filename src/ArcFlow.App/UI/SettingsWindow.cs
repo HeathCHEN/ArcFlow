@@ -734,7 +734,8 @@ namespace ArcFlow.Settings
                     || command.Item2.StartsWith("t ", StringComparison.Ordinal) || command.Item2.StartsWith("list ", StringComparison.Ordinal)
                     || command.Item2.StartsWith("detect ", StringComparison.Ordinal)
                     || command.Item2.StartsWith("plan ", StringComparison.Ordinal) || command.Item2.StartsWith("info", StringComparison.Ordinal);
-                string arguments = string.IsNullOrEmpty(commandScript) ? command.Item2 : "\"" + commandScript + "\" " + command.Item2;
+                string arguments = Localization.T(command.Item2);
+                if (!string.IsNullOrEmpty(commandScript)) arguments = "\"" + commandScript + "\" " + arguments;
                 lines.Add(Localization.T(command.Item1));
                 lines.Add("Start-Process -FilePath " + PowerShellLiteral(commandExecutable) +
                     " -ArgumentList " + PowerShellLiteral(arguments) + (wait ? " -Wait" : ""));

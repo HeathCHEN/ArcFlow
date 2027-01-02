@@ -91,6 +91,14 @@ namespace ArcFlow.Tests
                     && r.Err.Contains("ArcFlow: --result 需要尚不存在的 .json 绝对路径"), "exit=" + r.Exit + " err=" + r.Err);
                 r = RunCli("info", "--bad=x");
                 Check("cli info invalid option", r.Exit == 2 && r.Out == "" && r.Err.Contains("ArcFlow: 无效的命令参数：--bad=x"));
+                var englishApp = NewAppDir(tmpDir, "app-en", zipDir);
+                var englishIni = Path.Combine(englishApp, "ArcFlow.ini");
+                const string englishConfig = "[set]\r\nlanguage=en\r\n";
+                File.WriteAllText(englishIni, englishConfig);
+                r = RunProcess(Path.Combine(englishApp, "ArcFlow.exe"), tmpDir, "info", "--bad=x");
+                Check("invalid command respects language without migration", r.Exit == 2
+                    && r.Err.Contains("ArcFlow: Invalid command option: --bad=x")
+                    && File.ReadAllText(englishIni) == englishConfig);
                 r = RunCli("info", sample);
                 Check("cli info rejects positional", r.Exit == 2 && r.Out == "" && r.Err.Contains("info 不接受位置参数"));
                 r = RunCli("info", "--result=" + Path.Combine(tmpDir, "missing", "out.json"));

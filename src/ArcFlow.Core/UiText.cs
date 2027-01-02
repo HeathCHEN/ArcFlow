@@ -269,6 +269,18 @@ namespace ArcFlow.Core
             AddPattern(list, @"^打开文件失败。\n(.*)$", "Failed to open file.\n$1");
             AddPattern(list, @"^无法启动智能解压。\n(.*)$", "Could not start Smart Extract.\n$1");
             AddPattern(list, @"^程序异常：(.*)$", "Program error: $1");
+            AddPattern(list, @"^探测节点: (.*)$", "Probe node: $1");
+            AddPattern(list, @"^无效的命令参数：(.*)$", "Invalid command option: $1");
+            AddPattern(list, @"^选项应写在文件路径之前：(.*)$", "Options must precede file paths: $1");
+            AddPattern(list, @"^输入路径不存在：(.*)$", "Input path does not exist: $1");
+            AddPattern(list, @"^输出文件夹不存在：(.*)$", "Output folder does not exist: $1");
+            AddPattern(list, @"^无效的扩展名：(.*)$", "Invalid extension: $1");
+            AddPattern(list, @"^([a-z]+) 不接受位置参数。$", "$1 does not accept positional arguments.");
+            AddPattern(list, @"^不能重复指定 (--[a-z-]+)。$", "Cannot specify $1 more than once.");
+            AddPattern(list, @"^(--[a-z-]+) 可选值：(.*)$", "Valid values for $1: $2");
+            AddPattern(list, @"^(--[a-z-]+) 需要有效的单个文件名或文件夹名。$", "$1 requires a single valid file or folder name.");
+            AddPattern(list, @"^(--[a-z-]+) 需要绝对文件夹路径。$", "$1 requires an absolute folder path.");
+            AddPattern(list, @"^--precheck-dir 需要已存在的绝对文件夹路径。(.*)$", "--precheck-dir requires an absolute path to an existing folder: $1");
             return list;
         }
 
@@ -279,6 +291,10 @@ namespace ArcFlow.Core
             string translated;
             if (EnglishText.TryGetValue(text, out translated))
                 return translated;
+            const string examplePrefix = "ArcFlow.exe ";
+            if (text.StartsWith(examplePrefix, StringComparison.Ordinal)
+                && EnglishText.TryGetValue(text.Substring(examplePrefix.Length), out translated))
+                return examplePrefix + translated;
             if (text.StartsWith("检查失败: ", StringComparison.Ordinal))
                 return "Check failed: " + TranslateInnerValue(text.Substring(6));
             foreach (var separator in new[] { ": ", "：" })

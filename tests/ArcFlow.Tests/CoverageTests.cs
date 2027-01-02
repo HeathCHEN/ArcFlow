@@ -694,6 +694,10 @@ namespace ArcFlow.Tests
                 Localization.SetCurrent("en");
                 Check("localization has known key", Localization.HasTranslation("任务列表"));
                 Eq("shared CLI password prompt", "ArcFlow - Enter archive password", ArcFlow.Core.UiText.T("ArcFlow - 输入压缩包密码"));
+                Eq("localized example retains executable", @"ArcFlow.exe detect ""C:\docs\sample.zip"" ""C:\Data\archive.part1.rar""",
+                    Localization.T(@"ArcFlow.exe detect ""C:\docs\sample.zip"" ""C:\资料\待解压.part1.rar"""));
+                Eq("localized option choices", "Valid values for --notify: on|off", Localization.T("--notify 可选值：on|off"));
+                Eq("localized flow title", "ArcFlow preview pipeline", Localization.T(ArcFlow.Core.Flow.FlowTrace.PreviewTitle));
                 Eq("check aggregate translation", "Check complete: 2 passed, 0 failed, 1 missing volumes",
                     Localization.T("检查完成：2 正常，0 失败，1 缺卷"));
                 Eq("watch notification keeps filename", @"Extraction started: D:\资料\成功.zip",

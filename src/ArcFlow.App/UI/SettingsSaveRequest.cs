@@ -53,7 +53,7 @@ namespace ArcFlow.Settings
             int count;
             if (index >= data.Length || !int.TryParse(data[index++], NumberStyles.None, CultureInfo.InvariantCulture, out count)
                 || count > (data.Length - index) / width)
-                throw new FormatException("保存请求不完整。");
+                throw new FormatException(Localization.T("保存请求不完整。"));
             return count;
         }
 
@@ -61,7 +61,7 @@ namespace ArcFlow.Settings
         {
             Guid id;
             if (data.Length < 3 || data[0] != "save" || data[1] != "apply" && !Guid.TryParseExact(data[1], "N", out id))
-                throw new FormatException("保存请求编号无效。");
+                throw new FormatException(Localization.T("保存请求编号无效。"));
             var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var rules = new Dictionary<string, string[]>();
             var index = 2;
@@ -69,14 +69,14 @@ namespace ArcFlow.Settings
             for (int i = 0; i < count; i++)
             {
                 var entry = ConfigSchema.Find(data[index++]);
-                if (entry == null || entry.Section == "temp") throw new FormatException("未知设置项。");
+                if (entry == null || entry.Section == "temp") throw new FormatException(Localization.T("未知设置项。"));
                 fields.Add(entry.Key, data[index++]);
             }
             while (index < data.Length)
             {
                 var key = data[index++];
                 if (key != "watchDirs" && key != "passFiles" && !RuleSections.Contains(key))
-                    throw new FormatException("未知规则列表。");
+                    throw new FormatException(Localization.T("未知规则列表。"));
                 var length = Count(data, ref index, 1);
                 var values = new string[length];
                 Array.Copy(data, index, values, 0, length);
