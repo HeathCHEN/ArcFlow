@@ -40,11 +40,25 @@ namespace ArcFlow.Tests
             Dispatcher.PushFrame(frame);
         }
 
+        private static Rect VisibleBounds(TextBlock label)
+        {
+            // UIA reports the full layout box even while a machine is scrolling
+            // out of the clipped conveyor. Only painted pixels can cover a title.
+            var bounds = new TextBlockAutomationPeer(label).GetBoundingRectangle();
+            for (var parent = VisualTreeHelper.GetParent(label) as UIElement; parent != null;
+                parent = VisualTreeHelper.GetParent(parent) as UIElement)
+            {
+                if (!parent.ClipToBounds) continue;
+                bounds.Intersect(new Rect(parent.PointToScreen(new Point()),
+                    parent.PointToScreen(new Point(parent.RenderSize.Width, parent.RenderSize.Height))));
+            }
+            return bounds;
+        }
+
         private static void Capture(ProgressWindow view, string folder, string name)
         {
             view.UpdateLayout();
-            var elements = Labels(view).ToDictionary(t => AutomationProperties.GetAutomationId(t),
-                t => new TextBlockAutomationPeer(t).GetBoundingRectangle());
+            var elements = Labels(view).ToDictionary(t => AutomationProperties.GetAutomationId(t), VisibleBounds);
             var overlaps = new List<string>();
             foreach (var pair in elements)
             {
@@ -57,7 +71,8 @@ namespace ArcFlow.Tests
                     if (intersection.Width > 1 && intersection.Height > 1) overlaps.Add(pair.Key + "/" + other.Key);
                 }
             }
-            Check(name + " UIA bounds", elements.ContainsKey("ConveyorProduct") && elements.ContainsKey("ConveyorState")
+            Check(name + " UIA bounds", elements.ContainsKey("ConveyorProduct") && !elements["ConveyorProduct"].IsEmpty
+                && elements.ContainsKey("ConveyorState") && !elements["ConveyorState"].IsEmpty
                 && overlaps.Count == 0, String.Join(",", overlaps));
             var shot = new RenderTargetBitmap((int)Math.Ceiling(view.ActualWidth * 1.5),
                 (int)Math.Ceiling(view.ActualHeight * 1.5), 144, 144, PixelFormats.Pbgra32);
