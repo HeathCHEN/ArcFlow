@@ -582,6 +582,22 @@ namespace ArcFlow.Tests
             }
         }
 
+        // Dispose signals the worker asynchronously. A previous preview can still publish
+        // its close event after cleanup, so assert against the matching snapshot itself.
+        private static FlowTraceDocument WaitForPreviewFlow(string check, string archive, List<string[]> messages, bool closed = false)
+        {
+            var doc = new FlowTraceDocument();
+            var ready = SpinWait.SpinUntil(() =>
+            {
+                if (!PreviewHasMessage(messages, m => m[0] == "tree")) return false;
+                doc = FlowTrace.Parse(FlowTraceStore.Read(FlowTraceStore.PreviewKind));
+                return doc.State == "done" && doc.Meta.StartsWith("文件: " + Path.GetFileName(archive) + " · ", StringComparison.Ordinal)
+                    && doc.Meta.EndsWith(" · 已关闭", StringComparison.Ordinal) == closed;
+            }, closed ? 6000 : 12000);
+            Check(check, ready, doc.Meta);
+            return doc;
+        }
+
         /// <summary>预览宿主集成测试在 engine 组运行（需要 7-Zip 读取目录/探测内层包）。</summary>
         private static void TestFlowPreviewHostLive()
         {
@@ -600,11 +616,7 @@ namespace ArcFlow.Tests
                     host = new PreviewStandaloneHost(new[] { nestedZip }, config, 0,
                         action => action(), fields => { lock (messages) messages.Add(fields); });
                     host.SelectArchive(1);
-                    // A previous host can still publish its asynchronous close to the shared trace.
-                    Check("preview live flow waits for load state",
-                        SpinWait.SpinUntil(() => PreviewHasMessage(messages, m => m[0] == "tree")
-                            && FlowTraceStore.Read(FlowTraceStore.PreviewKind).Contains("state=done"), 12000));
-                    var doc = FlowTrace.Parse(FlowTraceStore.Read(FlowTraceStore.PreviewKind));
+                    var doc = WaitForPreviewFlow("preview live flow waits for load state", nestedZip, messages);
                     Check("preview live flow header and meta",
                         doc.Title == FlowTrace.PreviewTitle && doc.State == "done"
                         && doc.Meta.Contains("文件: nested.zip") && doc.Meta.Contains("视图: 预计解压结构")
@@ -624,9 +636,7 @@ namespace ArcFlow.Tests
                         probe == null ? "no probe frame" : probe.Label);
                     host.Dispose();
                     host = null;
-                    Check("preview live flow closes with done",
-                        SpinWait.SpinUntil(() => FlowTraceStore.Read(FlowTraceStore.PreviewKind).Contains("已关闭"), 6000));
-                    var closed = FlowTrace.Parse(FlowTraceStore.Read(FlowTraceStore.PreviewKind));
+                    var closed = WaitForPreviewFlow("preview live flow closes with done", nestedZip, messages, true);
                     Check("preview close records close step", closed.State == "done"
                         && FlowFindStep(closed, "preview-close").Status == "完成");
                 }
@@ -646,10 +656,7 @@ namespace ArcFlow.Tests
                     offHost = new PreviewStandaloneHost(new[] { sampleZip }, noAuto, 0,
                         action => action(), fields => { lock (offMessages) offMessages.Add(fields); });
                     offHost.SelectArchive(1);
-                    Check("preview live flow auto probe off completes",
-                        SpinWait.SpinUntil(() => PreviewHasMessage(offMessages, m => m[0] == "tree")
-                            && FlowTraceStore.Read(FlowTraceStore.PreviewKind).Contains("state=done"), 12000));
-                    var offDoc = FlowTrace.Parse(FlowTraceStore.Read(FlowTraceStore.PreviewKind));
+                    var offDoc = WaitForPreviewFlow("preview live flow auto probe off completes", sampleZip, offMessages);
                     Check("preview live flow auto probe off skips probe steps",
                         offDoc.Meta.Contains("自动探测已关闭")
                         && FlowFindStep(offDoc, "preview-probe-plan").Status == "已跳过"
