@@ -143,7 +143,14 @@ namespace ArcFlow.Core.Preview
                 OutputCommit.Check(cancel);
                 if (result.Listing != null && result.Listing.Readable && !result.Listing.Locked) return result.Listing;
                 if (!result.Issues.Any(i => (i.Message ?? "").Contains("密码") || (i.Message ?? "").Contains("加密")))
+                {
+                    if (nested || !root.IsVolume)
+                    {
+                        var tail = ReadZipTail(path);
+                        if (tail != null) return tail;
+                    }
                     throw new IOException("无法读取压缩包目录，请检查引擎及分卷。");
+                }
                 ArchiveListing unlocked = null;
                 Authorize(path, automatic, (password, stop) =>
                 {
@@ -156,6 +163,26 @@ namespace ArcFlow.Core.Preview
             if (!nested) ExtractionCodePage = ListingCodePage(listing);
             if (listing != null) listings[path] = listing;
             return listing;
+        }
+
+        private ArchiveListing ReadZipTail(string path)
+        {
+            var info = EmbeddedArchive.ZipTailInfoFile(path);
+            if (info == null || info.ZipStart <= 0 || info.Disk != 0 || info.CdDisk != 0 ||
+                info.EntDisk != info.EntTotal || info.EocdEnd != new FileInfo(path).Length) return null;
+            var tail = ZipProbe.ParseZipTail(path, codePage, cancel);
+            if (tail == null) return null;
+            var result = new ArchiveListing { Archive = path, Readable = true, ZipPrefix = info.ZipStart,
+                Encrypted = tail.Encrypted, TotalEntries = tail.Entries.Count, ReturnedEntries = tail.Entries.Count };
+            foreach (var item in tail.Entries)
+            {
+                OutputCommit.Check(cancel);
+                if (item.Folder) result.Folders++;
+                else { result.Files++; result.Bytes = checked(result.Bytes + item.Size); }
+                result.Entries.Add(new ArchiveListEntry { Path = item.Path.Replace('/', '\\'), Folder = item.Folder,
+                    Size = item.Size, Encrypted = item.Encrypted });
+            }
+            return result;
         }
 
         private int ListingCodePage(ArchiveListing listing)
@@ -194,7 +221,9 @@ namespace ArcFlow.Core.Preview
                 else
                 {
                     stage = Workspace.Create();
-                    var args = "x -y -aou -spd" + (entryCodePage > 0 ? " -mcp=" + entryCodePage : "") +
+                    // Large carrier prefixes exceed 7-Zip's default signature search range.
+                    var zip = listing.ZipPrefix > 0 ? " -tzip:s" + listing.ZipPrefix.ToString(CultureInfo.InvariantCulture) : "";
+                    var args = "x -y -aou -spd" + zip + (entryCodePage > 0 ? " -mcp=" + entryCodePage : "") +
                         " -o" + PathUtil.QuoteArg(stage) + " -- " + PathUtil.QuoteArg(archive);
                     foreach (var entry in entries) args += " " + PathUtil.QuoteArg(entry);
                     if (args.Length > 32000) throw new InvalidOperationException("选择的条目过多，请分批提取。");

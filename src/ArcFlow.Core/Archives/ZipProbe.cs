@@ -264,6 +264,11 @@ namespace ArcFlow.Core.Archives
 
         public static ZipTailListing ParseZipTail(string path)
         {
+            return ParseZipTail(path, 0, null);
+        }
+
+        internal static ZipTailListing ParseZipTail(string path, int codePage, Func<bool> cancel)
+        {
             if (string.IsNullOrEmpty(path) || !File.Exists(path) || Directory.Exists(path)) return null;
             var info = EmbeddedArchive.ZipTailInfoFile(path);
             if (info == null || info.ZipStart < 0) return null;
@@ -278,6 +283,7 @@ namespace ArcFlow.Core.Archives
                     var listing = new ZipTailListing();
                     for (long idx = 0; idx < total; idx++)
                     {
+                        if (cancel != null && cancel()) throw new OperationCanceledException();
                         var header = ReadAt(f, cdAbs, 46);
                         if (header.Length != 46) return null;
                         if (U32(header, 0) != 0x02014B50) return null;
@@ -333,7 +339,8 @@ namespace ArcFlow.Core.Archives
                             var comment = ReadAt(f, afterName + extraLen, commentLen);
                             if (comment.Length != commentLen) return null;
                         }
-                        var name = DecodeZipEntryName(nameBuf, flags);
+                        var name = codePage > 0 && (flags & 0x800) == 0
+                            ? Encoding.GetEncoding(codePage).GetString(nameBuf) : DecodeZipEntryName(nameBuf, flags);
                         var folder = name.EndsWith("/", StringComparison.Ordinal) || (attributes & 0x10) != 0;
                         name = name.Replace('\\', '/').TrimEnd('/');
                         var entryEnd = afterName + extraLen + commentLen;
@@ -352,6 +359,7 @@ namespace ArcFlow.Core.Archives
                     return listing.Entries.Count > 0 ? listing : null;
                 }
             }
+            catch (OperationCanceledException) { throw; }
             catch { return null; }
         }
 

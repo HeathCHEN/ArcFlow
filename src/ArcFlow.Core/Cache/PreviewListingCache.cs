@@ -55,7 +55,7 @@ namespace ArcFlow.Core.Cache
 
         private bool Fits(ArchiveListing listing)
         {
-            if (listing == null || listing.Entries.Count > limit || listing.Incomplete || listing.Truncated ||
+            if (listing == null || listing.ZipPrefix != 0 || listing.Entries.Count > limit || listing.Incomplete || listing.Truncated ||
                 !listing.Readable || listing.Locked || listing.Encrypted) return false;
             var folders = new HashSet<string>(StringComparer.Ordinal);
             int count = 0;

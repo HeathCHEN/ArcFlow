@@ -538,6 +538,23 @@ namespace ArcFlow.Tests
                 File.Copy(Path.Combine(fx, "multi.zip"), multi);
                 File.Copy(Path.Combine(fx, "secret-aes.zip"), secret);
 
+                var carrier = Path.Combine(root, "carrier.mp4");
+                using (var output = File.Create(carrier))
+                using (var input = File.OpenRead(sample))
+                {
+                    output.Position = 12 * 1024 * 1024;
+                    input.CopyTo(output);
+                }
+                using (var engine = new PreviewEngine(config, "", 0, () => false, tempDir, cacheDir))
+                {
+                    var listing = engine.Load(carrier, false, false);
+                    Check("preview reads ZIP directory beyond normal signature search",
+                        listing != null && listing.Files == 1 && listing.Entries.Single().Path == "a.txt");
+                    var staged = engine.Stage(carrier, new[] { "a.txt" }, false);
+                    Check("preview stages entry beyond normal signature search",
+                        File.ReadAllText(Path.Combine(staged, "a.txt")).StartsWith("arcflow-test"));
+                }
+
                 using (var engine = new PreviewEngine(config, "", 0, () => false, tempDir, cacheDir))
                 {
                     var listing = engine.Load(sample, false, false);

@@ -23,6 +23,7 @@ namespace ArcFlow.Core.Archives
     public sealed class ArchiveListing
     {
         public string Archive = "";
+        internal long ZipPrefix;
         public bool Readable;
         public bool Encrypted;
         public bool Locked;
