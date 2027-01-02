@@ -19,27 +19,40 @@ namespace ArcFlow.Settings
     // Switching archives retires the queue AND any replies already on Dispatcher.
     internal sealed class PreviewStandaloneHost : IDisposable
     {
+        private sealed class PendingPasswordTarget
+        {
+            internal PreviewItem Node;
+            internal bool Carrier;
+            internal string Scope = "inner";
+        }
+
         private readonly List<string> archives;
         private readonly ConfigSnapshot config;
         private readonly int codePage;
         private readonly Action<string[]> receive;
         private readonly Action<Action> post;
         private readonly Action<ProcessStartInfo> launch;
+        private readonly Func<VaultUnlockRequest, VaultCredential> vaultUnlock;
         private readonly object gate = new object();
         private readonly Queue<string[]> requests = new Queue<string[]>();
+        private readonly List<PendingPasswordTarget> pendingTargets = new List<PendingPasswordTarget>();
         private volatile int generation;
         private volatile bool closed;
+        private volatile bool hasPendingTargets;
         private int currentIndex, active;
-        private PreviewEngine engine;
+        private volatile PreviewEngine engine;
         private PreviewProjector projector;
         private PreviewProjectionResult plan;
         private PreviewTree tree;
         private PreviewFlowTrace flowTrace;
         private readonly Dictionary<string, int> skipped = new Dictionary<string, int>();
         private readonly List<ProbeSkipDetail> examples = new List<ProbeSkipDetail>();
+        private string lastExpandPasswordNotice = "";
 
         internal PreviewStandaloneHost(IEnumerable<string> archives, ConfigSnapshot config, int codePage,
-            Action<Action> post, Action<string[]> receive, Action<ProcessStartInfo> launch = null)
+            Action<Action> post, Action<string[]> receive,
+            Action<ProcessStartInfo> launch = null,
+            Func<VaultUnlockRequest, VaultCredential> vaultUnlock = null)
         {
             this.archives = archives.ToList();
             this.config = config;
@@ -47,6 +60,7 @@ namespace ArcFlow.Settings
             this.post = post;
             this.launch = launch ?? LaunchTask;
             this.receive = receive;
+            this.vaultUnlock = vaultUnlock;
             // Keep the worker alive through WPF shutdown for owned staging cleanup.
             new Thread(Work) { Name = "ArcFlow preview", IsBackground = false }.Start();
         }
@@ -72,16 +86,29 @@ namespace ArcFlow.Settings
             lock (gate)
             {
                 if (closed) return;
-                if (data[0] == "select" || data[0] == "unlock" || data[0] == "cancel-password")
+                if (data[0] == "cancel-password")
+                {
+                    var current = engine;
+                    if (current != null) current.CancelPasswords();
+                    return;
+                }
+                if (data[0] == "unlock" && hasPendingTargets)
+                {
+                    // 外层已解锁，本次输入只针对待展开的内层/内藏压缩包，不清空当前树。
+                    requests.Enqueue(new[] { "unlock-target", data.Length > 1 ? data[1] ?? "" : "" });
+                    Monitor.Pulse(gate);
+                    return;
+                }
+                if (data[0] == "select" || data[0] == "unlock")
                 {
                     int index = currentIndex;
                     if (data[0] == "select" && (data.Length < 2 || !Int32.TryParse(data[1], out index))) return;
                     if (index < 1 || index > archives.Count) return;
                     currentIndex = index;
+                    hasPendingTargets = false;
                     generation++;
                     requests.Clear();
-                    data = new[] { data[0] == "cancel-password" ? "cancel" : "load", archives[index - 1],
-                        data[0] == "unlock" && data.Length > 1 ? data[1] : "" };
+                    data = new[] { "load", archives[index - 1], data[0] == "unlock" && data.Length > 1 ? data[1] : "" };
                 }
                 requests.Enqueue(data);
                 Monitor.Pulse(gate);
@@ -100,6 +127,8 @@ namespace ArcFlow.Settings
 
         private void Retire()
         {
+            pendingTargets.Clear();
+            hasPendingTargets = false;
             tree = null;
             skipped.Clear();
             examples.Clear();
@@ -128,12 +157,21 @@ namespace ArcFlow.Settings
                         if (data[0] == "load" || data[0] == "cancel")
                         {
                             Retire();
-                            if (data[0] == "cancel") Locked(Localization.T("已取消密码尝试。"), false);
+                            if (data[0] == "cancel") Locked(Localization.T("已取消密码尝试。"), false, true);
                             else Load(data[1], data[2]);
                             data[2] = "";
                         }
                         else if (engine != null && data[0] == "extract") StartExtraction();
-                        else if (tree != null) Dispatch(data);
+                        else if (data[0] == "unlock-target")
+                        {
+                            if (engine != null && tree != null) UnlockPendingTarget(data.Length > 1 ? data[1] ?? "" : "");
+                        }
+                        else if (data[0] == "password-prompt-cancelled")
+                        {
+                            if (!Cancelled()) Emit("password", "0", "1", "0",
+                                Localization.T("已跳过密码，保持只读预览。可点「输入密码」重试。"));
+                        }
+                        else if (tree != null || data[0] == "ask-password") Dispatch(data);
                     }
                     catch (OperationCanceledException)
                     {
@@ -166,7 +204,7 @@ namespace ArcFlow.Settings
             }
         }
 
-        private void Locked(string passwordHint, bool wrongPassword)
+        private void Locked(string passwordHint, bool wrongPassword, bool canInput)
         {
             var summary = Localization.T("已加密 · 目录需要密码");
             var detail = Localization.T(wrongPassword
@@ -176,25 +214,104 @@ namespace ArcFlow.Settings
             Emit("state", summary, detail, hint, "0", "1", "0");
             Emit("tree", "", Localization.T("需要密码才能查看目录"));
             Emit("embedded", "0", "");
-            Emit("password", "0", "0", "0", passwordHint ?? "");
+            Emit("password", "0", canInput ? "1" : "0", "0", passwordHint ?? "");
+        }
+
+        private static string ScopeText(string scope)
+        {
+            return Localization.T(scope == "embedded" ? "内藏压缩包" : scope == "inner" ? "内层压缩包" : "外层压缩包");
+        }
+
+        private static string SourceNote(string source)
+        {
+            var text = Localization.T(source == "library" ? "密码来自密码库" : "密码由你输入");
+            return text + (Localization.IsEnglish ? ". " : "。");
+        }
+
+        private static bool IsPasswordFailure(PreviewPasswordReport report)
+        {
+            if (report == null) return false;
+            return report.Outcome == "missed" || report.Outcome == "none"
+                || report.Outcome == "timeout" || report.Outcome == "cancelled";
+        }
+
+        private static string PasswordNotice(PreviewPasswordReport report, bool wrongManual, string scope)
+        {
+            if (wrongManual) return Localization.T("密码不正确，请重试；取消可继续只读预览。");
+            if (report == null) return Localization.T("密码库没有可用密码（未解锁、为空或读取失败），请手动输入或取消。");
+            if (report.Outcome == "cancelled") return Localization.T("已取消密码库尝试，继续只读预览。");
+            if (report.Outcome == "timeout")
+                return Localization.Format("密码库校验超时（已试 {1} 条），请手动输入或取消。", report.Tried);
+            if (report.Outcome == "matched") return "";
+            if (report.Tried > 0)
+            {
+                if (scope == "outer")
+                    return Localization.Format("密码库未命中（已试 {1} 条），请手动输入或取消。", report.Tried);
+                if (scope == "inner")
+                    return Localization.Format("密码库没有解开内层压缩包（已试 {1} 条）。请输入这个压缩包的密码；取消可继续只读预览。", report.Tried);
+                return Localization.Format("密码库没有解开内藏压缩包（已试 {1} 条）。请输入这个压缩包的密码；取消可继续只读预览。", report.Tried);
+            }
+            if (report.Issue == "disabled")
+                return Localization.T("密码探测已关闭。请输入这个压缩包的密码；取消可继续只读预览。");
+            if (report.Issue == "locked" || report.Issue == "unreadable")
+                return Localization.T("密码库没有可用密码（未解锁、为空或读取失败），请手动输入或取消。");
+            if (scope != "outer") return Localization.T("没有可用密码解开内层压缩包");
+            return Localization.T("密码库没有可用密码（未解锁、为空或读取失败），请手动输入或取消。");
+        }
+
+        private void OnPasswordEvent(PreviewPasswordEvent value)
+        {
+            if (value == null) return;
+            switch (value.Kind)
+            {
+                case "unlocking":
+                    if (value.Scope == "outer")
+                        Emit("password", "1", "0", "0", Localization.T("正在读取密码库（若开启保护会先请求解锁）…"));
+                    break;
+                case "trying":
+                {
+                    string text;
+                    if (value.Scope == "outer")
+                        text = Localization.Format("正在尝试密码库（第 {1}/{2} 条）", value.Index, value.Total);
+                    else if (value.Scope == "inner")
+                        text = Localization.Format("正在尝试用内层压缩包密码（第 {1}/{2} 条）…", value.Index, value.Total);
+                    else
+                        text = Localization.Format("正在尝试用密码（第 {1}/{2} 条）…", value.Index, value.Total);
+                    if (value.Scope == "outer")
+                        Emit("password", "1", "0", "0", text);
+                    else
+                        Emit("status", text);
+                    break;
+                }
+                case "matched":
+                    if (!string.IsNullOrEmpty(value.Password))
+                        Emit("found-password", value.Password, value.Source ?? "", value.Scope ?? "");
+                    break;
+            }
         }
 
         private void Load(string path, string password)
         {
             if (config == null) throw new InvalidOperationException("无法读取预览配置。");
+            pendingTargets.Clear();
+            hasPendingTargets = false;
+            lastExpandPasswordNotice = "";
+            Emit("found-password", "", "", "");
             flowTrace = new PreviewFlowTrace(config, path);
             var options = new PreviewProjectionOptions(config);
             projector = new PreviewProjector(options);
             engine = new PreviewEngine(config, password, codePage, Cancelled, Path.GetTempPath(), null, options);
-            engine.VaultUnlock = PromptVaultUnlock;
+            engine.VaultUnlock = vaultUnlock ?? (Func<VaultUnlockRequest, VaultCredential>)PromptVaultUnlock;
+            engine.PasswordEvent = OnPasswordEvent;
             engine.Workspace.Reap(DateTime.UtcNow);
             Emit("password", "1", "0", "0", Localization.T("正在读取目录，可取消自动尝试。"));
-            var listing = engine.Load(path, false, false);
+            var listing = engine.Load(path, false, password == "", "outer", password == "" ? null : password);
+            var report = engine.LastPassword ?? new PreviewPasswordReport();
             if (listing == null)
             {
                 flowTrace.Fail(password == "" ? "此压缩包已加密，需要密码" : "密码不正确，或压缩包已损坏");
                 Retire();
-                Locked(Localization.T(password == "" ? "此压缩包已加密，请点击「输入密码预览」。" : "密码不正确，或压缩包已损坏。"), password != "");
+                Locked(PasswordNotice(report, password != "", "outer"), password != "", true);
                 return;
             }
             flowTrace.Loaded(listing.Encrypted);
@@ -211,6 +328,8 @@ namespace ArcFlow.Settings
                 };
             }
             var encrypted = listing.Encrypted || password != "";
+            var outerVerified = engine.VerifiedPassword(engine.Archive);
+            var outerLocked = listing.Encrypted && outerVerified == "";
             var size = SizeText(stats.Bytes, stats.Unknown);
             var encryptedText = Localization.T(encrypted ? "已加密" : listing.Incomplete ? "加密状态未知" : "未加密");
             var summary = Localization.Format("{1} 个文件    ·    解压后 {2}    ·    {3}",
@@ -257,13 +376,21 @@ namespace ArcFlow.Settings
             {
                 if (autoProbe && !skipNesting)
                 {
-                    flowTrace.ProbeStarted();
-                    Emit("embedded", "1", Localization.T("正在检查内层压缩包…"));
-                    AutoExpand(tree.Root.Children);
-                    var budget = engine.Budget;
-                    flowTrace.ProbesCompleted(budget.Attempts == 0 ? "" :
-                        "已检查 " + budget.Attempts + " 个候选，展开 " + budget.Expanded + " 个压缩包");
-                    hint = BuildHint(plan, plan.Conditional || projector.Conditional);
+                    if (outerLocked)
+                    {
+                        flowTrace.ProbeDisabled("压缩包已加密，需要密码");
+                    }
+                    else
+                    {
+                        flowTrace.ProbeStarted();
+                        Emit("embedded", "1", Localization.T("正在检查内层压缩包…"));
+                        AutoExpand(tree.Root.Children);
+                        hasPendingTargets = pendingTargets.Count > 0;
+                        var budget = engine.Budget;
+                        flowTrace.ProbesCompleted(budget.Attempts == 0 ? "" :
+                            "已检查 " + budget.Attempts + " 个候选，展开 " + budget.Expanded + " 个压缩包");
+                        hint = BuildHint(plan, plan.Conditional || projector.Conditional);
+                    }
                 }
                 else
                 {
@@ -271,8 +398,11 @@ namespace ArcFlow.Settings
                 }
             }
 
+            if (encrypted && outerVerified != "" && report.Outcome == "matched" && !string.IsNullOrEmpty(report.Source))
+                hint = SourceNote(report.Source) + hint;
+            var canUnlock = outerLocked;
             Emit("state", summary, detail, hint, canView ? "1" : "0",
-                encrypted ? "1" : "0", "1");
+                canUnlock ? "1" : "0", "1");
             if (listing.Incomplete || plan == null) destination = "";
             Emit("tree", destination, placeholder);
 
@@ -280,12 +410,19 @@ namespace ArcFlow.Settings
             {
                 if (autoProbe && !skipNesting)
                 {
-                    var budget = engine.Budget;
-                    var status = budget.Attempts == 0 && skipped.Count == 0
-                        ? Localization.T("未发现内藏压缩包")
-                        : Localization.Format("已检查 {1} 个候选，展开 {2} 个压缩包。", budget.Attempts, budget.Expanded);
-                    Emit("embedded", "0", status + PreviewProbePolicy.SkipStatusSuffix(examples, skipped,
-                        null, bytes => SizeText(bytes, false), Localization.IsEnglish));
+                    if (outerLocked)
+                    {
+                        Emit("embedded", "0", Localization.T("压缩包已加密，输入密码后再展开内层。"));
+                    }
+                    else
+                    {
+                        var budget = engine.Budget;
+                        var status = budget.Attempts == 0 && skipped.Count == 0
+                            ? Localization.T("未发现内藏压缩包")
+                            : Localization.Format("已检查 {1} 个候选，展开 {2} 个压缩包。", budget.Attempts, budget.Expanded);
+                        Emit("embedded", "0", status + PreviewProbePolicy.SkipStatusSuffix(examples, skipped,
+                            null, bytes => SizeText(bytes, false), Localization.IsEnglish));
+                    }
                 }
                 else
                 {
@@ -298,6 +435,15 @@ namespace ArcFlow.Settings
             else
             {
                 Emit("embedded", "0", Localization.T("没有可扫描的预计解压结构，本次未扫描内藏压缩包"));
+            }
+            if (outerLocked)
+            {
+                Emit("password", "0", "1", "0", PasswordNotice(report, password != "", "outer"));
+            }
+            else if (pendingTargets.Count > 0)
+            {
+                hasPendingTargets = true;
+                Emit("password", "0", "1", "0", Localization.T("部分内层或内藏压缩包已加密，输入密码后可预览内层。"));
             }
         }
 
@@ -328,25 +474,26 @@ namespace ArcFlow.Settings
             {
                 try
                 {
-                    using (var form = new System.Windows.Forms.Form
+                    var message = Localization.T("解锁后，ArcFlow 会尝试密码库中的记录。取消可跳过密码库。");
+                    for (var attempt = 0; attempt < 3 && !Cancelled(); attempt++)
                     {
-                        Text = "ArcFlow - 解锁密码库", Width = 420, Height = 220,
-                        StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen,
-                        FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog,
-                        MaximizeBox = false, MinimizeBox = false, TopMost = true
-                    })
-                    {
+                        var form = new System.Windows.Forms.Form
+                        {
+                            Text = Localization.T("ArcFlow - 解锁密码库"), Width = 420, Height = 220,
+                            StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen,
+                            FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog,
+                            MaximizeBox = false, MinimizeBox = false, TopMost = true
+                        };
                         var label = new System.Windows.Forms.Label
                         {
-                            Text = "解锁后，ArcFlow 会尝试密码库中的记录。取消可跳过密码库。",
-                            Left = 16, Top = 16, Width = 372, Height = 40
+                            Text = message, Left = 16, Top = 16, Width = 372, Height = 44
                         };
                         var input = new System.Windows.Forms.TextBox
                         {
                             Left = 16, Top = 62, Width = 372, UseSystemPasswordChar = true, MaxLength = 256
                         };
-                        var ok = new System.Windows.Forms.Button { Text = "解锁", Left = 230, Top = 112, Width = 76, DialogResult = System.Windows.Forms.DialogResult.OK };
-                        var cancel = new System.Windows.Forms.Button { Text = "取消", Left = 312, Top = 112, Width = 76, DialogResult = System.Windows.Forms.DialogResult.Cancel };
+                        var ok = new System.Windows.Forms.Button { Text = Localization.T("解锁"), Left = 230, Top = 112, Width = 76, DialogResult = System.Windows.Forms.DialogResult.OK };
+                        var cancel = new System.Windows.Forms.Button { Text = Localization.T("取消"), Left = 312, Top = 112, Width = 76, DialogResult = System.Windows.Forms.DialogResult.Cancel };
                         form.Controls.Add(label);
                         form.Controls.Add(input);
                         form.Controls.Add(ok);
@@ -354,11 +501,14 @@ namespace ArcFlow.Settings
                         form.AcceptButton = ok;
                         form.CancelButton = cancel;
                         form.Shown += (s, e) => { input.Focus(); };
-                        if (form.ShowDialog() == System.Windows.Forms.DialogResult.OK && input.Text.Length > 0)
-                        {
-                            try { result = PasswordVault.Unlock(request.Vault, input.Text); }
-                            catch { result = null; }
-                        }
+                        var accepted = form.ShowDialog() == System.Windows.Forms.DialogResult.OK && input.Text.Length > 0;
+                        var typed = input.Text;
+                        form.Dispose();
+                        if (!accepted) { result = null; return; }
+                        try { result = PasswordVault.Unlock(request.Vault, typed); }
+                        catch { result = null; }
+                        if (result != null) return;
+                        message = Localization.T("解锁密码不正确，请重试。取消可跳过密码库。");
                     }
                 }
                 catch { result = null; }
@@ -404,13 +554,21 @@ namespace ArcFlow.Settings
             }
         }
 
-        private bool Expand(PreviewItem node, bool carrier, bool automatic)
+        private void RememberPendingTarget(PreviewItem node, bool carrier, string scope)
+        {
+            pendingTargets.RemoveAll(t => t.Node == node);
+            pendingTargets.Add(new PendingPasswordTarget { Node = node, Carrier = carrier, Scope = scope ?? "inner" });
+            hasPendingTargets = pendingTargets.Count > 0;
+        }
+
+        private bool Expand(PreviewItem node, bool carrier, bool automatic, string manualPassword = null)
         {
             string stage = null;
             var probeId = 0;
             var frameStatus = "提前停止";
             var activeStep = carrier ? "embedded-expand" : "direct-expand";
             var otherStep = carrier ? "direct-expand" : "embedded-expand";
+            var scope = carrier ? "embedded" : "inner";
             try
             {
                 if (flowTrace != null)
@@ -455,9 +613,25 @@ namespace ArcFlow.Settings
                         return false;
                     }
                 }
-                var listing = engine.Load(path, true, automatic);
+                var listing = engine.Load(path, true, automatic, scope, manualPassword);
+                var verified = listing == null ? "" : engine.VerifiedPassword(path);
+                if (listing != null && listing.Encrypted && verified == "")
+                {
+                    // 内层/内藏只读预览仍要求先解开密码后才展开；内容加密但目录可读的
+                    // 内层若队列候选全部未命中，与加密头未命中一样停在待输入状态。
+                    var pending = engine.LastPassword ?? new PreviewPasswordReport { Scope = scope, Outcome = "missed" };
+                    if (pending.Outcome != "cancelled" && pending.Outcome != "timeout") pending.Outcome = "missed";
+                    RememberPendingTarget(node, carrier, scope);
+                    lastExpandPasswordNotice = PasswordNotice(pending, false, scope);
+                    if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
+                    return false;
+                }
                 if (listing == null)
                 {
+                    var report = engine.LastPassword;
+                    if (report != null && IsPasswordFailure(report) && report.Outcome != "cancelled")
+                        RememberPendingTarget(node, carrier, scope);
+                    lastExpandPasswordNotice = PasswordNotice(report, false, scope);
                     if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
                     return false;
                 }
@@ -472,6 +646,9 @@ namespace ArcFlow.Settings
                     if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "已停止");
                     return false;
                 }
+                if (!string.IsNullOrEmpty(verified)) node.Password = verified;
+                pendingTargets.RemoveAll(t => t.Node == node);
+                hasPendingTargets = pendingTargets.Count > 0;
                 stage = null; // referenced by children until the selection is retired
                 if (flowTrace != null) flowTrace.ProbeStep(probeId, activeStep, "完成");
                 frameStatus = "完成";
@@ -500,7 +677,51 @@ namespace ArcFlow.Settings
 
         private static string[] Fields(PreviewItem node)
         {
-            return new[] { node.Id, node.Type, node.Header, node.EntryPath, node.ArchivePath, node.Size.ToString(), node.Time, "" };
+            return new[] { node.Id, node.Type, node.Header, node.EntryPath, node.ArchivePath, node.Size.ToString(), node.Time, node.Password ?? "" };
+        }
+
+        private void UnlockPendingTarget(string password)
+        {
+            if (engine == null || tree == null || string.IsNullOrEmpty(password)) return;
+            var targets = pendingTargets.ToList();
+            pendingTargets.Clear();
+            hasPendingTargets = false;
+            if (targets.Count == 0)
+            {
+                Emit("password", "0", "1", "0", Localization.T("已跳过密码，保持只读预览。可点「输入密码」重试。"));
+                return;
+            }
+            engine.AddManualPassword(password);
+            var anySuccess = false;
+            foreach (var target in targets)
+            {
+                if (Cancelled()) throw new OperationCanceledException();
+                if (engine.Budget.Exhausted)
+                {
+                    RememberPendingTarget(target.Node, target.Carrier, target.Scope);
+                    continue;
+                }
+                if (Expand(target.Node, target.Carrier, false, password))
+                {
+                    anySuccess = true;
+                    Emit(new[] { "update", target.Node.ParentId, target.Node.Id }.Concat(Fields(target.Node)).ToArray());
+                }
+            }
+            if (pendingTargets.Count > 0)
+            {
+                hasPendingTargets = true;
+                Emit("password", "0", "1", "0", PasswordNotice(engine.LastPassword, true, pendingTargets[0].Scope));
+                Emit("status", Localization.T("密码不正确，请重试；取消可继续只读预览。"));
+                return;
+            }
+            if (anySuccess)
+            {
+                Emit("password", "0", "0", "0", "");
+                Emit("status", Localization.T("已展开内层压缩包。"));
+                return;
+            }
+            Emit("password", "0", "1", "0", Localization.T("未能展开内层压缩包，请确认密码正确。"));
+            Emit("status", Localization.T("未能展开内层压缩包。"));
         }
 
         private void Page(string id, bool more)
@@ -577,12 +798,28 @@ namespace ArcFlow.Settings
                         break;
                     }
                     if (flowTrace != null) flowTrace.ResumeForManualProbe();
+                    if (node != null)
+                    {
+                        pendingTargets.RemoveAll(t => t.Node == node);
+                        hasPendingTargets = pendingTargets.Count > 0;
+                    }
+                    lastExpandPasswordNotice = "";
                     var expanded = node != null && node.Type == "archive" && Expand(node, false, false);
                     if (flowTrace != null)
                         flowTrace.EndManualProbe(expanded ? "已展开内层压缩包: " + node.EntryPath : "未能展开内层压缩包。");
                     if (!expanded)
                     {
                         projector.MarkConditional();
+                        var report = engine.LastPassword;
+                        if (report != null && report.Outcome == "cancelled")
+                        {
+                            Emit("password", "0", "1", "0", Localization.T("已取消密码库尝试，继续只读预览。"));
+                        }
+                        else if (node != null && pendingTargets.Any(t => t.Node == node))
+                        {
+                            Emit("password", "0", "1", "0", lastExpandPasswordNotice);
+                            Emit("prompt-password", Localization.T("内层压缩包已加密，需要密码。请输入这个压缩包的密码；取消可继续只读预览。"));
+                        }
                         Emit("status", Localization.T("未能展开内层压缩包。"));
                         break;
                     }
@@ -614,9 +851,11 @@ namespace ArcFlow.Settings
                 case "extract-file": case "extract-many":
                     ExtractSelected(data);
                     break;
-                case "ask-password":
-                    Emit("status", Localization.T("请点击「输入密码预览」输入密码。"));
-                    break;
+                    case "ask-password":
+                        Emit("prompt-password", Localization.T(pendingTargets.Count > 0
+                            ? "内层压缩包已加密，需要密码。请输入这个压缩包的密码；取消可继续只读预览。"
+                            : "请输入压缩包密码以查看目录。"));
+                        break;
             }
         }
 

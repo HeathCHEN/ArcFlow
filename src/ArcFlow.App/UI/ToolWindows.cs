@@ -316,6 +316,7 @@ namespace ArcFlow.Settings
             private string foundPassword = "";
             private string foundPasswordSource = "";
             private string foundPasswordScope = "";
+            private bool passwordDialogOpen;
             private bool loading;
             private bool fileActionPending;
             private bool batchPending;
@@ -360,7 +361,7 @@ namespace ArcFlow.Settings
                 passwordHint.VerticalAlignment = VerticalAlignment.Center;
                 passwordHint.Margin = new Thickness(0, 0, 8, 0);
                 AutomationProperties.SetAutomationId(passwordHint, "PreviewPasswordStatus");
-                inputPassword = ToolButton("输入密码", () => send(new[] { "ask-password" }));
+                inputPassword = ToolButton("输入密码", () => PromptUnlock(false, passwordHint.Text));
                 cancelPassword = ToolButton("取消尝试", () =>
                 {
                     passwordHint.Text = "正在取消密码库尝试…";
@@ -428,15 +429,7 @@ namespace ArcFlow.Settings
                 DockPanel.SetDock(header, Dock.Top);
                 layout.Children.Add(header);
 
-                unlock = ToolButton("输入密码预览", () =>
-                {
-                    string password = ShowPasswordPrompt("ArcFlow - 输入密码", "请输入压缩包密码以查看目录。", Window);
-                    if (password != null)
-                    {
-                        StartLoading();
-                        send(new[] { "unlock", password });
-                    }
-                });
+                unlock = ToolButton("输入密码预览", () => PromptUnlock(true, Localization.T("请输入压缩包密码以查看目录。")));
                 extract = ToolButton("智能解压", Extract, true);
                 extractFile = ToolButton("解压此文件", () => SendFile("extract-file", selectedNode));
                 previewInner = ToolButton("预览内层", () => SendExpand(selectedNode));
@@ -546,6 +539,28 @@ namespace ArcFlow.Settings
             private static string Tr(string chinese, string english)
             {
                 return Localization.IsEnglish ? english : chinese;
+            }
+
+            private void PromptUnlock(bool startLoading, string description)
+            {
+                if (passwordDialogOpen) return;
+                passwordDialogOpen = true;
+                try
+                {
+                    var desc = string.IsNullOrEmpty(description)
+                        ? Localization.T("请输入压缩包密码以查看目录。") : description;
+                    var password = ShowPasswordPrompt("ArcFlow - 输入密码", desc, Window);
+                    if (password != null)
+                    {
+                        if (startLoading) StartLoading();
+                        send(new[] { "unlock", password });
+                    }
+                    else
+                    {
+                        send(new[] { "password-prompt-cancelled" });
+                    }
+                }
+                finally { passwordDialogOpen = false; }
             }
 
             private FrameworkElement BuildNestedHeader(string header, string password)
@@ -1078,6 +1093,17 @@ namespace ArcFlow.Settings
                                 ClearFoundPasswordTag();
                             else
                                 ShowFoundPassword(fields[1], fields[2], fields[3]);
+                        }
+                        break;
+                    case "prompt-password":
+                        if (fields.Length >= 2 && !passwordDialogOpen)
+                        {
+                            var description = fields[1];
+                            tree.Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                if (!Window.IsVisible || Window.Dispatcher.HasShutdownStarted) return;
+                                PromptUnlock(false, description);
+                            }), DispatcherPriority.Background);
                         }
                         break;
                     case "progress":

@@ -730,6 +730,8 @@ namespace ArcFlow.Tests
                     Check("preview host projection load state",
                         SpinWait.SpinUntil(() => PreviewHasMessage(messages,
                             m => m[0] == "state" && m[1].StartsWith("2 个文件")), 8000));
+                    SpinWait.SpinUntil(() => PreviewHasMessage(messages, m => m[0] == "tree")
+                        && PreviewHasMessage(messages, m => m[0] == "items" && m[1] == "0"), 8000);
                     lock (messages)
                     {
                         var state = messages.Last(m => m[0] == "state" && m[1].StartsWith("2 个文件"));
@@ -793,6 +795,8 @@ namespace ArcFlow.Tests
                     Check("preview host same-name folder load",
                         SpinWait.SpinUntil(() => PreviewHasMessage(sameMessages,
                             m => m[0] == "state" && m[1].StartsWith("2 个文件")), 8000));
+                    SpinWait.SpinUntil(() => PreviewHasMessage(sameMessages, m => m[0] == "tree")
+                        && PreviewHasMessage(sameMessages, m => m[0] == "items" && m[1] == "0"), 8000);
                     lock (sameMessages)
                     {
                         var tree = sameMessages.Last(m => m[0] == "tree");
@@ -822,6 +826,8 @@ namespace ArcFlow.Tests
                     Check("preview host conditional load",
                         SpinWait.SpinUntil(() => PreviewHasMessage(condMessages,
                             m => m[0] == "state" && m[1].StartsWith("2 个文件")), 8000));
+                    SpinWait.SpinUntil(() => PreviewHasMessage(condMessages,
+                        m => m[0] == "items" && m[1] == "0"), 8000);
                     lock (condMessages)
                     {
                         var state = condMessages.Last(m => m[0] == "state" && m[1].StartsWith("2 个文件"));
@@ -854,6 +860,7 @@ namespace ArcFlow.Tests
                     Check("preview host locked state load",
                         SpinWait.SpinUntil(() => PreviewHasMessage(lockedMessages,
                             m => m[0] == "state" && m[1] == "已加密 · 目录需要密码"), 8000));
+                    SpinWait.SpinUntil(() => PreviewHasMessage(lockedMessages, m => m[0] == "tree"), 8000);
                     lock (lockedMessages)
                     {
                         var state = lockedMessages.Last(m => m[0] == "state" && m[1] == "已加密 · 目录需要密码");
@@ -892,7 +899,9 @@ namespace ArcFlow.Tests
                     nestedHost.SelectArchive(1);
                     Check("preview host nested projection load",
                         SpinWait.SpinUntil(() => PreviewHasMessage(nestedMessages,
-                            m => m[0] == "state" && m[1].StartsWith("1 个文件")), 12000));
+                            m => m[0] == "state" && m[1].StartsWith("1 个文件")), 12000)
+                        && SpinWait.SpinUntil(() => PreviewHasMessage(nestedMessages,
+                            m => m[0] == "items" && m[1] == "0"), 8000));
                     string nodeId = null;
                     lock (nestedMessages)
                     {

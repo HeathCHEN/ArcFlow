@@ -726,3 +726,13 @@ ArcFlow · 文件名编码	ArcFlow · Filename encoding
 复制完成：	Copy completed:\s
 开始解压：	Extraction started:\s
 （静默后台模式不弹出手动输入；可补充密码库/密码表，或关闭「静默解压」后重试）	 (Silent watch cannot prompt. Add a password or turn off silent extraction and retry.)
+密码库没有可用密码（未解锁、为空或读取失败），请手动输入或取消。	No password available in the library (locked, empty, or unreadable). Enter the password manually or cancel.
+密码库未命中（已试 {1} 条），请手动输入或取消。	No match in the password library ({1} tried). Enter the password manually or cancel.
+密码库校验超时（已试 {1} 条），请手动输入或取消。	Password library check timed out ({1} tried). Enter the password manually or cancel.
+密码库没有解开内层压缩包（已试 {1} 条）。请输入这个压缩包的密码；取消可继续只读预览。	Password library could not unlock the inner archive ({1} tried). Enter the password for this archive; cancel to continue with read-only preview.
+密码库没有解开内藏压缩包（已试 {1} 条）。请输入这个压缩包的密码；取消可继续只读预览。	Password library could not unlock the embedded archive ({1} tried). Enter the password for this archive; cancel to continue with read-only preview.
+正在尝试用内层压缩包密码（第 {1}/{2} 条）…	Trying inner archive password ({1}/{2})…
+正在尝试用密码（第 {1}/{2} 条）…	Trying password ({1}/{2})…
+压缩包已加密，输入密码后再展开内层。	The archive is encrypted. Enter its password to expand inner archives.
+解锁密码不正确，请重试。取消可跳过密码库。	Incorrect unlock password; try again or cancel to skip the password library.
+未能展开内层压缩包，请确认密码正确。	Could not expand the inner archive. Check that the password is correct.

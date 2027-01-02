@@ -62,6 +62,8 @@ namespace ArcFlow.Core.Preview
         public string ArchivePath { get; internal set; }
         public long Size { get; internal set; }
         public string Time { get; internal set; }
+        // 已验证并解开该内层/内藏压缩包的密码（仅用于预览窗口的密码标签；不写日志/缓存）。
+        public string Password { get; set; }
         public int Depth { get; internal set; }
         internal readonly List<PreviewItem> Items = new List<PreviewItem>();
         public IEnumerable<PreviewItem> Children { get { return Items.AsReadOnly(); } }

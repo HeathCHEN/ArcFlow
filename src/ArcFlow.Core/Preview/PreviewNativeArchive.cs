@@ -83,7 +83,10 @@ namespace ArcFlow.Core.Preview
         [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
         private sealed class Callback : IInput, IOpen, IPassword, IExtract, IOutput, IDisposable
         {
-            internal FileStream Input;
+            internal List<FileStream> Inputs = new List<FileStream>();
+            private long[] inputStarts;
+            private long inputLength;
+            private long inputPosition;
             internal string Password;
             internal Func<bool> Cancel;
             internal readonly List<ArchiveListEntry> NativeItems = new List<ArchiveListEntry>();
@@ -92,6 +95,29 @@ namespace ArcFlow.Core.Preview
             internal int Completed;
             private FileStream output;
             private readonly byte[] read = new byte[81920], write = new byte[81920];
+
+            internal void SetInputs(IEnumerable<FileStream> streams)
+            {
+                Inputs.Clear();
+                foreach (var stream in streams)
+                    if (stream != null) Inputs.Add(stream);
+                inputStarts = new long[Inputs.Count];
+                long offset = 0;
+                for (var i = 0; i < Inputs.Count; i++)
+                {
+                    inputStarts[i] = offset;
+                    offset += Inputs[i].Length;
+                }
+                inputLength = offset;
+                inputPosition = 0;
+            }
+
+            private int InputIndex(long position)
+            {
+                for (var i = Inputs.Count - 1; i >= 0; i--)
+                    if (position >= inputStarts[i]) return i;
+                return 0;
+            }
 
             private int Check() { return Cancel != null && Cancel() ? Abort : 0; }
             public int SetTotal(IntPtr files, IntPtr bytes) { return Check(); }
@@ -106,9 +132,25 @@ namespace ArcFlow.Core.Preview
                 if (Check() != 0) return Abort;
                 try
                 {
-                    int n = Input.Read(read, 0, (int)Math.Min(size, (uint)read.Length));
-                    Marshal.Copy(read, 0, data, n);
-                    if (processed != IntPtr.Zero) Marshal.WriteInt32(processed, n);
+                    long remaining = Math.Min((long)size, Math.Max(0, inputLength - inputPosition));
+                    long done = 0;
+                    while (done < remaining)
+                    {
+                        if (Check() != 0) return Abort;
+                        var index = InputIndex(inputPosition);
+                        var stream = Inputs[index];
+                        var local = inputPosition - inputStarts[index];
+                        var available = stream.Length - local;
+                        if (available <= 0) break;
+                        stream.Position = local;
+                        var want = (int)Math.Min(Math.Min(remaining - done, available), read.Length);
+                        var n = stream.Read(read, 0, want);
+                        if (n <= 0) break;
+                        Marshal.Copy(read, 0, IntPtr.Add(data, (int)done), n);
+                        done += n;
+                        inputPosition += n;
+                    }
+                    if (processed != IntPtr.Zero) Marshal.WriteInt32(processed, (int)done);
                     return 0;
                 }
                 catch (Exception) { return Failed; }
@@ -118,7 +160,13 @@ namespace ArcFlow.Core.Preview
             {
                 try
                 {
-                    long n = Input.Seek(offset, (SeekOrigin)origin);
+                    long n;
+                    if (origin == 0) n = offset;
+                    else if (origin == 1) n = inputPosition + offset;
+                    else if (origin == 2) n = inputLength + offset;
+                    else return Failed;
+                    if (n < 0) return Failed;
+                    inputPosition = n;
                     if (position != IntPtr.Zero) Marshal.WriteInt64(position, n);
                     return Check();
                 }
@@ -187,6 +235,9 @@ namespace ArcFlow.Core.Preview
             {
                 Password = null;
                 CloseOutput();
+                foreach (var stream in Inputs)
+                    try { stream.Dispose(); } catch { }
+                Inputs.Clear();
             }
         }
 
@@ -265,14 +316,53 @@ namespace ArcFlow.Core.Preview
             finally { Marshal.FreeCoTaskMem(value); }
         }
 
+        // Split volumes created by 7-Zip (numeric .001/.002/... and split .z01/.zip)
+        // are plain byte partitions of one archive. The 7z SDK IInStream contract has
+        // no volume callback in this host, so expose the concatenation as one seekable
+        // stream. RAR volumes have independent headers and are handled by the CLI only.
+        internal static List<string> VolumeFiles(string path)
+        {
+            var result = new List<string>();
+            try
+            {
+                var split = ArchiveDetect.InspectSplit(path);
+                if (split == null || !split.IsVolume || !split.Complete || split.Members == null || split.Members.Count <= 1)
+                    return result;
+                if (split.Kind == "numeric" || split.Kind == "7z-split")
+                {
+                    result.AddRange(split.Members.OrderBy(m => m.Index).Select(m => m.Path));
+                }
+                else if (split.Kind == "zip-split")
+                {
+                    var members = split.Members.OrderBy(m => m.Index).Select(m => m.Path).ToList();
+                    var main = members.FirstOrDefault(p => String.Equals(Path.GetExtension(p), ".zip", StringComparison.OrdinalIgnoreCase));
+                    if (main != null)
+                    {
+                        members.RemoveAll(p => String.Equals(p, main, StringComparison.OrdinalIgnoreCase));
+                        members.Add(main);
+                    }
+                    result.AddRange(members);
+                }
+            }
+            catch { }
+            return result;
+        }
+
         internal static ArchiveListing Run(string exe, string path, string password, int codePage, Func<bool> cancel,
-            string destination = null, ICollection<string> selected = null, bool test = false)
+            string destination = null, ICollection<string> selected = null, bool test = false,
+            IList<string> volumes = null)
         {
             OutputCommit.Check(cancel);
             string format = ArchiveDetect.MagicFormat(path).ToUpperInvariant();
             string handler = format == "7Z" ? "07" : format == "RAR5" ? "CC" : format.StartsWith("RAR") ? "03" :
                 format.StartsWith("ZIP") ? "01" : null;
             if (handler == null) return null;
+            if (volumes == null || volumes.Count == 0)
+            {
+                var split = ArchiveDetect.InspectSplit(path);
+                if (split != null && split.IsVolume && split.Complete && split.Members != null && split.Members.Count > 1)
+                    volumes = VolumeFiles(path);
+            }
             var dll = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(exe)), "7z.dll");
             var module = LoadLibraryExW(dll, IntPtr.Zero, 0x900); // DLL directory and System32 only
             if (module == IntPtr.Zero) throw new InvalidOperationException("无法加载同位数 7z.dll，无法在进程内解密。");
@@ -286,11 +376,18 @@ namespace ArcFlow.Core.Preview
                 var iid = typeof(IArchive).GUID;
                 if (create(ref cls, ref iid, out archive) != 0 || archive == null) return null;
                 if (handler == "01" && codePage > 0) ConfigureZip(archive, codePage);
-                using (var input = File.OpenRead(path))
-                using (var callback = new Callback { Input = input, Password = password, Cancel = cancel, Destination = destination })
+                var files = volumes != null && volumes.Count > 0 ? volumes : new List<string> { path };
+                var streams = new List<FileStream>();
+                using (var callback = new Callback { Password = password, Cancel = cancel, Destination = destination })
                 {
                     try
                     {
+                        foreach (var file in files)
+                        {
+                            if (!File.Exists(file)) return null;
+                            streams.Add(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                            callback.SetInputs(streams);
+                        }
                         if (archive.Open(callback, IntPtr.Zero, callback) != 0) return null;
                         var listing = ReadItems(archive, path, cancel, callback.NativeItems);
                         if (!test && destination == null) return listing;

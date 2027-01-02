@@ -231,6 +231,7 @@ namespace ArcFlow.Tests
             RunCase(TestPasswordPromptHook, "secret-header.7z");
             RunCase(TestPasswordSourceCli, "secret-header.7z");
             RunCase(TestPasswordRuntimeEngine, "secret-aes.zip", "secret-header.7z");
+            RunCase(TestPreviewPasswordFlow);
         }
 
         [STAThread]

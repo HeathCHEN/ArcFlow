@@ -22,6 +22,7 @@ namespace ArcFlow.Core.Passwords
         private readonly List<string> extras = new List<string>();
         private readonly List<string> extraFiles = new List<string>();
         private readonly HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> sources = new Dictionary<string, string>(StringComparer.Ordinal);
         private bool inExtras;
         public ReadOnlyCollection<string> Candidates { get; private set; }
         // 密码库/命令行/上次密码/剪贴板候选（旧版 this.password）；额外密码文件/字典候选（旧版 PassExtraFiles）。
@@ -64,11 +65,12 @@ namespace ArcFlow.Core.Passwords
             Used.Add(password);
         }
 
-        private bool Include(string value)
+        private bool Include(string value, string source = "library")
         {
             if (string.IsNullOrEmpty(value) || !seen.Add(value)) return false;
             candidates.Add(value);
             if (inExtras) extras.Add(value); else primary.Add(value);
+            sources[value] = source ?? "";
             return true;
         }
 
@@ -166,7 +168,7 @@ namespace ArcFlow.Core.Passwords
                             {
                                 if (remainingRaw <= 0) break;
                                 if (!PasswordLibrary.PasswordIsSane(value)) continue;
-                                if (Include(value)) remainingRaw--;
+                                if (Include(value, "library")) remainingRaw--;
                             }
                         }
                         catch { }
@@ -178,7 +180,7 @@ namespace ArcFlow.Core.Passwords
                     foreach (var line in lines)
                     {
                         if (!PasswordLibrary.PasswordIsSane(line)) continue;
-                        Include(line);
+                        Include(line, "library");
                     }
                 }
             }
@@ -190,7 +192,7 @@ namespace ArcFlow.Core.Passwords
         public static PasswordSession Create(ConfigSnapshot config, string commandPassword, VaultCredential credential = null)
         {
             var session = new PasswordSession();
-            session.Include(commandPassword);
+            session.Include(commandPassword, "user");
             if (config == null || !config.GetBool("passProbeEnabled", true)) return session;
 
             var text = config.ToText();
@@ -236,9 +238,9 @@ namespace ArcFlow.Core.Passwords
                     info.Status = "ok";
                     session.LibraryInfo = info;
                     session.LibraryStatus = "ok";
-                    session.Include(info.LastPass);
-                    session.Include(FormatClipboard(SafeClipboard()));
-                    foreach (var value in info.Values) session.Include(value);
+                    session.Include(info.LastPass, "library");
+                    session.Include(FormatClipboard(SafeClipboard()), "library");
+                    foreach (var value in info.Values) session.Include(value, "library");
                 }
                 catch (Exception)
                 {
@@ -263,8 +265,8 @@ namespace ArcFlow.Core.Passwords
                         session.LibraryInfo = info;
                         session.Issue = "密码库读取失败";
                         // 主文件失败时仍继续尝试额外文件，避免单个路径错误挡住可用字典。
-                        session.Include(info.LastPass);
-                        session.Include(FormatClipboard(SafeClipboard()));
+                        session.Include(info.LastPass, "library");
+                        session.Include(FormatClipboard(SafeClipboard()), "library");
                         session.IncludeExtraPasswordFiles(config, ini);
                         return session;
                     }
@@ -276,9 +278,9 @@ namespace ArcFlow.Core.Passwords
                     session.LibraryStatus = "ok";
                 }
                 session.LibraryInfo = info;
-                session.Include(info.LastPass);
-                session.Include(FormatClipboard(SafeClipboard()));
-                foreach (var value in info.Values) session.Include(value);
+                session.Include(info.LastPass, "library");
+                session.Include(FormatClipboard(SafeClipboard()), "library");
+                foreach (var value in info.Values) session.Include(value, "library");
                 session.IncludeExtraPasswordFiles(config, ini);
             }
             catch (Exception)
@@ -298,6 +300,13 @@ namespace ArcFlow.Core.Passwords
         public bool Contains(string password)
         {
             return seen.Contains(password ?? "");
+        }
+
+        // 候选来源（library/user）：只包含类别代码，不写入日志或配置。
+        public string SourceOf(string password)
+        {
+            string source;
+            return password != null && sources.TryGetValue(password, out source) ? source : "";
         }
     }
 }
