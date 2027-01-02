@@ -7,6 +7,11 @@ namespace ArcFlow.Core.Pipeline
     public class PipelineFrame
     {
         internal string ProgressLabel = "";
+        private static long nextId;
+        internal readonly long ProgressId = System.Threading.Interlocked.Increment(ref nextId);
+        internal virtual int ProgressDepth { get { return 0; } }
+        internal virtual bool ProgressFinal { get { return false; } }
+        internal virtual bool ProgressEmpty { get { return false; } }
         public List<PipelineFrame> Children = new List<PipelineFrame>();
         public bool Stop;
     }
@@ -34,15 +39,25 @@ namespace ArcFlow.Core.Pipeline
         public readonly string StepId;
         public readonly string FrameLabel;
         public readonly bool Stopped;
+        public readonly long FrameId;
+        public readonly int Depth;
+        public readonly bool Finalizing;
+        public readonly bool EmptySuccess;
+        public readonly bool HasReturn;
         public readonly IList<string> StepIds;
         private static readonly IList<string> Empty = Array.AsReadOnly(new string[0]);
 
-        private PipelineProgress(string name, PipelineFrame frame, string id, IList<string> ids)
+        private PipelineProgress(string name, PipelineFrame frame, string id, IList<string> ids, bool hasReturn = false)
         {
             EventName = name;
             StepId = id ?? "";
             FrameLabel = frame == null ? "" : frame.ProgressLabel;
             Stopped = frame != null && frame.Stop;
+            FrameId = frame == null ? 0 : frame.ProgressId;
+            Depth = frame == null ? 0 : frame.ProgressDepth;
+            Finalizing = frame != null && frame.ProgressFinal;
+            EmptySuccess = frame != null && frame.ProgressEmpty;
+            HasReturn = hasReturn;
             StepIds = ids == null ? Empty : new List<string>(ids).AsReadOnly();
         }
 
@@ -102,7 +117,7 @@ namespace ArcFlow.Core.Pipeline
             internal SnapshotObserver(Action<PipelineProgress> publish) { this.publish = publish; }
             public void Event(string name, PipelineFrame frame, PipelineStepMarker step)
             {
-                publish(new PipelineProgress(name, frame, step == null ? null : step.Id, null));
+                publish(new PipelineProgress(name, frame, step == null ? null : step.Id, null, step != null && step.HasReturn));
             }
             public void Steps(PipelineFrame frame, IList<string> ids)
             {
@@ -113,6 +128,7 @@ namespace ArcFlow.Core.Pipeline
 
     public sealed class PipelineStepMarker
     {
+        internal bool HasReturn;
         public string Id = "";
         public int Order;
         public PipelineStepMarker(string id, int order) { Id = id; Order = order; }
@@ -278,7 +294,7 @@ namespace ArcFlow.Core.Pipeline
         private void Trace(IPipelineObserver observer, string eventName, PipelineFrame frame, PipelineStep<TCtx, TFrame> step)
         {
             if (observer == null) return;
-            try { observer.Event(eventName, frame, step == null ? null : new PipelineStepMarker(step.Id, step.Order)); }
+            try { observer.Event(eventName, frame, step == null ? null : new PipelineStepMarker(step.Id, step.Order) { HasReturn = step.Up != null }); }
             catch (Exception ex) { ObserverFailure(eventName, ex); }
         }
 

@@ -186,10 +186,16 @@ namespace ArcFlow.Core.Flow
                 Precheck = Flag(config, "extractPrecheck", true),
                 EmbeddedAuto = Flag(config, "embeddedAuto", true)
             };
+            return BuildExtraction(request);
+        }
+
+        public static FlowTraceDocument BuildExtraction(ExtractionRequest request)
+        {
+            var config = request.Config;
             var ctx = new ExtractionTaskContext(request);
             var pipeline = ExtractionService.BuildPipeline();
             var registered = StableSteps(pipeline.RegisteredSteps());
-            var rootFrame = new ExtractionFrameContext { Layout = request.Layout, FolderName = "", IsNested = false, NestingDepth = 0 };
+            var rootFrame = new ExtractionFrameContext { Layout = request.Layout, FolderName = request.FolderName ?? "", IsNested = false, NestingDepth = 0 };
             var finalFrame = new ExtractionFrameContext { IsFinalize = true };
             var nestedOn = request.Nesting || request.NestingMuilt;
             var rootSteps = new FlowFrameInfo { Id = "1", Depth = 0, Label = "嵌套解压帧", Status = "Pipeline 注册" };

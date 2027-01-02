@@ -5,6 +5,7 @@
 param(
     [string]$Artifacts = '',
     [string]$Engine = '',
+    [string]$Evidence = '',
     [switch]$KeepTemp
 )
 $ErrorActionPreference = 'Stop'
@@ -186,6 +187,19 @@ function Get-Texts($root) {
     return $list
 }
 
+function Save-Window($window, [string]$name) {
+    if (!$Evidence) { return }
+    Start-Sleep -Milliseconds 100
+    $rect = $window.Current.BoundingRectangle
+    $image = New-Object Drawing.Bitmap ([int]$rect.Width), ([int]$rect.Height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $image.Size)
+        $image.Save((Join-Path $Evidence "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
+        (Get-Texts $window) -join ' | ' | Out-File (Join-Path $Evidence "$name.txt") -Encoding utf8
+    } finally { $graphics.Dispose(); $image.Dispose() }
+}
+
 function Submit-Password($dialog, [string]$password) {
     $edit = Get-Control $dialog ([System.Windows.Automation.ControlType]::Edit) '密码'
     if (!$edit) { throw '找不到密码输入框' }
@@ -337,21 +351,25 @@ try {
     [Environment]::SetEnvironmentVariable('ARCFLOW_DISABLE_CLIPBOARD', '1')
 
     # A. Encrypted archive: wrong library candidates -> manual prompt (wrong then correct) -> success summary.
-    $appA = New-App 'app-a' "`r`n[password]`r`n1=wrong-one`r`n2=wrong-two`r`n" 0 1
+    $appA = New-App 'app-a' "appearance=light`r`n[password]`r`n1=wrong-one`r`n2=wrong-two`r`n" 0 1
     $arcA = Join-Path $appA '加密 测试.7z'
     Copy-Item -LiteralPath $secretHeader -Destination $arcA
     $proc = Start-Interactive $appA ('x "' + $arcA + '"')
     $dialog = Wait-Window $proc 'ArcFlow - 输入压缩包密码'
     $progress = Wait-Window $proc 'ArcFlow - 正在解压'
     Check 'A interactive progress window visible' (!$progress.Current.IsOffscreen) (Get-WindowDebug $proc.Id)
+    Save-Window $progress 'light-waiting'
+    Save-Window $dialog 'light-password'
     Submit-Password $dialog 'bad-manual'
     $retry = Wait-Window $proc 'ArcFlow - 请输入压缩包密码'
     $errorText = (Get-Texts $retry) -join '|'
     Check 'A wrong manual password re-prompts with error' ($errorText -match '密码不正确')
+    Save-Window $retry 'light-retry'
     Submit-Password $retry 'ArcFlowPass!'
     $resultWindow = Wait-Window $proc 'ArcFlow - 解压结果通知'
     $summary = Get-SummaryText $resultWindow
     Check 'A success summary lists outputs' ($summary -match '最终结果：成功' -and $summary -match 'a\.txt')
+    Save-Window $resultWindow 'light-success'
     Click-Button $resultWindow '确定'
     $exit = Wait-Exit $proc
     Check 'A interactive extraction succeeds' ($exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $appA 'a.txt')))
@@ -373,7 +391,7 @@ try {
     # C. Progress window with password candidates shows progress and can be cancelled.
     $pwdIni = "`r`n[password]`r`n"
     for ($i = 1; $i -le 1200; $i++) { $pwdIni += "$i=wrong-candidate-$i`r`n" }
-    $appC = New-App 'app-c' $pwdIni 0 1
+    $appC = New-App 'app-c' ("appearance=dark`r`n" + $pwdIni) 0 1
     $arcC = Join-Path $appC 'slow 加密.7z'
     Copy-Item -LiteralPath $secretHeader -Destination $arcC
     $proc = Start-Interactive $appC ('x "' + $arcC + '"')
@@ -386,10 +404,13 @@ try {
         Start-Sleep -Milliseconds 100
     }
     Check 'C progress window reports candidate attempts' $sawTry
+    Check 'C live belt shows probing, completed and upcoming stations' (($texts -contains '密码探测') -and ($texts -contains '执行中') -and ($texts -contains '✓') -and ($texts -contains '删除规则 / 清理空目录')) ($texts -join '|')
+    Save-Window $progress 'dark-probing'
     Click-Button $progress '取消'
     $resultWindow = Wait-Window $proc 'ArcFlow - 解压结果通知'
     $summary = Get-SummaryText $resultWindow
     Check 'C cancelled progress summary reports cancellation' ($summary -match '最终结果：已取消' -or $summary -match '已取消')
+    Save-Window $resultWindow 'dark-cancelled'
     Click-Button $resultWindow '确定'
     $exit = Wait-Exit $proc
     Check 'C cancelled extraction exits non-zero' ($exit -eq 1 -and !(Test-Path -LiteralPath (Join-Path $appC 'a.txt')))
@@ -432,6 +453,7 @@ try {
     Copy-Item -LiteralPath $secretHeader -Destination $arcE
     $proc = Start-Interactive $appE ('x "' + $arcE + '"')
     $unlock = Wait-Window $proc 'ArcFlow - 解锁密码库'
+    Save-Window $unlock 'vault'
     Submit-Password $unlock 'wrong-unlock'
     $badUnlock = $false
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
@@ -517,6 +539,7 @@ try {
     Copy-Item -LiteralPath $splitFirst -Destination $broken
     $proc = Start-Interactive $appF2 ('x "' + $broken + '"')
     $resultWindow = Wait-Window $proc 'ArcFlow - 解压结果通知'
+    Save-Window $resultWindow 'failure'
     $summary = Get-SummaryText $resultWindow
     Check 'F missing volume failure summary is visible' ($summary -match '最终结果：失败' -and $summary -match '分卷')
     Click-Button $resultWindow '确定'
@@ -727,6 +750,55 @@ try {
         [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($testClasses, $false)
     }
 
+    if ($Evidence) {
+        # A real, multi-file encrypted archive keeps extraction and copy visible without delaying the engine.
+        $motionPass = Join-Path $tmp 'motion-candidates.txt'
+        [IO.File]::WriteAllLines($motionPass, [string[]](@(1..160 | ForEach-Object { "Fixture-$_" }) + 'ArcFlowPass!'))
+        $app = New-App 'motion' ("appearance=light`r`n[passFiles]`r`n1=$motionPass`r`n") 0 1
+        $ini = Join-Path $app 'ArcFlow.ini'
+        [IO.File]::WriteAllText($ini, [IO.File]::ReadAllText($ini).Replace('language=zh-CN','language=en'))
+        $files = New-Item -ItemType Directory -Path (Join-Path $tmp 'documents')
+        $bytes = New-Object byte[] 4096
+        for ($i = 1; $i -le 1600; $i++) { [IO.File]::WriteAllBytes((Join-Path $files.FullName "$i.bin"), $bytes) }
+        $archive = Join-Path $app 'Documents.7z'
+        & $Engine a -mx0 -mhe '-pArcFlowPass!' $archive $files.FullName | Out-Null
+        if ($LASTEXITCODE) { throw 'Motion fixture creation failed' }
+        $copy = Join-Path $tmp 'copies'
+        $proc = Start-Interactive $app ('x "--copy-to=' + $copy + '" "' + $archive + '"')
+        $progress = Wait-Window $proc 'ArcFlow - Extracting'
+        $condition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'CurrentStation')
+        $seen = @()
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            try {
+                $station = $progress.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+                if (!$station) { Start-Sleep -Milliseconds 25; continue }
+                $title = $station.Current.Name
+            } catch [System.Windows.Automation.ElementNotAvailableException] { break }
+            if ($title -notin $seen -and ($title -ne '7-Zip extraction' -or 'Password probing' -in $seen)) {
+                $seen += $title
+                Write-Output "Station $($seen.Count): $title"
+                if ($title -in 'Password probing','7-Zip extraction','Copy to destination') {
+                    Start-Sleep -Milliseconds 170
+                    Save-Window $progress ('en-' + ($title -replace ' ','-'))
+                    $probe = Get-Control $progress ([System.Windows.Automation.ControlType]::Text) 'Password probing'
+                    if ($probe -and $title -eq 'Password probing') { $center = $probe.Current.BoundingRectangle.Left }
+                    if ($probe -and $title -eq '7-Zip extraction') { $left = $probe.Current.BoundingRectangle.Left }
+                }
+            }
+            if ($title -eq 'Copy to destination') { break }
+            Start-Sleep -Milliseconds 25
+        }
+        $resultWindow = Wait-Window $proc 'ArcFlow - Extraction result' 60000
+        Save-Window $resultWindow 'en-result'
+        Click-Button $resultWindow 'OK'
+        $exit = Wait-Exit $proc
+        Check 'Conveyor advances through English probing, extraction and copy' (($seen -join '|') -match 'Password probing.*7-Zip extraction.*Copy to destination') ($seen -join '|')
+        Write-Output "Password probing station: x=$center -> x=$left"
+        Check 'Conveyor moves the previous station left' ($null -ne $left -and $center -gt ($left + 80))
+        Check 'Conveyor copy finishes' ($exit -eq 0 -and @(Get-ChildItem $copy -File -Recurse).Count -eq 1600)
+    }
     Write-Output ("ITEM514 UI SMOKE PASS assertions=$passes")
 }
 finally {

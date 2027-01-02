@@ -252,42 +252,7 @@ namespace ArcFlow.Cli
 
         private static void ShowResultSummaryDialog(string title, string text)
         {
-            using (var dialog = new Form
-            {
-                Text = title,
-                StartPosition = FormStartPosition.CenterScreen,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                ShowInTaskbar = true,
-                ClientSize = new System.Drawing.Size(640, 440)
-            })
-            {
-                var box = new TextBox
-                {
-                    Multiline = true,
-                    ReadOnly = true,
-                    ScrollBars = ScrollBars.Vertical,
-                    Left = 16,
-                    Top = 16,
-                    Width = 608,
-                    Height = 360,
-                    Text = text ?? "",
-                    BackColor = System.Drawing.SystemColors.Window,
-                    AccessibleName = UiText.T("结果摘要"), AccessibleRole = AccessibleRole.Text
-                };
-                var ok = new Button
-                {
-                    Text = UiText.T("确定"), Left = 544, Top = 392, Width = 80, Height = 28,
-                    DialogResult = DialogResult.OK, AccessibleName = UiText.T("确定"),
-                    AccessibleRole = AccessibleRole.PushButton
-                };
-                dialog.Controls.AddRange(new Control[] { box, ok });
-                dialog.AcceptButton = ok;
-                dialog.CancelButton = ok;
-                dialog.Shown += (sender, args) => { dialog.Activate(); ok.Focus(); };
-                dialog.ShowDialog();
-            }
+            InteractionWindow.Message(title, text);
         }
 
         private static int RunWatch()
@@ -303,6 +268,7 @@ namespace ArcFlow.Cli
             }
             var config = service.Snapshot();
             UiText.SetCurrent(config.Get("language"));
+            Appearance = config.Get("appearance");
             var exe = WatchAutoStart.ResolveWatcherExe(AppDir);
             if (!config.GetBool("watchEnabled"))
             {

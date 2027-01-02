@@ -9,6 +9,7 @@ using ArcFlow.Core.Archives;
 using ArcFlow.Core;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Flow;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Tasks;
@@ -101,22 +102,15 @@ namespace ArcFlow.Cli
         }
     }
 
-    /// <summary>watchSilent=0 展示流程的 WinForms 交互宿主（进度/密码/解锁/结果摘要）。</summary>
+    /// <summary>在监视线程的 WinForms 消息循环中复用解压交互窗口。</summary>
     internal sealed class WatchUi : IDisposable
     {
         private readonly Control ui;
         private readonly ConfigSnapshot config;
         private readonly Func<string> currentSource;
-        private Form progressForm;
-        private Label titleLabel;
-        private Label detailLabel;
-        private ProgressBar bar;
-        private Button cancelButton;
-        private System.Windows.Forms.Timer clockTimer;
-        private Stopwatch clock;
+        private ProgressWindow progressForm;
         private volatile bool cancelled;
         private bool active;
-        private bool progressShown;
 
         public WatchUi(Control ui, ConfigSnapshot config, Func<string> currentSource)
         {
@@ -153,14 +147,7 @@ namespace ArcFlow.Cli
         public void Begin()
         {
             cancelled = false;
-            OnUi(() =>
-            {
-                active = true;
-                progressShown = false;
-                if (progressForm == null || progressForm.IsDisposed) BuildProgressForm();
-                if (clockTimer != null) clockTimer.Stop();
-                if (clock != null) clock.Reset();
-            });
+            OnUi(() => { active = true; });
         }
 
         public void End()
@@ -168,84 +155,37 @@ namespace ArcFlow.Cli
             OnUi(() =>
             {
                 active = false;
-                if (clockTimer != null) clockTimer.Stop();
-                if (progressForm != null && !progressForm.IsDisposed && progressForm.Visible)
-                    progressForm.Hide();
-                progressShown = false;
+                if (progressForm != null) progressForm.Dismiss();
+                progressForm = null;
             });
         }
 
-        private void EnsureProgressForm()
+        private void ApplyProgress(PipelineProgress progress)
         {
-            if (progressForm != null && !progressForm.IsDisposed) return;
-            progressForm = new Form
+            if (!active) return;
+            if (progressForm == null && progress.EventName == "run-start" && ShouldShowProgress())
             {
-                Text = UiText.T("ArcFlow - 正在解压"),
-                StartPosition = FormStartPosition.CenterScreen,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = true,
-                ClientSize = new Size(520, 190), KeyPreview = true
-            };
-            titleLabel = new Label
-            {
-                Left = 16, Top = 14, Width = 488, Height = 40, AutoEllipsis = true, UseMnemonic = false,
-                Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold),
-                Text = UiText.T("正在准备解压…")
-            };
-            detailLabel = new Label
-            {
-                Left = 16, Top = 60, Width = 488, Height = 22, AutoEllipsis = true, UseMnemonic = false,
-                Text = UiText.T("正在准备…")
-            };
-            bar = new ProgressBar
-            {
-                Left = 16, Top = 90, Width = 488, Height = 18, Style = ProgressBarStyle.Marquee,
-                MarqueeAnimationSpeed = 30, AccessibleName = UiText.T("解压进度")
-            };
-            cancelButton = new Button
-            {
-                Text = UiText.T("取消"),
-                Left = 424, Top = 132, Width = 80, Height = 28, AccessibleName = UiText.T("取消")
-            };
-            cancelButton.Click += (sender, args) => Cancel();
-            progressForm.Controls.AddRange(new Control[] { titleLabel, detailLabel, bar, cancelButton });
-            progressForm.KeyDown += (sender, args) =>
-            {
-                if (args.KeyCode == Keys.Escape) { Cancel(); args.Handled = true; }
-            };
-            progressForm.FormClosing += (sender, args) =>
-            {
-                if (active && args.CloseReason == CloseReason.UserClosing)
+                var spec = FlowConfigBuilder.Build(FlowTraceStore.ExtractKind, config);
+                progressForm = new ProgressWindow("解压", UiText.T("正在准备解压…"), () =>
                 {
-                    args.Cancel = true;
-                    Cancel();
-                }
-            };
-            clock = new Stopwatch();
-            clockTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            clockTimer.Tick += (sender, args) =>
-            {
-                if (!active || detailLabel == null) return;
-                detailLabel.Text = UiText.Format("已用时 {1} 秒（按 Esc 可取消）", (int)clock.Elapsed.TotalSeconds);
-            };
-        }
-
-        private void BuildProgressForm()
-        {
-            EnsureProgressForm();
-        }
-
-        private void Cancel()
-        {
-            if (cancelled) return;
-            cancelled = true;
-            try
-            {
-                if (titleLabel != null && !titleLabel.IsDisposed) titleLabel.Text = UiText.T("正在取消…");
-                if (detailLabel != null && !detailLabel.IsDisposed) detailLabel.Text = UiText.T("等待 7-Zip 结束当前步骤");
-                if (cancelButton != null && !cancelButton.IsDisposed) cancelButton.Enabled = false;
+                    cancelled = true;
+                    progressForm.Cancelling();
+                }, spec);
+                System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(progressForm);
+                progressForm.Show();
             }
-            catch { }
+            if (progressForm != null) progressForm.Apply(0, progress);
+        }
+
+        public string PromptPassword(PasswordPromptRequest request)
+        {
+            return OnUi(() => cancelled || request == null ? null : InteractionWindow.Password(progressForm, request), (string)null);
+        }
+
+        public VaultCredential UnlockVault(VaultUnlockRequest request)
+        {
+            return OnUi(() => cancelled || request == null || request.Vault == null
+                ? null : InteractionWindow.Unlock(progressForm, request, "解锁密码"), (VaultCredential)null);
         }
 
         private bool ShouldShowProgress()
@@ -280,126 +220,6 @@ namespace ArcFlow.Cli
             catch { }
         }
 
-        private void ApplyProgress(PipelineProgress progress)
-        {
-            if (!active) return;
-            if (progress.EventName == "run-start" && !progressShown)
-            {
-                if (!ShouldShowProgress()) return;
-                EnsureProgressForm();
-                progressShown = true;
-                clock.Reset();
-                clock.Start();
-                clockTimer.Start();
-                titleLabel.Text = UiText.T("正在解压…");
-                detailLabel.Text = UiText.T("正在准备…");
-                if (!progressForm.Visible) progressForm.Show();
-            }
-            if (!progressShown || progressForm == null || progressForm.IsDisposed) return;
-            if (progress.EventName == "run-start") titleLabel.Text = UiText.T("正在准备解压…");
-            else if (progress.EventName == "extract-start")
-            {
-                titleLabel.Text = (UiText.T("正在解压：")) + (progress.FrameLabel ?? "");
-                bar.Style = ProgressBarStyle.Marquee;
-            }
-            else if (progress.EventName == "step-down-start")
-            {
-                var label = UiText.T(InteractiveExtractionSession.StepLabel(progress.StepId));
-                if (label != "")
-                    titleLabel.Text = label + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : (UiText.T("：")) + progress.FrameLabel);
-            }
-            else if (progress.EventName == "password-try")
-            {
-                var parts = (progress.StepId ?? "").Split('/');
-                int index, total;
-                if (parts.Length == 2 && Int32.TryParse(parts[0], out index) && Int32.TryParse(parts[1], out total) && total > 0)
-                {
-                    titleLabel.Text = UiText.Format("正在尝试密码库（第 {1}/{2} 条）", index, total)
-                        + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : (UiText.T("：")) + progress.FrameLabel);
-                    bar.Style = ProgressBarStyle.Continuous;
-                    bar.Maximum = total;
-                    bar.Value = Math.Min(Math.Max(index - 1, 0), total);
-                }
-            }
-            else if (progress.EventName == "password-prompt")
-                titleLabel.Text = (UiText.T("等待输入密码：")) + (progress.FrameLabel ?? "");
-            else if (progress.EventName == "fallback-list" || progress.EventName == "fallback-list-done"
-                || progress.EventName == "fallback-verify" || progress.EventName == "fallback-extract"
-                || progress.EventName == "fallback-extract-done")
-            {
-                titleLabel.Text = (UiText.T("备用引擎处理：")) + (progress.StepId ?? "")
-                    + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : (UiText.T("：")) + progress.FrameLabel);
-                bar.Style = ProgressBarStyle.Marquee;
-            }
-        }
-
-        public string PromptPassword(PasswordPromptRequest request)
-        {
-            if (request == null) return null;
-            return OnUi(() =>
-            {
-                var title = request.Attempt == 0
-                    ? (UiText.T("ArcFlow - 输入压缩包密码"))
-                    : (UiText.T("ArcFlow - 请输入压缩包密码"));
-                var description = request.VaultLocked
-                    ? (UiText.T("压缩包已加密，密码库已锁定且没有可用密码。请输入压缩包密码："))
-                    : request.CandidateCount > 0
-                        ? (UiText.T("压缩包已加密，密码库中的候选密码都不正确。请输入压缩包密码："))
-                        : (UiText.T("压缩包已加密，密码库中没有可用密码。请输入压缩包密码："));
-                return ShowPasswordBox(title, description, Path.GetFileName(request.Archive ?? ""),
-                    request.LastError ?? "", UiText.T("确定"), UiText.T("取消"));
-            }, (string)null);
-        }
-
-        public VaultCredential UnlockVault(VaultUnlockRequest request)
-        {
-            if (request == null || request.Vault == null) return null;
-            return OnUi(() =>
-            {
-                var error = "";
-                while (true)
-                {
-                    var password = ShowPasswordBox(
-                        UiText.T("ArcFlow - 解锁密码库"),
-                        UiText.T("密码库已受保护，请输入解锁密码以使用已保存的密码："),
-                        Path.GetFileName(request.Archive ?? ""), error,
-                        UiText.T("解锁密码"), UiText.T("取消"));
-                    if (password == null) return (VaultCredential)null;
-                    try { return PasswordVault.Unlock(request.Vault, password); }
-                    catch (Exception ex) { error = ex.Message; }
-                }
-            }, (VaultCredential)null);
-        }
-
-        private string ShowPasswordBox(string title, string description, string subject, string error, string confirmText, string cancelText)
-        {
-            using (var dialog = new Form
-            {
-                Text = title,
-                StartPosition = FormStartPosition.CenterScreen,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
-                ClientSize = new Size(460, 208), TopMost = true
-            })
-            {
-                var head = new Label { Left = 16, Top = 14, Width = 428, Height = 38, UseMnemonic = false, Text = description };
-                var file = new Label { Left = 16, Top = 54, Width = 428, Height = 20, AutoEllipsis = true, UseMnemonic = false, Text = subject ?? "" };
-                var errorLabel = new Label { Left = 16, Top = 78, Width = 428, Height = 20, UseMnemonic = false, ForeColor = Color.Firebrick, Text = UiText.T(error ?? "") };
-                var input = new TextBox { Left = 16, Top = 104, Width = 428, MaxLength = 256, UseSystemPasswordChar = true, AccessibleName = "密码" };
-                var ok = new Button { Text = confirmText, Left = 268, Top = 154, Width = 80, Height = 28, DialogResult = DialogResult.OK, Enabled = false };
-                var cancel = new Button { Text = cancelText, Left = 364, Top = 154, Width = 80, Height = 28, DialogResult = DialogResult.Cancel };
-                input.TextChanged += (sender, args) => ok.Enabled = input.Text.Length > 0;
-                if (error != "") ok.Enabled = false;
-                dialog.Controls.AddRange(new Control[] { head, file, errorLabel, input, ok, cancel });
-                dialog.AcceptButton = ok;
-                dialog.CancelButton = cancel;
-                dialog.Shown += (sender, args) => { dialog.Activate(); input.Focus(); };
-                var owner = progressShown && progressForm != null && !progressForm.IsDisposed && progressForm.Visible ? progressForm : null;
-                var result = owner != null ? dialog.ShowDialog(owner) : dialog.ShowDialog();
-                return result == DialogResult.OK ? input.Text : null;
-            }
-        }
-
         public void ShowResult(ExtractionResult result)
         {
             if (result == null) return;
@@ -411,32 +231,7 @@ namespace ArcFlow.Cli
                 if (ExtractionInteraction.ShouldOpenFolder(config.GetBool("openFolderAfter", false), status, anySuccess))
                     OpenFolders(result);
                 var text = BuildSummaryText(result);
-                using (var dialog = new Form
-                {
-                    Text = UiText.T("ArcFlow - 解压结果通知"),
-                    StartPosition = FormStartPosition.CenterScreen,
-                    FormBorderStyle = FormBorderStyle.FixedDialog,
-                    MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = true,
-                    ClientSize = new Size(640, 440)
-                })
-                {
-                    var box = new TextBox
-                    {
-                        Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-                        Left = 16, Top = 16, Width = 608, Height = 360, Text = text,
-                        BackColor = SystemColors.Window, AccessibleName = "结果摘要"
-                    };
-                    var ok = new Button
-                    {
-                        Text = UiText.T("确定"), Left = 544, Top = 392, Width = 80, Height = 28,
-                        DialogResult = DialogResult.OK
-                    };
-                    dialog.Controls.AddRange(new Control[] { box, ok });
-                    dialog.AcceptButton = ok;
-                    dialog.CancelButton = ok;
-                    dialog.Shown += (sender, args) => { dialog.Activate(); ok.Focus(); };
-                    dialog.ShowDialog();
-                }
+                InteractionWindow.Message(UiText.T("ArcFlow - 解压结果通知"), text);
             });
         }
 
@@ -511,10 +306,6 @@ namespace ArcFlow.Cli
             return sb.ToString().TrimEnd();
         }
 
-        public void Dispose()
-        {
-            try { if (progressForm != null && !progressForm.IsDisposed) progressForm.Dispose(); } catch { }
-            try { if (clockTimer != null) clockTimer.Dispose(); } catch { }
-        }
+        public void Dispose() { End(); }
     }
 }

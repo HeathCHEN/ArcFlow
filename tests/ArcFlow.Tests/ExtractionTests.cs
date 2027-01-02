@@ -326,8 +326,14 @@ namespace ArcFlow.Tests
                 && Directory.GetFileSystemEntries(interrupted.Request.CopyToDir).Length == 0);
             var archive = new ExtractionFixture();
             archive.Request.CopyTo = archive.Request.DelAfterCopy = true;
+            var copyProgress = new ArcFlow.Cli.ExtractionProgress(ArcFlow.Core.Flow.FlowConfigBuilder.BuildExtraction(archive.Request));
+            archive.Request.Progress = copyProgress.Apply;
             archive.Write = dir => File.WriteAllText(Path.Combine(dir, "inside.zip"), "inner");
             result = archive.Execute();
+            copyProgress.Finish(result);
+            Check("X declined copy remains skipped after pipeline unwind",
+                copyProgress.States["copy-outputs"] == "已跳过" && copyProgress.Outcome == "部分成功");
+            archive.Request.Progress = null;
             Check("X archive-only skip reflected in output status", result.Status == "partial" && result.ExitCode == 1 && result.Skips.Count == 1
                 && result.Copies.Count == 0 && archive.Recycled.Count == 0 && File.Exists(result.LocalOutputs.Single()));
             archive.Request.ConfirmArchiveCopy = target => target == archive.Request.CopyToDir;

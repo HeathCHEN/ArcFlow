@@ -295,7 +295,7 @@ namespace ArcFlow.Core.Extraction
                 if ((!frame.Placed && !ctx.EmptyExtractionSeen) || ctx.Result.Errors.Count != 0) return;
                 ctx.Result.ExtractedPassword = frame.ExtractedPassword;
                 ctx.Result.TaskCredential = request.Credential;
-                pipeline.Run(ctx, new ExtractionFrameContext { IsFinalize = true }, observer);
+                pipeline.Run(ctx, new ExtractionFrameContext { IsFinalize = true, ProgressLabel = frame.ProgressLabel }, observer);
                 ctx.Check();
                 ctx.Committed = ctx.Result.Errors.Count == 0 && ctx.Result.Skips.Count == 0;
                 if (ctx.Committed)

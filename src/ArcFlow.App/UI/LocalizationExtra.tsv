@@ -78,6 +78,7 @@ ArcFlow - 复制确认	ArcFlow - Copy confirmation
 列目录与加密检测	List and encryption check
 自动尝试密码	Auto-try passwords
 等待输入密码	Waiting for password
+等待解锁密码库	Waiting for vault unlock
 启动 7-Zip	Start 7-Zip
 启动与交接	Start and handoff
 继续解压	Continue extraction
@@ -365,6 +366,13 @@ ArcFlow - 正在解压	ArcFlow - Extracting
 正在准备解压…	Preparing extraction...
 正在准备…	Preparing...
 解压进度	Extraction progress
+待执行	Pending
+嵌套帧专用	Nested only
+第 {1} 层 · {2}	Layer {1} · {2}
+正在收尾…	Finishing…
+空压缩包	Empty archive
+等待回溯	Awaiting return
+归档文件 {1}/{2}	Archive {1}/{2}
 正在取消…	Cancelling...
 等待 7-Zip 结束当前步骤	Waiting for 7-Zip to stop
 正在解压：	Extracting:\s

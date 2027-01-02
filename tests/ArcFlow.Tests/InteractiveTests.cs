@@ -4,8 +4,11 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using ArcFlow.Cli;
+using ArcFlow.Core;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Flow;
+using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Passwords;
 
 namespace ArcFlow.Tests
@@ -50,6 +53,7 @@ namespace ArcFlow.Tests
                 Check("progress shown at threshold", ExtractionInteraction.ShouldShowProgress(10, 10L * ExtractionInteraction.Megabyte));
                 Check("progress shown above threshold", ExtractionInteraction.ShouldShowProgress(10, 12L * ExtractionInteraction.Megabyte));
                 Check("progress threshold zero shows all", ExtractionInteraction.ShouldShowProgress(0, 1));
+                TestProgressStates(root);
 
                 Check("result summary shown when setting on", ExtractionInteraction.ShouldShowResultSummary(true, "ok"));
                 Check("result summary hides success when setting off", !ExtractionInteraction.ShouldShowResultSummary(false, "ok"));
@@ -65,6 +69,63 @@ namespace ArcFlow.Tests
                 Check("open folder rejected without success", !ExtractionInteraction.ShouldOpenFolder(true, "ok", false));
             }
             finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        private static void TestProgressStates(string root)
+        {
+            var config = new ConfigSnapshot("", root, "[set]\r\nnesting=1\r\ncopyTo=1\r\n");
+            var spec = FlowConfigBuilder.Build(FlowTraceStore.ExtractKind, config);
+            var first = new ExtractionProgress(spec);
+            var second = new ExtractionProgress(FlowConfigBuilder.BuildExtraction(new ExtractionRequest {
+                Config = config, Layout = "direct", WatchInProgressMark = true
+            }));
+            Check("progress respects request overrides and registered steps",
+                first.States["nested-mark"] == "嵌套帧专用" && first.States["copy-outputs"] == "待执行"
+                && second.States["copy-outputs"] == "未启用" && second.States["layout-direct"] == "待执行"
+                && second.States["watch-layer"] == "待执行" && second.States["layout-smart"] == "未启用"
+                && first.States.Keys.SequenceEqual(spec.Frames.SelectMany(f => f.Steps).Select(s => s.Id)));
+            foreach (var step in spec.Frames.SelectMany(f => f.Steps))
+            {
+                var detail = FlowDisplay.StepDetailFallback(step.Id);
+                Check("progress translation " + step.Id, UiText.HasTranslation(FlowDisplay.StepTitle(step.Id))
+                    && UiText.HasTranslation(FlowDisplay.Phase(step.Id))
+                    && UiText.HasTranslation(detail == "" ? step.Detail : detail));
+            }
+            Check("progress English states", new[] { "待执行", "未启用", "嵌套帧专用", "已完成", "执行中", "回溯中",
+                "等待回溯", "已跳过", "已取消", "失败", "空压缩包", "归档文件 {1}/{2}", "第 {1} 层 · {2}" }.All(UiText.HasTranslation));
+            var frame = new ExtractionFrameContext { ProgressLabel = "same.zip" };
+            var stream = PipelineProgress.Observe(first.Apply);
+            stream.Steps(frame, new[] { "frame-setup", "embedded-extract", "output-rules" });
+            var engine = new PipelineStepMarker("embedded-extract", 22);
+            stream.Event("step-down-start", frame, engine);
+            first.Apply(PipelineProgress.Mark("password-try", frame, "28/29"));
+            Check("parallel progress isolates candidates and current step",
+                first.Candidate == 28 && first.Candidates == 29 && first.States[engine.Id] == "执行中"
+                && first.Message.Contains("28/29") && second.Candidate == 0 && second.States[engine.Id] == "待执行");
+            first.Apply(PipelineProgress.Mark("extract-start", frame));
+            Check("engine substage advances belt and resets candidate counter", first.Candidates == 0 && first.Current == engine.Id
+                && first.History.Last().Name == UiText.T("密码探测") && first.Station == UiText.T("7-Zip 解压"));
+            frame.Stop = true;
+            stream.Event("step-down-done", frame, engine);
+            stream.Event("frame-stop", frame, engine);
+            first.Finish(new ExtractionResult { Status = "failed" });
+            Check("frame failure skips following phases", first.States[engine.Id] == "失败"
+                && first.States["output-rules"] == "已跳过" && first.States["copy-outputs"] == "已跳过");
+            stream = PipelineProgress.Observe(second.Apply);
+            stream.Steps(frame, new[] { engine.Id });
+            stream.Event("step-down-start", frame, engine);
+            second.Finish(new ExtractionResult { Status = "cancelled" });
+            stream.Event("step-down-done", frame, engine);
+            Check("cancellation wins over late callbacks", second.States[engine.Id] == "已取消" && second.Finished);
+            var empty = new ExtractionProgress(spec);
+            frame.EmptySuccess = true;
+            stream = PipelineProgress.Observe(empty.Apply);
+            stream.Steps(frame, new[] { engine.Id, "output-rules" });
+            stream.Event("step-down-start", frame, engine);
+            stream.Event("step-down-done", frame, engine);
+            stream.Event("frame-stop", frame, engine);
+            empty.Finish(new ExtractionResult { Status = "ok", EmptyExtraction = true });
+            Check("empty package stops successfully", empty.States[engine.Id] == "已完成" && empty.States["output-rules"] == "已跳过");
         }
 
         private static void TestPasswordVaultRemember()

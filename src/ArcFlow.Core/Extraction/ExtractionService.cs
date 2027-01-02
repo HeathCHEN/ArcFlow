@@ -174,6 +174,10 @@ namespace ArcFlow.Core.Extraction
 
     public sealed class ExtractionFrameContext : PipelineFrame
     {
+        internal override int ProgressDepth { get { return NestingDepth; } }
+        internal override bool ProgressFinal { get { return IsFinalize; } }
+        internal override bool ProgressEmpty { get { return EmptySuccess; } }
+
         public string Archive = "";
         public string TmpDir = "";
         public string TmpRoot = "";
@@ -289,11 +293,11 @@ namespace ArcFlow.Core.Extraction
 
         internal void Check() { OutputCommit.Check(IsCancelled); }
 
-        internal void NotifyExtractStart(ExtractionFrameContext frame)
+        internal void NotifyStage(ExtractionFrameContext frame, string stage)
         {
             var publish = Request.Progress;
             if (publish == null) return;
-            try { publish(PipelineProgress.Mark("extract-start", frame)); }
+            try { publish(PipelineProgress.Mark(stage, frame)); }
             catch { /* 进度观察者不能中断真实解压。 */ }
         }
 
@@ -302,14 +306,6 @@ namespace ArcFlow.Core.Extraction
             var publish = Request.Progress;
             if (publish == null) return;
             try { publish(PipelineProgress.Mark("password-try", frame, index + "/" + total)); }
-            catch { }
-        }
-
-        internal void NotifyPasswordPrompt(ExtractionFrameContext frame)
-        {
-            var publish = Request.Progress;
-            if (publish == null) return;
-            try { publish(PipelineProgress.Mark("password-prompt", frame)); }
             catch { }
         }
 
@@ -962,8 +958,16 @@ namespace ArcFlow.Core.Extraction
             p.Add("output-final-rename", 44, (c, f) => c.FinalizeOutputRenames(), null, (c, f) => f.IsFinalize);
             p.Add("mojibake-auto", 104, MojibakeAutoDown, null, (c, f) => f.IsFinalize && c.Request.MojibakeFix);
             p.Add("mojibake-tool", 106, MojibakeToolDown, null, (c, f) => f.IsFinalize && c.Request.MojibakeFix);
-            p.Add("copy-outputs", 110, (c, f) => c.CopyOutputsToTarget(), null, (c, f) => f.IsFinalize && c.Request.CopyTo);
+            p.Add("copy-outputs", 110, CopyOutputsDown, null, (c, f) => f.IsFinalize && c.Request.CopyTo);
             return p;
+        }
+
+        private static void CopyOutputsDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            var errors = ctx.Result.Errors.Count;
+            ctx.CopyOutputsToTarget();
+            if (ctx.Result.Errors.Count > errors) ctx.NotifyStage(frame, "step-failed");
+            else if (ctx.CopySkipped || ctx.Result.Copies.Count == 0) ctx.NotifyStage(frame, "step-skipped");
         }
 
         private static void MojibakeAutoDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
@@ -1027,7 +1031,11 @@ namespace ArcFlow.Core.Extraction
         private static void MojibakeToolDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             ctx.Check();
-            if (ctx.MojibakeState != "tool") return;
+            if (ctx.MojibakeState != "tool")
+            {
+                ctx.NotifyStage(frame, "step-skipped");
+                return;
+            }
             if (ctx.Request.CopyTo)
             {
                 ctx.MojibakeSkippedCopy = true;
@@ -1040,6 +1048,7 @@ namespace ArcFlow.Core.Extraction
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
             {
                 ctx.AddFailure("", "检测到解压结果疑似乱码，但未找到日文乱码处理软件：" + (string.IsNullOrEmpty(exe) ? "(未设置)" : exe));
+                ctx.NotifyStage(frame, "step-failed");
                 ctx.MojibakeState = "handled";
                 return;
             }
@@ -1069,6 +1078,7 @@ namespace ArcFlow.Core.Extraction
             if (!string.IsNullOrEmpty(toolResult.Error))
             {
                 ctx.AddFailure("", toolResult.Error);
+                ctx.NotifyStage(frame, "step-failed");
             }
             else if (toolResult.Started)
             {
@@ -1256,6 +1266,7 @@ namespace ArcFlow.Core.Extraction
                 VaultCredential credential = null;
                 try
                 {
+                    ctx.NotifyStage(frame, "vault-prompt");
                     credential = ctx.Request.VaultUnlock(new VaultUnlockRequest
                     {
                         Config = config, Vault = vault, Archive = frame.DisplayPath
@@ -1422,6 +1433,7 @@ namespace ArcFlow.Core.Extraction
             var input = " " + PathUtil.QuoteArg(frame.Input);
             var options = frame.EngineOptions;
             ctx.AddStep("7-Zip 探测: " + frame.DisplayPath);
+            ctx.NotifyStage(frame, "list-start");
             var listing = Invoke(ctx, exe, "l -slt" + options + input);
             if (!listing.Started) { ctx.FailFrame(frame, "无法启动 7-Zip：" + listing.Error); return; }
             var listingText = (listing.Output ?? "") + "\n" + (listing.Diagnostics ?? "");
@@ -1552,7 +1564,7 @@ namespace ArcFlow.Core.Extraction
                     var lastError = "";
                     while (!ctx.IsCancelled())
                     {
-                        ctx.NotifyPasswordPrompt(frame);
+                        ctx.NotifyStage(frame, "password-prompt");
                         string typedPassword = null;
                         try
                         {
@@ -1609,13 +1621,14 @@ namespace ArcFlow.Core.Extraction
             if (!frame.IsNested && (ctx.Request.Precheck ?? ctx.Config.GetBool("extractPrecheck", true))
                 && frame.Group.Members.Sum(m => m.Size) >= 20L * 1024 * 1024)
             {
+                ctx.NotifyStage(frame, "precheck-start");
                 if (encrypted) listing = Invoke(ctx, exe, "l -slt" + options + input);
                 if (!SpaceAvailable(ctx, frame, listing)) return;
             }
             var args = "x" + input + " -aou -o" + PathUtil.QuoteArg(frame.TmpDir) + options;
             foreach (var pattern in ctx.Rules) args += " " + PathUtil.QuoteArg("-xr!" + pattern);
             ctx.Check();
-            ctx.NotifyExtractStart(frame);
+            ctx.NotifyStage(frame, "extract-start");
             var result = Invoke(ctx, exe, args);
             frame.ExitCode = result.ExitCode;
             if (!frame.IsNested) ctx.Result.EngineExitCode = result.ExitCode;

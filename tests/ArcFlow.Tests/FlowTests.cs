@@ -342,8 +342,22 @@ namespace ArcFlow.Tests
             nested.Request.CopyTo = true;
             nested.Write = dir => File.WriteAllText(Path.Combine(dir, nested.Attempts == 1 ? "inner.zip" : "deep.txt"), "test");
             var progressEvents = new List<string>();
-            nested.Request.Progress = p => progressEvents.Add(p.EventName + ":" + p.StepId);
+            var progress = new ArcFlow.Cli.ExtractionProgress(FlowConfigBuilder.BuildExtraction(nested.Request));
+            bool enteredChild = false, returned = false, finalCopy = false;
+            nested.Request.Progress = p =>
+            {
+                progressEvents.Add(p.EventName + ":" + p.StepId);
+                progress.Apply(p);
+                if (progress.Depth == 1 && progress.FileName == "inner.zip" && progress.States["embedded-extract"] == "执行中")
+                    enteredChild = true;
+                if (progress.Depth == 1 && progress.States["nested-mark"] == "回溯中") returned = true;
+                if (p.Finalizing && progress.Depth == 0 && progress.States["copy-outputs"] == "执行中"
+                    && progress.States["nested-expand"] == "已完成") finalCopy = true;
+            };
             var nestedResult = nested.Execute();
+            progress.Finish(nestedResult);
+            Check("progress follows child, real return delegate and parent finalization",
+                enteredChild && returned && finalCopy && progress.States["copy-outputs"] == "已完成");
             var extractText = FlowTraceStore.Read(FlowTraceStore.ExtractKind);
             var extractDoc = FlowTrace.Parse(extractText);
             Check("extraction live flow writes structured header",

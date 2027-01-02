@@ -65,6 +65,7 @@ namespace ArcFlow.Cli
 
         private static readonly string Executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
         private static readonly string AppDir = Path.GetDirectoryName(Executable);
+        internal static string Appearance { get; private set; }
 
         [STAThread]
         private static int Main(string[] args)
@@ -110,6 +111,7 @@ namespace ArcFlow.Cli
                 }
                 var config = configService.Snapshot();
                 UiText.SetCurrent(config.Get("language"));
+                Appearance = config.Get("appearance");
                 if (cli.Command == "xto" && !ChooseOutput(cli)) return 1;
                 if (cli.Command == "xc" && cli.CodePage == 0 && !ChooseCodePage(cli, configService)) return 1;
                 if (cli.Command == "detect") return RunDetect(cli, config);
@@ -492,12 +494,11 @@ namespace ArcFlow.Cli
             var initial = names.Count == 1
                 ? UiText.T("正在解压：") + names[0]
                 : UiText.Format("正在处理 {1} 个压缩包", names.Count);
-            using (var session = new InteractiveExtractionSession(showProgress, initial))
+            using (var session = new InteractiveExtractionSession(showProgress, initial, requests: requests))
             {
                 foreach (var request in requests)
                 {
                     request.Cancel = () => live.Check(session.IsCancelled);
-                    request.Progress += session.UpdateProgress;
                     request.PasswordPrompt = session.PromptPassword;
                     request.VaultUnlock = session.UnlockVault;
                     request.MojibakeConfirm = session.ConfirmMojibake;

@@ -45,11 +45,26 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Core build failed' }
     $cliExe = Join-Path $artifacts 'ArcFlow.exe'
     $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
+    # Keep the shell host standalone (including copies without ArcFlow.Settings.exe).
+    # Loose XAML names its assembly explicitly; bind the same templates to the host.
+    $desktopResources = @("/resource:$icon,ArcFlow.ico")
+    foreach ($file in 'SettingsStyles.xaml','SettingsControls.xaml','SettingsTheme.cs','SettingsControlFrame.cs','SettingsKeyboardFocus.cs','SettingsNumberBox.cs') {
+        $copy = Join-Path $stage $file
+        $source = [IO.File]::ReadAllText((Join-Path $appDir "UI\$file"))
+        [IO.File]::WriteAllText($copy, $source.Replace('assembly=ArcFlow.Settings','assembly=ArcFlow').Replace('namespace ArcFlow.Settings','namespace ArcFlow.Desktop').Replace('clr-namespace:ArcFlow.Settings','clr-namespace:ArcFlow.Desktop'))
+        if ($file.EndsWith('.cs')) { $cliFiles += $copy }
+        else { $desktopResources += "/resource:$copy,$file" }
+    }
     $cliArgs = @(
         '/nologo', '/target:winexe', '/optimize+', '/codepage:65001', "/out:$cliExe",
         "/win32icon:$icon",
+        "/r:$(Join-Path $framework 'WPF\WindowsBase.dll')",
+        "/r:$(Join-Path $framework 'WPF\PresentationCore.dll')",
+        "/r:$(Join-Path $framework 'WPF\PresentationFramework.dll')",
+        "/r:$(Join-Path $framework 'WPF\WindowsFormsIntegration.dll')",
+        "/r:$(Join-Path $framework 'System.Xaml.dll')",
         '/r:System.dll', '/r:System.Core.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', "/r:$coreDll"
-    ) + $cliFiles
+    ) + $desktopResources + $cliFiles
     & $csc @cliArgs
     if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Cli build failed' }
     $settingsExe = Join-Path $artifacts 'ArcFlow.Settings.exe'
