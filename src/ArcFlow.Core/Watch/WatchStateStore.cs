@@ -581,23 +581,31 @@ namespace ArcFlow.Core.Watch
             PruneLogArchivesLocked();
         }
 
+        private IEnumerable<string> LogArchives(bool oversized)
+        {
+            var threshold = LogMaxBytes > 0 ? LogMaxBytes * 2 : DefaultLogMaxBytes * 2;
+            if (!Directory.Exists(DataDir)) yield break;
+            foreach (var file in Directory.EnumerateFiles(DataDir, "watch.log.*"))
+            {
+                if (!Regex.IsMatch(Path.GetFileName(file), "^watch\\.log\\.\\d{8}-\\d{6}(?:-\\d+)?$")) continue;
+                long length;
+                try { length = new FileInfo(file).Length; }
+                catch (FileNotFoundException) { continue; }
+                if ((length > threshold) == oversized) yield return file;
+            }
+        }
+
+        public bool HasOversizedLogArchive()
+        {
+            using (var files = LogArchives(true).GetEnumerator()) return files.MoveNext();
+        }
+
         private void PruneLogArchivesLocked()
         {
             try
             {
-                var dir = Path.GetDirectoryName(LogPath) ?? DataDir;
                 var keep = LogArchiveKeep < 0 ? 0 : LogArchiveKeep;
-                var oversizedThreshold = LogMaxBytes > 0 ? LogMaxBytes * 2 : DefaultLogMaxBytes * 2;
-                var archives = new List<string>();
-                foreach (var file in Directory.GetFiles(dir, "watch.log.*"))
-                {
-                    if (!Regex.IsMatch(Path.GetFileName(file), "^watch\\.log\\.\\d{8}-\\d{6}(?:-\\d+)?$")) continue;
-                    long length;
-                    try { length = new FileInfo(file).Length; } catch { continue; }
-                    // 超大历史日志（例如旧版 6.4GB 忙循环产物）单独保留，不参与轮转清理。
-                    if (length > oversizedThreshold) continue;
-                    archives.Add(file);
-                }
+                var archives = new List<string>(LogArchives(false));
                 if (archives.Count <= keep) return;
                 archives.Sort((a, b) => string.CompareOrdinal(b, a));
                 for (var i = keep; i < archives.Count; i++)

@@ -622,7 +622,7 @@ namespace ArcFlow.Tests
                 currentLength > 0 && currentLength <= rotate.LogMaxBytes && File.ReadAllText(rotate.LogPath, Encoding.UTF8).Contains("msg-199-"),
                 "current=" + currentLength);
             Check("watch log rotation keeps bounded archives",
-                archives.Length == 2 && archives.All(f => new FileInfo(f).Length > 0 && new FileInfo(f).Length <= rotate.LogMaxBytes),
+                !rotate.HasOversizedLogArchive() && archives.Length == 2 && archives.All(f => new FileInfo(f).Length > 0 && new FileInfo(f).Length <= rotate.LogMaxBytes),
                 "archives=" + archives.Length);
 
             var legacyData = WatchFolder(root, "log-legacy");
@@ -643,7 +643,7 @@ namespace ArcFlow.Tests
                 legacy.Log("rot-" + i + "-" + new string('y', 70));
             var allLegacy = WatchLogArchives(legacyData);
             Check("watch log preserves oversized archive while pruning bounded ones",
-                allLegacy.Length == 2 && File.Exists(legacyArchive)
+                legacy.HasOversizedLogArchive() && allLegacy.Length == 2 && File.Exists(legacyArchive)
                 && new FileInfo(legacyArchive).Length == legacyBytes
                 && new FileInfo(legacy.LogPath).Length <= legacy.LogMaxBytes,
                 "archives=" + allLegacy.Length);

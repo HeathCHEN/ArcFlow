@@ -52,7 +52,7 @@
 | 生效 | copyTo  | set | 3.5(21) | 0 | 启用解压后复制到指定文件夹 | 复制不是移动,源文件保留 |
 | 生效 | copyToDir  | set | 3.5(21) |  | 复制目标文件夹 | 为空时不复制,不存在时会自动创建 |
 | 生效 | delAfterCopy  | set | 3.5(78) | 0 | 复制成功后删除原解压结果，只保留复制副本 | 界面「文件处理 → 复制结果」；复制失败/取消/跳过时保留解压结果；源压缩包和复制目标不受影响 |
-| 生效 | copyCancelCleanup  | set | 4.12.13 | 1 | 取消复制时删除本次已复制的文件 | 已覆盖的旧文件无法恢复；关闭可保留断点 |
+| 有限支持 | copyCancelCleanup  | set | 4.12.13 | 1 | 开启时整批暂存后逐项发布；关闭时逐项复制并发布 | 取消会清理暂存区，不删除已发布的副本，不支持跨任务续传 |
 | 生效 | bsdtarFallback  | set | 4.12.13 | 1 | 7-Zip 失败时尝试 bsdtar/libarchive | 加密 RAR 会跳过 bsdtar 直接走 UnRAR/WinRAR |
 | 生效 | bsdtarExe  | set | 4.12.13 | %ArcFlowDir%\tar.exe | bsdtar/tar.exe 路径 | 不存在时依次回退随包 tar.exe、%SystemRoot%\System32\tar.exe |
 | 生效 | winrarFallback  | set | 3.5(22) | 1 | 7-Zip 失败时尝试 WinRAR | 需要安装 WinRAR；按 renameExt 目标后缀并额外尝试 .zip/.rar |

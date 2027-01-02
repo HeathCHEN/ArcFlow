@@ -636,6 +636,9 @@ ArcFlow 密码列表	ArcFlow password list
 未能提交全部选中项。	Could not publish all selected items.
 已展开内层压缩包: 	Expanded nested archive:\s
 已提交：	Published:
+超大 watch.log 归档不会自动删除，可打开数据目录查看。	Oversized watch.log archives are retained. Open the data folder to review them.
+读取监视记录失败：	Could not read watch history:\s
+首个非空路径是外部主文件（可读写，其他软件可直接追加一行），其余文件作为额外密码/字典文件合并到下方密码列表。开启密码库保护会把密码迁入内置加密密码库并清空本列表；外部文件本身不会被删除。	The first nonempty path is the writable primary file. Other files are merged into the list below. Enabling protection migrates passwords into the encrypted internal library and clears this list without deleting the external files.
 此文件可能运行程序。仅在信任其来源时打开。	This file may run a program. Open it only if you trust its source.
 手动指定代码页解压	Extract with filename code page
 ArcFlow - 正在压缩	ArcFlow - Compressing

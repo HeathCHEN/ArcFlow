@@ -35,6 +35,7 @@ namespace ArcFlow.Settings
         private readonly TextBox search = new TextBox { MinWidth = 200 };
         private readonly TextBlock countText = new TextBlock();
         private readonly TextBlock noticeText = new TextBlock();
+        private readonly TextBlock archiveNotice = new TextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
         private readonly TextBlock emptyText = new TextBlock();
         private Grid tableContent;
         private Border detailCard;
@@ -207,6 +208,8 @@ namespace ArcFlow.Settings
             noticeText.VerticalAlignment = VerticalAlignment.Center;
             noticeText.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             toolbar.Children.Add(noticeText);
+            archiveNotice.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            toolbar.Children.Add(archiveNotice);
             Grid.SetRow(toolbar, 0);
             root.Children.Add(toolbar);
 
@@ -334,9 +337,15 @@ namespace ArcFlow.Settings
                 loaded.Reverse();
                 entries.Clear();
                 entries.AddRange(loaded);
+                var oversized = new ArcFlow.Core.Watch.WatchStateStore(dataDir).HasOversizedLogArchive();
+                archiveNotice.Text = Localization.T("超大 watch.log 归档不会自动删除，可打开数据目录查看。");
+                archiveNotice.Visibility = oversized ? Visibility.Visible : Visibility.Collapsed;
             }
-            catch
+            catch (Exception ex)
             {
+                archiveNotice.Text = Localization.T("读取监视记录失败：") + ex.Message;
+                archiveNotice.Visibility = Visibility.Visible;
+                lastStamp = "";
             }
             finally
             {

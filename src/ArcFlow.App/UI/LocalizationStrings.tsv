@@ -5230,7 +5230,7 @@ ArcFlow-配置备份.ini	ArcFlow-settings-backup.ini
 
 
 
-取消时回滚复制	Roll back copy on cancel
+先暂存整批副本	Stage the whole batch before publishing
 
 
 
@@ -5246,7 +5246,7 @@ ArcFlow-配置备份.ini	ArcFlow-settings-backup.ini
 
 
 
-复制被取消时，清理本次已写入目标位置的文件及新建文件夹。复制过程中已覆盖的旧文件无法恢复。	When a copy is cancelled, removes files already written to the destination and newly created folders. Old files overwritten during the copy cannot be restored.
+开启后，全部复制完成再逐项发布。取消时清理暂存区，已发布的副本保留，不支持跨任务续传。	Publish items only after the entire batch is copied. Cancellation clears staging but keeps published copies. Copies cannot resume across tasks.
 
 
 

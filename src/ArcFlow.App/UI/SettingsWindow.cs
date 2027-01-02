@@ -315,8 +315,8 @@ namespace ArcFlow.Settings
                 "目标文件夹不存在时自动创建。可使用 %ArcFlowDir% 表示 ArcFlow 所在目录。", Folder);
             var delAfterCopyToggle = (CheckBox)Check("delAfterCopy", "复制成功后删除原解压结果",
                 "复制成功后，删除本次在解压位置生成的产物，仅保留目标位置的副本。原始压缩包是否删除由「常规」页的对应选项决定。复制失败、取消或跳过时保留解压结果。");
-            var copyCancelCleanupToggle = (CheckBox)Check("copyCancelCleanup", "取消时回滚复制",
-                "复制被取消时，清理本次已写入目标位置的文件及新建文件夹。复制过程中已覆盖的旧文件无法恢复。");
+            var copyCancelCleanupToggle = (CheckBox)Check("copyCancelCleanup", "先暂存整批副本",
+                "开启后，全部复制完成再逐项发布。取消时清理暂存区，已发布的副本保留，不支持跨任务续传。");
             BindToggleToChildren(copyToToggle, copyToDirRow, delAfterCopyToggle, copyCancelCleanupToggle);
             var copyCard = CollapsibleSettingCard(copyToToggle,
                 new FrameworkElement[] { copyToDirRow, delAfterCopyToggle, copyCancelCleanupToggle },
