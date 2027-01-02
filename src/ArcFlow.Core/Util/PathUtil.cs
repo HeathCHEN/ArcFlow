@@ -12,6 +12,13 @@ namespace ArcFlow.Core.Util
     {
         private static readonly char[] PathWhitespaceChars = BuildWhitespaceChars();
 
+        public static string IoPath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.Length < 248 || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+            path = Path.GetFullPath(path);
+            return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+        }
+
         private static char[] BuildWhitespaceChars()
         {
             var list = new List<char> { ' ', '\t', '\r', '\n', '\u0085', '\u00A0', '\u1680' };

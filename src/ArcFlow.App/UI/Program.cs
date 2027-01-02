@@ -17,6 +17,27 @@ namespace ArcFlow.Settings
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
 
+        [DllImport("user32.dll")]
+        private static extern bool AllowSetForegroundWindow(int processId);
+
+        private static void AllowExistingWindow()
+        {
+            using (var current = System.Diagnostics.Process.GetCurrentProcess())
+            foreach (var candidate in System.Diagnostics.Process.GetProcessesByName(current.ProcessName))
+            using (candidate)
+            {
+                if (candidate.Id == current.Id) continue;
+                try
+                {
+                    if (candidate.SessionId == current.SessionId && string.Equals(candidate.MainModule.FileName,
+                        typeof(Program).Assembly.Location, StringComparison.OrdinalIgnoreCase))
+                        AllowSetForegroundWindow(candidate.Id);
+                }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (InvalidOperationException) { }
+            }
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -33,7 +54,19 @@ namespace ArcFlow.Settings
             }
             if (args.Length == 0 || (args.Length == 1 && (args[0] == "--standalone" || args[0] == "--task-list")))
             {
-                RunStandalone(args.Length == 1 && args[0] == "--task-list" ? "tasks" : "");
+                var tasks = args.Length == 1 && args[0] == "--task-list";
+                var key = @"Local\ArcFlow.Settings." + ArcFlow.Core.Util.NativeMutex.PathCrcKey(typeof(Program).Assembly.Location);
+                bool first;
+                using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".activate", out first))
+                using (var navigate = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".tasks"))
+                {
+                    if (!first)
+                    {
+                        AllowExistingWindow();
+                        (tasks ? navigate : activate).Set();
+                    }
+                    else RunStandalone(tasks ? "tasks" : "", activate, navigate);
+                }
                 return;
             }
             uint hostId;
@@ -76,7 +109,7 @@ namespace ArcFlow.Settings
             }
         }
 
-        private static void RunStandalone(string initialPage)
+        private static void RunStandalone(string initialPage, WaitHandle activate, WaitHandle navigate)
         {
             var appDir = Path.GetDirectoryName(typeof(Program).Assembly.Location) ?? "";
             var iniPath = ArcFlow.Core.Util.PathUtil.ConfigPath(appDir);
@@ -109,7 +142,16 @@ namespace ArcFlow.Settings
                 else window.Dispatcher.BeginInvoke(new Action(() => window.Receive(values)));
             });
             host.Start();
-            app.Run(window);
+            var focus = ThreadPool.RegisterWaitForSingleObject(activate, (state, timeout) =>
+                window.Dispatcher.BeginInvoke(new Action(window.BringToFront)), null, Timeout.Infinite, false);
+            var tasks = ThreadPool.RegisterWaitForSingleObject(navigate, (state, timeout) =>
+                window.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    window.NavigateToPage("tasks");
+                    window.BringToFront();
+                })), null, Timeout.Infinite, false);
+            try { app.Run(window); }
+            finally { focus.Unregister(null); tasks.Unregister(null); }
         }
 
         private static void RunStandalonePreview(string[] args)

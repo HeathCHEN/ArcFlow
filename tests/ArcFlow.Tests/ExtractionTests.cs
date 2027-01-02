@@ -80,6 +80,22 @@ namespace ArcFlow.Tests
                 && File.Exists(good.Request.SourcePath) && result.Outputs.Single().EndsWith("a_1.txt"));
 
             var batch = new ExtractionFixture();
+            var left = new ExtractionFixture();
+            var right = new ExtractionFixture();
+            using (var overlap = new CountdownEvent(2))
+            {
+                left.Write = right.Write = dir =>
+                {
+                    overlap.Signal();
+                    if (!overlap.Wait(5000)) throw new TimeoutException("parallel executions did not overlap");
+                    File.WriteAllText(Path.Combine(dir, "output.txt"), "both");
+                };
+                var simultaneous = ExtractionService.ExtractBatch(new[] { left.Request, right.Request },
+                    false, left.Recycled.Add, (exe, args, cancel) =>
+                        (exe == left.Request.SevenZipExe ? left : right).Engine(exe, args, cancel), left.Lock, 2);
+                Check("parallel groups actually overlap under one lock", simultaneous.Count == 2
+                    && simultaneous.All(item => item.Success) && left.Recycled.Count == 0);
+            }
             var split = new ExtractionFixture();
             var members = Enumerable.Range(1, 8).Select(i => Path.Combine(FixtureDir, "fixtures", "split", "part.part" + i + ".rar")).ToList();
             split.Request.SourcePath = members[1];
@@ -314,6 +330,9 @@ namespace ArcFlow.Tests
             result = archive.Execute();
             Check("X archive-only skip reflected in output status", result.Status == "partial" && result.ExitCode == 1 && result.Skips.Count == 1
                 && result.Copies.Count == 0 && archive.Recycled.Count == 0 && File.Exists(result.LocalOutputs.Single()));
+            archive.Request.ConfirmArchiveCopy = target => target == archive.Request.CopyToDir;
+            result = archive.Execute();
+            Check("X archive-only copy requires affirmative consent", result.Success && result.Copies.Count == 1);
             var rename = new ExtractionFixture();
             rename.Request.CopyTo = rename.Request.MojibakeFix = rename.Request.DelAfterCopy = true;
             var badName = Encoding.GetEncoding(936).GetString(Encoding.UTF8.GetBytes("中文.txt"));

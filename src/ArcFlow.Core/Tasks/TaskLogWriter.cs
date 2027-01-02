@@ -4,6 +4,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Tasks
@@ -11,6 +12,31 @@ namespace ArcFlow.Core.Tasks
     /// <summary>任务日志落盘（ArcFlow.log，兼容旧版 SmartZip.log）；状态归本次调用的 entry/history。</summary>
     public static class TaskLogWriter
     {
+        public static void RecordPassword(TaskLogEntry entry, string password, VaultData vault, VaultCredential credential)
+        {
+            if (string.IsNullOrEmpty(password)) return;
+            entry.PasswordUsed = true;
+            entry.Password = "***";
+            if (vault == null || credential == null || !PasswordVault.Matches(vault, credential)) return;
+            entry.PasswordMode = vault.Mode;
+            entry.Passwords.Add(new TaskPasswordRecord
+            {
+                Mode = vault.Mode,
+                Password = PasswordVault.Seal("ArcFlow.Task:" + entry.Id + "\n" + password, credential, vault.Mode)
+            });
+        }
+
+        public static string RevealPassword(TaskLogEntry entry, string unlock)
+        {
+            if (entry.Passwords.Count == 0) throw new InvalidOperationException("没有可解锁的任务密码。");
+            var vault = PasswordVault.Parse(entry.Passwords[0].Password);
+            if (vault == null) throw new InvalidOperationException("无法读取任务密码。");
+            var value = PasswordVault.Open(vault, PasswordVault.Derive(unlock, vault.Salt));
+            var prefix = "ArcFlow.Task:" + entry.Id + "\n";
+            if (!value.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidOperationException("任务密码记录不匹配。");
+            return value.Substring(prefix.Length);
+        }
+
         public const string Divider = "\n===== ArcFlow log =====\n";
         public const string LegacyDivider = "\n===== SmartZip log =====\n";
 
@@ -60,16 +86,26 @@ namespace ArcFlow.Core.Tasks
             return entry;
         }
 
-        public static TaskLogEntry BuildExtractionEntry(ExtractionResult result, string displaySource, string action = "x")
+        public static TaskLogEntry BuildExtractionEntry(ExtractionResult result, string displaySource, string action = "x",
+            ArcFlow.Core.Config.ConfigSnapshot config = null)
         {
             var entry = BuildEntry(action, result.Status, result.Sources, result.LogOptions, result.Steps,
                 result.StartTime, result.StartQpc, result.EndQpc, result.TaskId);
             if (!String.IsNullOrEmpty(displaySource)) entry.File = displaySource;
             entry.TotalMs = result.DurationMs;
             entry.Outputs.AddRange(result.Outputs);
+            foreach (var copy in result.Copies) entry.Steps.Add("复制到: " + copy.Path);
+            foreach (var output in result.Outputs)
+            {
+                try { if (File.Exists(output)) { entry.Size += new FileInfo(output).Length; entry.Files++; } }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
             foreach (var issue in result.Errors) entry.Steps.Add("失败: " + issue.Path + " " + issue.Message);
             foreach (var issue in result.Skips) entry.Steps.Add("跳过: " + issue.Path + " " + issue.Message);
-            if (!string.IsNullOrEmpty(result.ExtractedPassword)) entry.PasswordUsed = true;
+            if (!string.IsNullOrEmpty(result.ExtractedPassword))
+                RecordPassword(entry, result.ExtractedPassword, config == null ? null : PasswordVault.Parse(config.ToText()),
+                    result.TaskCredential ?? PasswordVaultAccess.Resolve(config));
             return entry;
         }
 

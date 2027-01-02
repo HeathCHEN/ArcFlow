@@ -7,7 +7,8 @@ param(
     [string]$Engine = 'C:\SmartZipTest\7z\7z.exe',
     [string]$Fixtures = 'C:\SmartZipTest\fixtures',
     [string]$Out = 'C:\SmartZipTest\out',
-    [switch]$KeepTemp
+    [switch]$KeepTemp,
+    [switch]$ClickNotification
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -16,6 +17,9 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class ArcFlowWatchUiNative {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
@@ -406,6 +410,77 @@ try {
     Start-Sleep -Milliseconds 500
     $hostAfter = Get-CimInstance Win32_Process -Filter "Name='ArcFlow.exe'" | Where-Object { $_.CommandLine -like '*--watch-notify*' -and $_.ProcessId -eq $hostProc.ProcessId }
     Check 'independent notification host survives watcher exit' ($hostAfter -ne $null)
+    if ($ClickNotification) {
+        if ($PSScriptRoot -ne 'C:\SmartZipTest\scripts') { throw 'Only the isolated interactive harness may click notifications' }
+        [ArcFlowWatchUiNative]::keybd_event(0x1b,0,0,[UIntPtr]::Zero)
+        [ArcFlowWatchUiNative]::keybd_event(0x1b,0,2,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+        [ArcFlowWatchUiNative]::keybd_event(0x5b,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [ArcFlowWatchUiNative]::keybd_event(0x4e,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [ArcFlowWatchUiNative]::keybd_event(0x4e,0,2,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [ArcFlowWatchUiNative]::keybd_event(0x5b,0,2,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 1500
+        $rootElement = [Windows.Automation.AutomationElement]::RootElement
+        $all = [Windows.Automation.Condition]::TrueCondition
+        $card = $null
+        foreach ($frame in $rootElement.FindAll([Windows.Automation.TreeScope]::Children, $all)) {
+            if ($frame.Current.IsOffscreen -or $frame.Current.ClassName -eq 'Progman') { continue }
+            $nodes = $frame.FindAll([Windows.Automation.TreeScope]::Descendants, $all)
+            $hits = @($nodes | Where-Object { $_.Current.Name -like '*notify.zip*' })
+            Write-Output "frame=$($frame.Current.ClassName) nodes=$($nodes.Count) matches=$($hits.Count)"
+            $card = $hits | Where-Object { $_.Current.Name -like '*解压完成*' -and !$_.Current.IsOffscreen } |
+                Sort-Object { $_.Current.BoundingRectangle.Height } | Select-Object -First 1
+            if ($card) { break }
+        }
+        if (!$card) {
+            Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+            $bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $crop = New-Object Drawing.Bitmap(390,350)
+            $graphics = [Drawing.Graphics]::FromImage($crop)
+            $graphics.CopyFromScreen(($bounds.Width - 390),0,0,0,$crop.Size)
+            $crop.Save("$Out\notification.png",[Drawing.Imaging.ImageFormat]::Png)
+            $graphics.Dispose()
+            $crop.Dispose()
+        }
+        if ($card) {
+            $box = $card.Current.BoundingRectangle
+            $x = [int]($box.Left + $box.Width / 2)
+            $y = [int]($box.Top + $box.Height / 2)
+        } else {
+            # Some elevated tester sessions cannot enumerate the shell's CoreWindow via UIA.
+            # Verify the synthetic name in the captured card before clicking its text.
+            function Await-Result($operation, $type) {
+                $script:asTaskOp.MakeGenericMethod($type).Invoke($null, @($operation)).Result
+            }
+            $file = Await-Result ([Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]::GetFileFromPathAsync("$Out\notification.png")) ([Windows.Storage.StorageFile])
+            $stream = Await-Result ($file.OpenAsync(0)) ([Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime])
+            $decoder = Await-Result ([Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $image = Await-Result ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime])
+            $ocrEngine = [Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]::TryCreateFromUserProfileLanguages()
+            $ocr = Await-Result ($ocrEngine.RecognizeAsync($image)) ([Windows.Media.Ocr.OcrResult,Windows.Foundation,ContentType=WindowsRuntime])
+            $word = $ocr.Lines.Words | Where-Object Text -like '*notify.zip*' | Select-Object -First 1
+            Check 'notification center has synthetic completion card' ($null -ne $word)
+            $x = $bounds.Width - 390 + [int]$word.BoundingRect.X + 5
+            $y = [int]$word.BoundingRect.Y + 5
+            $stream.Dispose()
+        }
+        [void][ArcFlowWatchUiNative]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 150
+        [ArcFlowWatchUiNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 70
+        [ArcFlowWatchUiNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        $shell = New-Object -ComObject Shell.Application
+        $opened = $null
+        for ($i=0; $i -lt 40 -and !$opened; $i++) {
+            Start-Sleep -Milliseconds 250
+            $opened = $shell.Windows() | Where-Object { $_.Document.Folder.Self.Path -eq $case5.Out } | Select-Object -First 1
+        }
+        Check 'click after watcher exit opens product directory' ($null -ne $opened)
+        $opened.Quit()
+    }
     try { Stop-Process -Id $hostProc.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
 
     Write-Output ("WATCH_UI_PASS={0}" -f $passes)

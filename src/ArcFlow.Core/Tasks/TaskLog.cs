@@ -155,8 +155,7 @@ namespace ArcFlow.Core.Tasks
 
         public static bool CanControlTask(TaskLogEntry entry)
         {
-            // 迁移模型没有 live 标志时按 false 处理；live 控制由任务运行时上下文维护。
-            return false;
+            return entry != null && entry.Controllable && (entry.Result == "进行中" || entry.Result == "已暂停" || entry.Result == "排队中");
         }
 
         private static List<string> SplitLines(string text)
@@ -408,7 +407,7 @@ namespace ArcFlow.Core.Tasks
             return steps;
         }
 
-        public static string ToText(TaskLogPaths paths, TaskLogEntry entry, Func<TaskLogEntry, long> elapsed = null)
+        public static string ToText(TaskLogPaths paths, TaskLogEntry entry, Func<TaskLogEntry, long> elapsed = null, bool redact = false)
         {
             var text = "[" + entry.Time + "] " + entry.File + "\n";
             text += "  结果: " + (entry.Result != "" ? entry.Result : "成功") + "\n";
@@ -436,9 +435,9 @@ namespace ArcFlow.Core.Tasks
                 if (entry.Controllable) text += "  可控: 1\n";
                 if (entry.CodePage != "") text += "  代码页: " + entry.CodePage + "\n";
                 if (entry.PasswordUsed) text += "  密码使用: 1\n";
-                if (entry.Password != "") text += "  密码: " + entry.Password + "\n";
+                if (entry.Password != "") text += "  密码: " + (redact ? "***" : entry.Password) + "\n";
                 if (entry.PasswordMode != "") text += "  密码模式: " + entry.PasswordMode + "\n";
-                for (var i = 0; i < entry.Passwords.Count; i++)
+                for (var i = 0; !redact && i < entry.Passwords.Count; i++)
                 {
                     var rec = entry.Passwords[i];
                     text += "  密码条目: " + (i + 1) + "\t" + CacheCodec.Encode(rec.Name) + "\t" + rec.Depth + "\t"

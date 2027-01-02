@@ -107,6 +107,7 @@ namespace ArcFlow.Settings
                 flowTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
                 flowTimer.Tick += (sender, args) =>
                 {
+                    RenderTasks(true);
                     try { RefreshFlowState(false); }
                     catch { }
                 };
@@ -211,34 +212,48 @@ namespace ArcFlow.Settings
             }
             else
             {
-                Emit("notice", ShellMenuService.RegisterContext(appDir, menuLabels, selected));
+                Emit("notice", ShellMenuService.RegisterContext(appDir, menuLabels, selected,
+                    configuredIcon: LoadSnapshotReadOnly().ResolvePath("icon")));
             }
             EmitMenuState(menuLabels);
         }
 
-        private void RenderTasks()
+        private DateTime lastLogWrite;
+        private bool hadLiveTasks;
+
+        private void RenderTasks(bool changedOnly = false)
         {
-            taskRows.Clear();
-            var msg = new List<string> { "tasks", (++taskGeneration).ToString() };
             var logPath = PathUtil.LogPath(appDir);
             var entries = new List<TaskLogEntry>();
             try
             {
+                var live = LiveTask.Read(appDir);
+                var modified = File.GetLastWriteTimeUtc(logPath);
+                if (changedOnly && modified == lastLogWrite && !hadLiveTasks && live.Count == 0) return;
                 if (File.Exists(logPath))
                 {
                     var text = File.ReadAllText(logPath, System.Text.Encoding.UTF8);
                     foreach (var block in TaskLogWriter.SplitBlocks(text))
                     {
                         var entry = TaskLog.Parse(block);
-                        if (entry != null) entries.Add(entry);
+                        if (entry == null) continue;
+                        entry.Controllable = false;
+                        entries.Add(entry);
                     }
                 }
+                var limit = Math.Max(1, LoadSnapshotReadOnly().GetInt("logMax", 100));
+                if (entries.Count > limit) entries.RemoveRange(0, entries.Count - limit);
+                entries.AddRange(live);
+                hadLiveTasks = live.Count != 0;
+                lastLogWrite = modified;
             }
             catch (Exception ex)
             {
                 Emit("status", "读取任务日志失败，请重试。 " + ex.Message);
                 return;
             }
+            taskRows.Clear();
+            var msg = new List<string> { "tasks", (++taskGeneration).ToString() };
             var index = 0;
             for (var i = entries.Count - 1; i >= 0; i--)
             {
@@ -250,11 +265,12 @@ namespace ArcFlow.Settings
                 msg.Add(entry.Time ?? "");
                 msg.Add(entry.File ?? "");
                 msg.Add(TaskLog.ActionName(entry));
-                msg.Add(string.IsNullOrEmpty(entry.Result) ? "成功" : entry.Result);
+                msg.Add(entry.Controllable ? entry.Result + " " + TaskLog.FormatDuration(entry.TotalMs)
+                    : string.IsNullOrEmpty(entry.Result) ? "成功" : entry.Result);
                 msg.Add(entry.Sources != null ? entry.Sources.Count.ToString() : "0");
                 msg.Add(ShellTaskRetry.Arguments(entry) != null ? "1" : "0");
                 msg.Add(TaskLog.CanControlTask(entry) ? "1" : "0");
-                msg.Add("0");
+                msg.Add(entry.Result == "已暂停" ? "1" : "0");
                 index++;
             }
             Emit(msg.ToArray());
@@ -323,8 +339,7 @@ namespace ArcFlow.Settings
             if (!File.Exists(exe)) throw new InvalidOperationException("找不到 ArcFlow.exe");
             var process = new Process {
                 StartInfo = new ProcessStartInfo(exe, arguments) {
-                    WorkingDirectory = appDir, UseShellExecute = false, CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
+                    WorkingDirectory = appDir, UseShellExecute = false, CreateNoWindow = true
                 }
             };
             process.Exited += (sender, e) =>
@@ -356,23 +371,45 @@ namespace ArcFlow.Settings
                 return;
             }
             var detail = "";
-            try { detail = TaskLog.ToText(new TaskLogPaths(), entry); }
+            try { detail = TaskLog.ToText(new TaskLogPaths(), entry, null, true); }
             catch { detail = entry.File ?? ""; }
-            var message = new List<string> { "detail", taskGeneration.ToString(), key, detail, "0" };
+            var message = new List<string> { "detail", taskGeneration.ToString(), key, detail,
+                entry.PasswordMode != "" && entry.Passwords.Count > 0 ? "1" : "0" };
             if (entry.Outputs != null)
                 foreach (var output in entry.Outputs) message.Add(output ?? "");
             Emit(message.ToArray());
+            var siblings = string.IsNullOrEmpty(entry.Batch) ? new[] { entry } :
+                taskRows.Values.Where(e => e.Batch == entry.Batch).OrderBy(e => e.Started).ToArray();
             var timing = entry.Timing ? "1" : "0";
             var total = entry.TotalMs;
+            var stages = entry.Stages;
+            if (siblings.Length > 1 || stages.Count == 0)
+            {
+                var start = siblings.Min(e => e.Submitted > 0 ? e.Submitted : e.Started);
+                stages = new List<ArcFlow.Core.Tasks.TaskStage>();
+                foreach (var sibling in siblings)
+                {
+                    var offset = Math.Max(0, (long)((sibling.Started - start) * 1000.0 / Stopwatch.Frequency));
+                    var parent = stages.Count + 1;
+                    stages.Add(new ArcFlow.Core.Tasks.TaskStage { Id = parent, Name = Path.GetFileName(sibling.File),
+                        Kind = "task", StartMs = offset, DurMs = sibling.TotalMs,
+                        Status = sibling.Controllable ? "run" : TaskLog.EntryTimingStatus(sibling) });
+                    foreach (var step in sibling.Stages)
+                        stages.Add(new ArcFlow.Core.Tasks.TaskStage { Id = stages.Count + 1, Parent = parent,
+                            Name = step.Name, Kind = step.Kind, StartMs = offset + step.StartMs,
+                            DurMs = step.DurMs, Status = step.Status });
+                    total = Math.Max(total, offset + sibling.TotalMs);
+                }
+            }
             var timeline = new List<string>
             {
                 "timeline", taskGeneration.ToString(), key, total.ToString(),
-                (entry.Timing && total > 0) ? "1" : "0", timing, "1",
+                (entry.Timing && total > 0) ? "1" : "0", timing, siblings.Length.ToString(),
                 entry.PauseNote ? "1" : "0", entry.EndUnknown ? "1" : "0"
             };
-            if (entry.Stages != null)
+            if (stages != null)
             {
-                foreach (var stage in entry.Stages)
+                foreach (var stage in stages)
                 {
                     timeline.Add(stage.Id.ToString());
                     timeline.Add(stage.Parent.ToString());
@@ -696,6 +733,12 @@ namespace ArcFlow.Settings
                     case "detail":
                         HandleDetail(data.Length > 2 ? data[2] : "");
                         break;
+                    case "show-task-password":
+                        TaskLogEntry protectedTask;
+                        if (data.Length < 3 || !taskRows.TryGetValue(data[1], out protectedTask))
+                            throw new InvalidOperationException("这条任务记录已移出列表");
+                        Emit("notice", "密码：" + TaskLogWriter.RevealPassword(protectedTask, data[2]));
+                        break;
                     case "open-output":
                         HandleOpenTaskOutput(data.Length > 1 ? data[1] : "", data.Length > 2 ? data[2] : "");
                         break;
@@ -710,7 +753,14 @@ namespace ArcFlow.Settings
                     case "pause-task":
                     case "resume-task":
                     case "cancel-task":
-                        Emit("status", "历史记录不支持控制运行中的任务。");
+                        TaskLogEntry row;
+                        if (data.Length < 2 || !taskRows.TryGetValue(data[1], out row) || !TaskLog.CanControlTask(row))
+                            Emit("status", "历史记录不支持控制运行中的任务。");
+                        else
+                        {
+                            LiveTask.Control(appDir, row, data[0]);
+                            RenderTasks();
+                        }
                         break;
                     case "open":
                         HandleOpen(data.Length > 1 ? data[1] : "");
@@ -1234,13 +1284,15 @@ namespace ArcFlow.Settings
                     if (kv.Value.Status != "done" && state.Items.Remove(kv.Key)) removed++;
             removed += store.PruneWatchState(state);
             if (removed > 0) store.SaveWatchState(state);
-            return "已清理 " + removed + " 条监视记录。";
+            return (clear ? "清理非完成记录并裁剪失效项" : "裁剪失效项") + "：已清理 " + removed
+                + " 条监视记录，保留 " + state.Items.Count + " 条。未删除源文件或解压产物。";
         }
 
         private void TransferConfiguration(bool importing, string path)
         {
             if (importing)
             {
+                EnsureIdle();
                 var service = OpenConfig();
                 var backup = service.ImportWithBackup(path);
                 AfterReplacement(service.Snapshot(), "config-imported", backup);
@@ -1250,12 +1302,13 @@ namespace ArcFlow.Settings
                 throw new InvalidOperationException("请选择 .ini 配置文件。");
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(iniPath), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("请选择其他文件，不能覆盖当前配置。");
-            FileIo.WriteTextAtomic(path, PasswordLibraryStore.ReadIniText(iniPath));
+            FileIo.WriteTextAtomic(path, PasswordLibraryStore.ExportConfiguration(LoadSnapshotReadOnly(), path));
             Emit("status", "配置已导出");
         }
 
         private void ResetAllSettings()
         {
+            EnsureIdle();
             var service = OpenConfig();
             var backup = service.ResetWithBackup();
             AfterReplacement(service.Snapshot(), "settings-reset", backup);
@@ -1350,10 +1403,12 @@ namespace ArcFlow.Settings
             {
                 service.Apply(changes);
             }
-            var watchChanged = request.Rules.ContainsKey("watchDirs")
-                || request.Fields.Keys.Any(key => key == "watchEnabled" || key == "watchAuto" || key == "watchSilent"
-                    || key == "watchRecursive" || key == "watchInterval" || key == "watchStable");
-            var languageChanged = request.Fields.ContainsKey("language");
+            var updated = service.Snapshot();
+            var watchChanged = !snapshot.GetList("watchDirs").SequenceEqual(updated.GetList("watchDirs"))
+                || request.Fields.Keys.Any(key => key.StartsWith("watch", StringComparison.OrdinalIgnoreCase)
+                    && snapshot.Get(key) != updated.Get(key));
+            var languageChanged = snapshot.Get("language") != updated.Get("language");
+            if (snapshot.Get("logMax") != updated.Get("logMax")) RenderTasks();
             var menuChanged = request.Fields.Keys.Any(key => ShellMenuService.Keys.Contains(key));
             // 只在与下载监视相关的键变化时通知后台；无关配置变化不重置稳定计时/已见状态。
             if (languageChanged) QueueWatch("watch-restart");
@@ -1392,11 +1447,16 @@ namespace ArcFlow.Settings
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
 
+        private void EnsureIdle()
+        {
+            if (LiveTask.Read(appDir).Count != 0) throw new InvalidOperationException("请等待运行中的任务结束后再导入或重置配置。");
+        }
+
         private void HandleDrop(string[] data)
         {
             var paths = data.Skip(1).Where(path => !string.IsNullOrEmpty(path)).ToArray();
             if (paths.Length == 0) throw new InvalidOperationException("缺少输入路径。");
-            RunTask("x --notify=off --open-folder=off -- " + string.Join(" ", paths.Select(PathUtil.QuoteArg)), "处理中…");
+            RunTask("x -- " + string.Join(" ", paths.Select(PathUtil.QuoteArg)), "处理中…");
         }
 
         private void OpenDirectory(string dir)

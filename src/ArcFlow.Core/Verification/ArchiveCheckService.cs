@@ -238,6 +238,8 @@ namespace ArcFlow.Core.Verification
             result.PasswordUsed = info.PasswordUsed;
             if (cancelled)
             {
+                result.Ok = false;
+                result.Code = 255;
                 result.Reason = "检查已取消";
                 return result;
             }

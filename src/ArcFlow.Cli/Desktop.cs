@@ -74,7 +74,7 @@ namespace ArcFlow.Cli
             }
         }
 
-        private static bool ChooseCodePage(CliArguments cli)
+        private static bool ChooseCodePage(CliArguments cli, ConfigService service)
         {
             using (var dialog = new Form { Text = "ArcFlow · 文件名编码", StartPosition = FormStartPosition.CenterScreen,
                 FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
@@ -83,6 +83,9 @@ namespace ArcFlow.Cli
                 var label = new Label { Left = 12, Top = 12, AutoSize = true, Text = "选择或输入代码页编号（936 简中，932 日文）" };
                 var page = new ComboBox { Left = 12, Top = 40, Width = 320, AccessibleName = "代码页编号" };
                 page.Items.AddRange(new object[] { "936", "950", "932", "949", "65001" });
+                var custom = service.Snapshot().GetList("codepage");
+                foreach (var value in custom)
+                    if (CliArguments.ValidCodePage(value) && !page.Items.Contains(value)) page.Items.Add(value);
                 page.SelectedIndex = 0;
                 var ok = new Button { Left = 170, Top = 82, Text = "解压", DialogResult = DialogResult.OK };
                 var cancel = new Button { Left = 256, Top = 82, Text = "取消", DialogResult = DialogResult.Cancel };
@@ -93,7 +96,13 @@ namespace ArcFlow.Cli
                 {
                     if (CliArguments.ValidCodePage(page.Text.Trim()))
                     {
-                        cli.SetInteractive("code-page", page.Text.Trim());
+                        var value = page.Text.Trim();
+                        if (!page.Items.Contains(value))
+                        {
+                            custom.Add(value);
+                            service.Apply(new ConfigChangeSet().ReplaceList("codepage", custom));
+                        }
+                        cli.SetInteractive("code-page", value);
                         return true;
                     }
                     MessageBox.Show("请输入有效的代码页编号。", "ArcFlow");
@@ -104,7 +113,7 @@ namespace ArcFlow.Cli
 
         private static void ShowOutcome(CliArguments cli, ConfigSnapshot config, string status, IList<TaskLogEntry> logs)
         {
-            if (!Environment.UserInteractive) return;
+            if (!Environment.UserInteractive || !string.IsNullOrEmpty(cli.ResultPath)) return;
             var extract = logs.Count > 0 && logs[0].Action == "x";
             if (extract)
             {
@@ -120,18 +129,25 @@ namespace ArcFlow.Cli
                 foreach (var dir in directories)
                     using (Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true })) { }
             }
-            var defaultNotify = cli.Command == "t" && config.GetBool("resultNotify", true)
-                && (GetStdHandle(StdOutputHandle) == IntPtr.Zero || !Console.IsOutputRedirected);
+            var defaultNotify = DesktopInteractive(cli) && (cli.Command == "t" || status != "ok" || config.GetBool("resultNotify", true));
             if (!cli.Flag("notify", defaultNotify)) return;
-            var lines = new List<string>();
+            if (cli.Command == "t")
+            {
+                ShowResultSummaryDialog("ArcFlow - 检查结果：" + TaskLogWriter.ResultText(status),
+                    string.Join(Environment.NewLine, logs.SelectMany(log => log.Steps)));
+                return;
+            }
+            var lines = new List<string> { "产物：" + logs.Sum(log => log.Outputs.Count) + " 项" };
             foreach (var log in logs.Take(10))
             {
                 lines.Add(log.Result + "  " + log.File);
-                lines.AddRange(log.Result == "成功" ? log.Outputs.Take(3) : log.Steps.Skip(Math.Max(0, log.Steps.Count - 3)));
+                if (log.PasswordUsed) lines.Add("密码：***");
+                if (log.Files > 0) lines.Add("文件大小：" + log.Size + " 字节");
+                lines.AddRange(log.Outputs);
+                if (log.Result != "成功") lines.AddRange(log.Steps.Where(s => s.StartsWith("失败:") || s.StartsWith("跳过:")));
             }
             if (logs.Count > 10) lines.Add("其余任务请查看任务列表。");
-            MessageBox.Show(string.Join(Environment.NewLine, lines), "ArcFlow · " + TaskLogWriter.ResultText(status),
-                MessageBoxButtons.OK, status == "ok" ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            ShowResultSummaryDialog("ArcFlow · " + TaskLogWriter.ResultText(status), string.Join(Environment.NewLine, lines));
         }
 
         private static void ShowExtractionOutcome(CliArguments cli, ConfigSnapshot config, string status, IList<TaskLogEntry> logs)
@@ -150,10 +166,16 @@ namespace ArcFlow.Cli
         {
             var sb = new StringBuilder();
             sb.AppendLine("最终结果：" + TaskLogWriter.ResultText(status));
+            sb.AppendLine("共 " + logs.Count + " 项，成功 " + logs.Count(log => log.Result == "成功") + " 项");
             foreach (var log in logs.Take(10))
             {
                 sb.AppendLine();
                 sb.AppendLine("原始文件：" + log.File);
+                sb.AppendLine("耗时：" + TaskLog.FormatDuration(log.TotalMs));
+                if (log.PasswordUsed) sb.AppendLine("密码：***");
+                foreach (var step in log.Steps.Where(s => s.StartsWith("复制到: "))) sb.AppendLine(step);
+                if (log.Size > 0) sb.AppendLine("文件大小：" + TaskLog.FormatSize(log.Size));
+                if (log.Steps.Count > 0) sb.AppendLine("最后阶段：" + log.Steps.Last());
                 var empty = log.Steps.Any(s => s.Contains("压缩包为空或只包含空文件夹"));
                 var mojibakeSkippedCopy = log.Steps.Any(s => s.Contains("检测到乱码，已跳过自动复制"));
                 if (empty)

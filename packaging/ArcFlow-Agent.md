@@ -1,6 +1,6 @@
 > **ArcFlow 移植说明**：本文件由 SmartZip 4.16 的 `SmartZip-Agent.md` 适配为 ArcFlow 主文档；程序、配置、日志、Agent 文档与占位符主名称统一为 ArcFlow，旧 SmartZip 文件名/路径仍作为兼容回退。原始 SmartZip 4.16 文本保留在 `docs/smartzip-4.16/packaging/SmartZip-Agent.md`。当前 ArcFlow 已实现常见 CLI/预览/设置/监视路径；个别 SmartZip 扩展选项和通知细节可能与 4.16 存在差异，使用前请以 `ArcFlow.exe info` 与 `--result` 实际输出为准。
 >
-> **当前版本能力边界（与 4.16 的差异）**：多输入解压按分卷组归一并串行执行，`--parallel` 只接受 `1`，其他值返回退出码 `2`；不再提供自动更新/回滚，关于页改为打开 GitHub 发布页；下载监视已恢复旧版行为：内容识别候选、`watchAuto=0` 提示窗口、锁占用立即跳过、`*.解压中` 当前层标记与遗留恢复、待补分卷状态机、分阶段通知与独立通知宿主；错误输出前缀统一为 `ArcFlow:`；解压/压缩任务无论是否使用 `--result` 都以结果状态决定 `0`/`1` 退出码。
+> **当前版本能力边界（与 4.16 的差异）**：多输入解压按分卷组归一后在同一批次内并行执行，保留批次清理屏障；不再提供自动更新/回滚，关于页改为打开 GitHub 发布页；下载监视已恢复旧版行为：内容识别候选、`watchAuto=0` 提示窗口、锁占用立即跳过、`*.解压中` 当前层标记与遗留恢复、待补分卷状态机、分阶段通知与独立通知宿主；错误输出前缀统一为 `ArcFlow:`；解压/压缩任务无论是否使用 `--result` 都以结果状态决定 `0`/`1` 退出码。
 
 # ArcFlow 命令行说明（供 AI Agent 使用）
 
@@ -14,10 +14,10 @@
 
 | 操作 | 命令格式 | 无头安全 | 行为 |
 | --- | --- | --- | --- |
-| 智能解压（默认） | `ArcFlow.exe x [选项...] "压缩包1" ["压缩包2" ...]` | 是（配合 `--notify=off`/`--result`） | 每个压缩包独立处理，同一组参数应用于所有输入；多输入会按分卷组归一并串行调度（当前仅支持 `--parallel=1`）。 |
+| 智能解压（默认） | `ArcFlow.exe x [选项...] "压缩包1" ["压缩包2" ...]` | 是（配合 `--notify=off`/`--result`） | 每个分卷组独立处理，参数应用于所有输入；结果按输入组顺序返回，不以完成顺序为准。 |
 | 解压到当前位置 | `ArcFlow.exe xhere [选项...] "压缩包1" [...]` | 是 | 等价于 `x --output=source --layout=direct`，直接解到原包旁边（不建同名文件夹）。 |
 | 创建压缩包 | `ArcFlow.exe a [选项...] "文件或文件夹" ["其他路径" ...]` | 是（配合 `--notify=off`/`--result`） | 可传多个路径；全部是文件夹时每个文件夹单独打包。 |
-| 独立复制 | `ArcFlow.exe copy --to=目标目录 [--result=结果.json] "源路径" [...]` | 是 | 复制指定文件或文件夹并保留源；目标不存在时尝试创建，重名自动编号。 |
+| 独立复制 | `ArcFlow.exe copy --to=目标目录 [--result=结果.json] "源路径" [...]` | 是（配合 `--notify=off`/`--result`） | 复制指定文件或文件夹并保留源；目标不存在时尝试创建，重名自动编号。网络读取短暂中断时最多重试两次，核对源文件后续读；写入失败不重开目标。 |
 | 检查压缩包 | `ArcFlow.exe t [选项...] "压缩包1" [...]` | 是（配合 `--notify=off`/`--result`） | 只做完整性/分卷校验，不解压、不修改文件；`--result` 的 `tasks[].checks` 给出逐项结果。 |
 | 列目录（只读） | `ArcFlow.exe list [选项...] "压缩包1" [...]` | 是（始终无头） | 读取压缩包目录并输出 JSON（stdout；可用 `--result` 同时写文件），不弹预览窗、不解压。 |
 | 检测与探测（只读） | `ArcFlow.exe detect [选项...] "路径1" ["路径2" ...]` | 是（始终无头） | 逐路径检测真实格式/改错后缀、分卷组是否齐全/缺卷、是否包含内嵌或隐藏压缩包；可选 `--verify` 完整性校验、`--encoding` 编码/乱码探测、`--precheck` 解压空间预检、`--deep` 嵌套压缩包条目扫描；始终输出 JSON 到 stdout，可 `--result` 写文件。 |
@@ -31,6 +31,7 @@
 - 如果第一个参数不是上述子命令名（例如直接传 `"D:\a.zip"` 或 `--notify=off "D:\a.zip"`），按默认命令 `x` 处理。
 - 方括号为可选参数。选项写在子命令后、文件路径前，格式为 `--选项=值`；路径优先使用绝对路径；含空格的值/路径用双引号包起来，例如 `"--output=C:\Output Files"`；可用 `--` 提前结束选项解析。选项写在路径之后不会被识别（会被当作额外输入路径）。
 - 省略的选项沿用 `ArcFlow.ini` 中的设置；命令中的选项只影响本次任务。
+- 不再猜测拼接未加引号的路径（旧 `JoinSplitPaths`）。`o` 识别 `[extForOpen]`，普通输入仅采用 `[7z] openAdd` 的格式与 `-mx` 级别，不透传任意引擎参数。`xc` 记住新输入的有效代码页（`[codepage]`）。
 
 ### 安全调用基线
 
@@ -71,7 +72,7 @@ ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --la
 | `--copy-source=keep\|delete` | 默认 `keep`（或 ini `delAfterCopy`；设置页「文件处理 → 复制结果」的「复制成功后删除原解压结果，只保留复制副本」） | 复制成功后保留或删除原解压位置中的本次产物（原解压结果），只保留复制副本；复制失败、取消或结果仍含压缩包被跳过时保留解压产物。 |
 | `--source=keep\|delete\|delete-if-password` | 默认 `keep`（或 ini `delSource`/`delWhenHasPass`） | `keep` 保留外层原包；`delete` 全部成功后把原包移入回收站；`delete-if-password` 只回收成功使用密码解开的原包。 |
 | `--fallback=none\|bsdtar\|winrar\|both` | 默认沿用 ini `bsdtarFallback`/`winrarFallback`（默认均开启） | 7-Zip 失败后的备用引擎；`both` 先 bsdtar 再 WinRAR/UnRAR；`none` 不兜底。 |
-| `--parallel=1` | 默认串行（ini `parallel` 仅保留兼容） | 当前仅支持串行解压，传 `--parallel=1` 可通过；`0`/`2..64` 或其他值返回退出码 `2` 并明确提示当前仅支持串行。 |
+| `--parallel=0..64` | 读取 ini `parallel`，默认 `0` | `0` 自动按 CPU 核数并行（最多 8），`1` 串行，`2..64` 指定上限。 |
 | `--precheck=on\|off` | 默认 `on`（或 ini `extractPrecheck`） | 对 20 MB 以上的外层包解压前检查目标盘/临时盘剩余空间；空间不足时记录失败并保留原件。 |
 | `--notify=on\|off` | 默认 `on`（使用 `--result` 时静默） | `off` 进入静默模式（不弹进度/密码输入/密码库解锁/结果窗等）；`on` 保持交互行为（但不会解除 `--result` 的静默）。 |
 | `--open-folder=on\|off` | 默认 `off`（或 ini `openFolderAfter`） | 成功后是否用资源管理器打开结果文件夹；静默模式下不打开。 |
@@ -109,7 +110,7 @@ ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --la
 
 | 选项 | 行为 |
 | --- | --- |
-| `--notify=on\|off` | 控制是否弹检查结果提示；`--result` 自动静默。 |
+| `--notify=on\|off` | 检查汇总独立于 `resultNotify`，超过 10 MiB 显示进度，可按 Esc 取消；`off` / `--result` 静默。 |
 | `--result=<绝对.json路径>` | 输出结果 JSON；`tasks[].checks` 含每个输入的检查结果（见第 4 节）。 |
 | `--password=<密码>` | 本次优先尝试的密码；加密压缩包会继续尝试设置中的密码库/外部密码库/密码字典。 |
 
@@ -162,6 +163,7 @@ ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --la
 
 ### 2.9 环境信息选项：`info`
 
+- `buildTime` 取当前可执行文件的 UTC 最后修改时间，按 ISO 8601 输出，并非旧脚本的编译常量。`commands` 包括 `xhere`、`xc`、`xto`、`preview`、`o`；自动化仍请按 `headlessCommands` 选择。
 - 无位置参数；只接受 `--result=<绝对.json路径>`。
 - 输出 JSON（stdout，且 `--result` 时写同一份文件），包含 `version`、`build`、`buildTime`、`app`、`executable`、`scriptPath`、`scriptDir`、`iniPath`、`iniExists`、`sevenZipDir`、`sevenZipExe`、`sevenZipExists`、`sevenZipVersion`、`bundledSevenZipVersion`、`vaultProtected`（布尔）、`resultVersion`、`commands`、`headlessCommands`。不包含密码、密码库内容或敏感配置值。
 
@@ -504,7 +506,7 @@ $packed
 ## 7. 常见坑与注意事项
 
 - **GUI 命令不要用于无头调用**：`o`、`preview`、`xto`、未带 `--code-page` 的 `xc` 会打开桌面窗口或等待点击；`o` 对普通文件/文件夹还可能先创建压缩包。需要无头时用 `x`、`xhere`、`list`、`t`、`detect`、`plan`、`info`。
-- **`x` / `a` 不加 `--result` 的退出码不可靠**：它们默认按交互程序运行，失败也可能返回 `0`；请用 `--result` 检查 `status`/`errors`/`outputs`，或至少解析日志/任务。
+- **`x` / `a` 不加 `--result` 仍返回任务退出码**；需要结构化详情时请用 `--result` 检查 `status`/`errors`/`outputs`。
 - **`--result` 路径限制**：必须是绝对路径、`.json` 扩展名、文件尚不存在、父目录存在；重复使用已有结果路径会返回 `2`。每次调用生成唯一文件名。
 - **`--result` 会自动静默**：不会再弹密码输入、密码库解锁、复制确认、结果弹窗；密码库锁定时直接失败。`--notify=on` 不会解除 `--result` 的静默。
 - **选项顺序**：所有 `--选项=值` 必须放在输入路径之前；使用 `x` 的默认命令形式时，选项可以出现在最前面。

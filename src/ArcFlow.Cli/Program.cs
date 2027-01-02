@@ -69,6 +69,14 @@ namespace ArcFlow.Cli
         [STAThread]
         private static int Main(string[] args)
         {
+            var submitted = Stopwatch.GetTimestamp();
+            if (args.Length == 3 && args[0] == "--shell")
+                return RunShell(args[1], args[2], submitted);
+            return Dispatch(args, submitted);
+        }
+
+        private static int Dispatch(string[] args, long submitted)
+        {
             // 旧版 --sz-vault-probe 兼容：外部 UNC 密码库只读探测子进程，只回写状态。
             if (args.Length > 0 && args[0] == "--sz-vault-probe")
                 return RunVaultProbe(args);
@@ -94,9 +102,6 @@ namespace ArcFlow.Cli
                     case "xto":
                         if (!ChooseOutput(cli)) return 1;
                         break;
-                    case "xc":
-                        if (cli.CodePage == 0 && !ChooseCodePage(cli)) return 1;
-                        break;
                 }
                 var options = new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision);
                 var configService = ConfigService.Open(PathUtil.ConfigPath(AppDir), options);
@@ -107,30 +112,51 @@ namespace ArcFlow.Cli
                     WriteStderr("ArcFlow: 已自动修复密码库，原文件已备份为 " + Path.GetFileName(repair.BackupPath) + "。\n");
                 }
                 var config = configService.Snapshot();
-                switch (cli.Command)
-                {
-                    case "detect": return RunDetect(cli, config);
-                    case "list": return RunList(cli, config);
-                    case "t": return RunCheck(cli, config);
-                    case "copy":
-                        var copy = ExtractionService.Copy(cli.Sources, cli.Get("to"), null,
-                            config.GetBool("copyCancelCleanup", true), config);
-                        copy.LogOptions = cli.LogOptions;
-                        return Finish(cli, config, "copy", new[] { copy });
-                    case "a": case "o":
-                        if (cli.Command == "o" && cli.Sources.Count == 1 && File.Exists(cli.Sources[0])
-                            && ArchiveDetect.IsArchiveFile(cli.Sources[0])) return OpenArchive(cli, config);
-                        var request = cli.Compression(config);
-                        var error = CompressionService.ValidateOptions(request);
-                        if (error != "") return Invalid(error);
-                        return Finish(cli, config, cli.Command, new[] { CompressionService.Compress(request) });
-                    default: return RunExtract(cli, config);
-                }
+                if (cli.Command == "xc" && cli.CodePage == 0 && !ChooseCodePage(cli, configService)) return 1;
+                if (cli.Command == "detect") return RunDetect(cli, config);
+                if (cli.Command == "list") return RunList(cli, config);
+                if (cli.Command == "o" && cli.Sources.Count == 1 && File.Exists(cli.Sources[0])
+                    && (ArchiveDetect.IsArchiveFile(cli.Sources[0]) || config.GetList("extForOpen").Any(ext =>
+                        string.Equals(ext.TrimStart('.'), Path.GetExtension(cli.Sources[0]).TrimStart('.'), StringComparison.OrdinalIgnoreCase))))
+                    return OpenArchive(cli, config);
+                Func<int> publish;
+                using (var live = new LiveTask(AppDir, cli.Command.StartsWith("x", StringComparison.Ordinal) ? "x" : cli.Command, cli.Sources, submitted))
+                    publish = RunTask(cli, config, live, submitted);
+                return publish();
             }
             catch (Exception ex)
             {
                 WriteStderr("ArcFlow: " + ex.Message + "\n");
                 return 1;
+            }
+        }
+
+        // Close the live record before displaying a potentially modal result dialog.
+        private static Func<int> RunTask(CliArguments cli, ConfigSnapshot config, LiveTask live, long submitted)
+        {
+            switch (cli.Command)
+            {
+                case "t":
+                    var groups = ArchiveDetect.BuildVolumeGroups(cli.Sources);
+                    return RunOperation(cli, live, "检查", groups.Sum(g => g.SetBytes) > 10L * 1024 * 1024,
+                        cancel => RunCheck(cli, config, groups, cancel));
+                case "copy":
+                    var copy = RunOperation(cli, live, "复制", true, cancel =>
+                        ExtractionService.Copy(cli.Sources, cli.Get("to"), cancel,
+                            config.GetBool("copyCancelCleanup", true), config));
+                    copy.LogOptions = cli.LogOptions;
+                    return () => Finish(cli, config, "copy", new[] { copy });
+                case "a": case "o":
+                    var request = cli.Compression(config);
+                    var error = CompressionService.ValidateOptions(request);
+                    if (error != "") return () => Invalid(error);
+                    var compressed = RunOperation(cli, live, "压缩", true, cancel =>
+                    {
+                        request.Cancel = cancel;
+                        return CompressionService.Compress(request);
+                    });
+                    return () => Finish(cli, config, cli.Command, new[] { compressed });
+                default: return RunExtract(cli, config, live, submitted);
             }
         }
 
@@ -176,7 +202,7 @@ namespace ArcFlow.Cli
             var zipDir = config.ResolvePath("zipDir");
             if (zipDir == "") zipDir = bundled;
             var engine = Path.Combine(zipDir, "7z.exe");
-            var commands = new[] { "x", "a", "copy", "t", "plan", "list", "detect", "info", "watch" };
+            var commands = CliArguments.Options.Keys;
             var options = CliArguments.Options.Select(pair => Json(pair.Key) + ":" +
                 JsonStringArray(pair.Value.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)));
             var info = "{\"version\":" + Json(ProductInfo.Release) + ",\"app\":\"ArcFlow\",\"executable\":" + Json(Executable)
@@ -192,7 +218,7 @@ namespace ArcFlow.Cli
                 + ",\"aliases\":{\"xhere\":\"x\",\"xc\":\"x\",\"xto\":\"x\"}"
                 + ",\"desktopCommands\":[\"xc\",\"xto\",\"o\",\"preview\",\"watch\",\"--settings\",\"--standalone\",\"--task-list\"]"
                 + ",\"headlessCommands\":[\"x\",\"xhere\",\"a\",\"copy\",\"t\",\"plan\",\"list\",\"detect\",\"info\"]"
-                + ",\"parallel\":[1],\"options\":{" + string.Join(",", options) + "}}";
+                + ",\"parallel\":[" + string.Join(",", Enumerable.Range(0, 65)) + "],\"options\":{" + string.Join(",", options) + "}}";
             return Publish(cli, info, "ok");
         }
 
@@ -314,12 +340,25 @@ namespace ArcFlow.Cli
             return Publish(cli, text, "ok");
         }
 
-        private static int RunCheck(CliArguments cli, ConfigSnapshot config)
+        private static T RunOperation<T>(CliArguments cli, LiveTask live, string action, bool progress, Func<Func<bool>, T> run)
+        {
+            if (!progress || !DesktopInteractive(cli)) return run(() => live.Check(null));
+            using (var session = new InteractiveExtractionSession(true, "正在" + action + "：" + Path.GetFileName(cli.Sources[0]), action))
+                return session.Run(() => run(() => live.Check(session.IsCancelled)));
+        }
+
+        private static bool DesktopInteractive(CliArguments cli)
+        {
+            return Environment.UserInteractive && !cli.Silent && (cli.Flag("notify")
+                || GetStdHandle(StdOutputHandle) == IntPtr.Zero || !Console.IsOutputRedirected);
+        }
+
+        private static Func<int> RunCheck(CliArguments cli, ConfigSnapshot config, IList<ArchiveDetect.VolumeGroup> groups, Func<bool> cancel)
         {
             var selected = cli.Sources;
             var sevenZip = Path.Combine(config.ResolvePath("zipDir"), "7z.exe");
             var passwords = PasswordSession.Create(config, cli.Get("password"), null);
-            var service = new ArchiveCheckService(config, passwords, sevenZip, null);
+            var service = new ArchiveCheckService(config, passwords, sevenZip, cancel);
             var statuses = new List<string>();
             var passwordUsed = false;
             var checks = new List<string>();
@@ -327,8 +366,9 @@ namespace ArcFlow.Cli
             var logSteps = new List<string>();
             var logStartTime = DateTime.Now;
             var logStartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
-            foreach (var group in ArchiveDetect.BuildVolumeGroups(selected))
+            foreach (var group in groups)
             {
+                if (cancel()) { statuses.Add("cancelled"); break; }
                 var result = service.CheckGroup(group);
                 passwordUsed |= result.PasswordUsed;
                 statuses.Add(result.Ok ? "ok" : result.Code == 255 ? "cancelled" : "failed");
@@ -362,7 +402,10 @@ namespace ArcFlow.Cli
                 checks.Add(sb.ToString());
                 if (!result.Ok) errors.Add("{\"path\":" + ArchiveDetect.JsonString(result.Path) + ",\"message\":" + ArchiveDetect.JsonString(result.Reason) + "}");
             }
-            var status = Aggregate(statuses);
+            var status = statuses.Contains("cancelled") ? "cancelled" : Aggregate(statuses);
+            logSteps.Insert(0, "检查完成：" + statuses.Count(s => s == "ok") + " 正常，"
+                + statuses.Count(s => s == "failed") + " 失败，"
+                + logSteps.Count(s => s.StartsWith("缺少")) + " 缺卷");
             var entry = TaskLogWriter.BuildEntry("t", status, selected, cli.LogOptions, logSteps, logStartTime,
                 logStartQpc, Stopwatch.GetTimestamp());
             entry.PasswordUsed = passwordUsed;
@@ -370,14 +413,15 @@ namespace ArcFlow.Cli
                 + ",\"sources\":" + JsonStringArray(selected)
                 + ",\"outputs\":[],\"localOutputs\":[],\"copies\":[],\"errors\":[" + string.Join(",", errors.ToArray())
                 + "],\"skips\":[],\"checks\":[" + string.Join(",", checks.ToArray()) + "]}";
-            return Publish(cli, Report("t", status, new[] { task }), status, config, new[] { entry });
+            return () => Publish(cli, Report("t", status, new[] { task }), status, config, new[] { entry });
         }
 
-        private static int RunExtract(CliArguments cli, ConfigSnapshot config)
+        private static Func<int> RunExtract(CliArguments cli, ConfigSnapshot config, LiveTask live, long submitted)
         {
             var groups = ArchiveDetect.BuildVolumeGroups(cli.Sources);
             var interactive = ExtractionInteraction.IsInteractive(Environment.UserInteractive, cli.ResultPath, cli.Get("notify"));
             var requests = new List<ExtractionRequest>();
+            var timelines = new Dictionary<string, List<TaskStage>>(StringComparer.OrdinalIgnoreCase);
             var planned = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var results = new ExtractionResult[groups.Count];
             for (var i = 0; i < groups.Count; i++)
@@ -391,15 +435,41 @@ namespace ArcFlow.Cli
                 // Keep the clicked path for Core to revalidate under its lock. In
                 // particular a missing first volume must not become another input.
                 var request = cli.Extraction(config, group.Selected);
+                var stages = new List<TaskStage>();
+                timelines[group.First] = stages;
+                long start = 0;
+                request.Progress = progress =>
+                {
+                    if (progress.EventName == "run-start" && start == 0)
+                    {
+                        live.Started();
+                        start = Stopwatch.GetTimestamp();
+                    }
+                    if (start == 0) return;
+                    if (progress.EventName != "step-down-start" && progress.EventName != "step-down-done") return;
+                    var label = InteractiveExtractionSession.StepLabel(progress.StepId);
+                    if (label == "") return;
+                    var ms = (long)((Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency);
+                    if (progress.EventName == "step-down-start")
+                        stages.Add(new TaskStage { Id = stages.Count + 1, Kind = "step", StartMs = ms, Name = label });
+                    else if (stages.Count > 0)
+                    {
+                        var stage = stages[stages.Count - 1];
+                        stage.DurMs = ms - stage.StartMs;
+                        stage.Status = progress.Stopped ? "fail" : "ok";
+                    }
+                };
                 planned[group.First] = i;
                 planned[request.SourcePath] = i;
                 requests.Add(request);
             }
             if (requests.Count > 0)
             {
+                var parallel = cli.Get("parallel") == "" ? config.GetInt("parallel", 0) : int.Parse(cli.Get("parallel"));
+                foreach (var request in requests) request.Cancel = () => live.Check(null);
                 IList<ExtractionResult> batch = interactive
-                    ? RunInteractiveBatch(config, groups, requests)
-                    : ExtractionService.ExtractBatch(requests, requests.Count == groups.Count);
+                    ? RunInteractiveBatch(config, groups, requests, live, parallel)
+                    : ExtractionService.ExtractBatch(requests, requests.Count == groups.Count, parallel);
                 foreach (var result in batch)
                 {
                     int index;
@@ -410,11 +480,11 @@ namespace ArcFlow.Cli
             }
             for (var i = 0; i < groups.Count; i++)
                 if (results[i] == null) results[i] = Blocked(cli, groups[i], "分卷组已变化，未取得独立任务结果。");
-            return Finish(cli, config, "x", results, groups);
+            return () => Finish(cli, config, "x", results, groups, submitted, timelines);
         }
 
         private static IList<ExtractionResult> RunInteractiveBatch(ConfigSnapshot config,
-            IList<ArchiveDetect.VolumeGroup> groups, List<ExtractionRequest> requests)
+            IList<ArchiveDetect.VolumeGroup> groups, List<ExtractionRequest> requests, LiveTask live, int parallel)
         {
             long totalBytes = groups.Sum(group => group.SetBytes);
             var showProgress = ExtractionInteraction.ShouldShowProgress(config.GetInt("hideRunSize", 10), totalBytes);
@@ -427,14 +497,15 @@ namespace ArcFlow.Cli
             {
                 foreach (var request in requests)
                 {
-                    request.Cancel = session.IsCancelled;
-                    request.Progress = session.UpdateProgress;
+                    request.Cancel = () => live.Check(session.IsCancelled);
+                    request.Progress += session.UpdateProgress;
                     request.PasswordPrompt = session.PromptPassword;
                     request.VaultUnlock = session.UnlockVault;
                     request.MojibakeConfirm = session.ConfirmMojibake;
+                    request.ConfirmArchiveCopy = session.ConfirmArchiveCopy;
                 }
                 return session.Run(() => (IList<ExtractionResult>)ExtractionService.ExtractBatch(
-                    requests, requests.Count == groups.Count));
+                    requests, requests.Count == groups.Count, parallel));
             }
         }
 
@@ -451,7 +522,8 @@ namespace ArcFlow.Cli
         }
 
         private static int Finish(CliArguments cli, ConfigSnapshot config, string command,
-            IList<ExtractionResult> results, IList<ArchiveDetect.VolumeGroup> groups = null)
+            IList<ExtractionResult> results, IList<ArchiveDetect.VolumeGroup> groups = null, long submitted = 0,
+            IDictionary<string, List<TaskStage>> timelines = null)
         {
             var tasks = new List<string>();
             var logs = new List<TaskLogEntry>();
@@ -462,10 +534,13 @@ namespace ArcFlow.Cli
                 var group = groups == null ? null : groups[i];
                 var result = results[i];
                 tasks.Add(BuildTask(result, group));
-                var entry = TaskLogWriter.BuildExtractionEntry(result, group == null ? "" : group.First, command);
+                var entry = TaskLogWriter.BuildExtractionEntry(result, group == null ? "" : group.First, command, config);
                 entry.Batch = batchId;
+                if (submitted > 0) entry.Submitted = submitted;
                 if (group != null)
                 {
+                    List<TaskStage> stages;
+                    if (timelines != null && timelines.TryGetValue(group.First, out stages)) entry.Stages.AddRange(stages);
                     entry.Sources = new List<string>(group.Selected);
                     if (group.Kind != "single") entry.Steps.Insert(0, "分卷: " + string.Join(" | ", group.Volumes));
                 }
@@ -543,7 +618,7 @@ namespace ArcFlow.Cli
                         WriteStderr("ArcFlow: 任务日志写入失败，请先核对结果，避免重复执行：" + ex.Message + "\n");
                     }
                 }
-                if (!cli.Silent && cli.Command != "copy")
+                if (!cli.Silent && (cli.Command != "copy" || DesktopInteractive(cli)))
                     try { ShowOutcome(cli, config, status, logs); }
                     catch (Exception ex) { WriteStderr("ArcFlow: 显示任务结果失败：" + ex.Message + "\n"); }
             }

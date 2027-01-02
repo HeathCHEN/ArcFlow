@@ -24,7 +24,7 @@ namespace ArcFlow.Cli
             { "xhere", ExtractKeys.Replace(" folder ", " ").Replace("layout folder-name output ", "") },
             { "xto", ExtractKeys.Replace("output result ", "") },
             { "a", "format level output name result password volume solid method threads delete-source encrypt-header exclude-ext exclude-name notify" },
-            { "copy", "to result" }, { "t", "result notify password" },
+            { "copy", "to result notify" }, { "t", "result notify password" },
             { "list", "result code-page password limit" },
             { "detect", "result code-page password verify encoding precheck precheck-dir deep" },
             { "plan", "result" }, { "info", "result" }, { "watch", "" }, { "preview", "code-page" },
@@ -100,7 +100,8 @@ namespace ArcFlow.Cli
             for (; i < args.Length; i++)
             {
                 var path = args[i];
-                if (!File.Exists(path) && (filesOnly || !Directory.Exists(path)))
+                var io = cli.Command == "copy" ? PathUtil.IoPath(path) : path;
+                if (!File.Exists(io) && (filesOnly || !Directory.Exists(io)))
                 {
                     if (Regex.IsMatch(path, "^--[a-z-]+="))
                         throw new ArgumentException("选项应写在文件路径之前：" + SafeArgument(path));
@@ -177,7 +178,8 @@ namespace ArcFlow.Cli
                     if (!ValidCodePage(value)) throw new ArgumentException("--code-page 需要有效的代码页编号，例如 936。");
                     break;
                 case "parallel":
-                    if (value != "1") throw new ArgumentException("当前仅支持串行解压，请使用 --parallel=1。");
+                    if (!Regex.IsMatch(value, @"^[0-9]{1,2}\z") || Int32.Parse(value) > 64)
+                        throw new ArgumentException("--parallel 需要 0 到 64 的整数。");
                     break;
                 case "limit":
                     if (!Regex.IsMatch(value, @"^[0-9]{1,7}$") || Int32.Parse(value) > 1000000)
@@ -283,7 +285,15 @@ namespace ArcFlow.Cli
                 SevenZipExe = Path.Combine(config.ResolvePath("zipDir"), "7z.exe"),
                 ExtraExcludes = excludes.Select(PathUtil.QuoteArg).ToList(), LogOptions = LogOptions
             };
-            if (Command == "o") request.Format = "zip";
+            if (Command == "o")
+            {
+                // Interpret the legacy profile rather than passing arbitrary INI switches to an engine.
+                var profile = config.Get("openAdd");
+                var format = Regex.Match(profile, @"(?i)^\.(zip|7z|tar)""");
+                request.Format = format.Success ? format.Groups[1].Value.ToLowerInvariant() : "zip";
+                var level = Regex.Match(profile, @"(?i)(?:^|\s)-mx=?([0-9])(?:\s|$)");
+                if (level.Success && request.Format != "tar") request.Level = level.Groups[1].Value;
+            }
             return request;
         }
     }

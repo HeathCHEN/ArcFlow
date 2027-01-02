@@ -84,7 +84,8 @@ namespace ArcFlow.Tests
             var singleVol = new VolumeSet { First = Path.Combine(root, "a.zip"), Volumes = new List<string> { Path.Combine(root, "a.zip") } };
             var multiVol = new VolumeSet { First = Path.Combine(root, "a.part1.rar"), Volumes = new List<string> { Path.Combine(root, "a.part1.rar"), Path.Combine(root, "a.part2.rar") } };
 
-            var cancelledRes = checker.ApplyVerifyInfo(new ArchiveCheckResult(), singleVol, new VerifyInfo { Ok = false, Code = 255 }, true);
+            var cancelledRes = checker.ApplyVerifyInfo(new ArchiveCheckResult(), singleVol, new VerifyInfo { Ok = false, Code = 2 }, true);
+            Check("check cancellation overrides previous failed password attempt", cancelledRes.Code == 255 && !cancelledRes.Ok);
             Eq("verify apply cancelled reason", "检查已取消", cancelledRes.Reason);
 
             var singleInc = checker.ApplyVerifyInfo(new ArchiveCheckResult(), singleVol, new VerifyInfo { Incomplete = true, Code = 2 });

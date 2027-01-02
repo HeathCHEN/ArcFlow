@@ -320,7 +320,7 @@ function Send-Escape($window) {
 }
 
 function Get-RegValue([string]$subKey, [string]$valueName) {
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subKey)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subKey.Replace('Software\Classes', $testClasses))
     if (!$key) { return $null }
     try { return $key.GetValue($valueName) } finally { $key.Close() }
 }
@@ -328,12 +328,13 @@ function Get-RegValue([string]$subKey, [string]$valueName) {
 function Get-RegCommand([string]$subKey) { return Get-RegValue $subKey '' }
 
 try {
-    foreach ($key in 'LOCALAPPDATA', 'APPDATA', 'ARCFLOW_DISABLE_LEGACY_DISCOVERY') {
+    foreach ($key in 'LOCALAPPDATA', 'APPDATA', 'ARCFLOW_DISABLE_LEGACY_DISCOVERY', 'ARCFLOW_DISABLE_CLIPBOARD') {
         $oldEnv[$key] = [Environment]::GetEnvironmentVariable($key)
     }
     [Environment]::SetEnvironmentVariable('LOCALAPPDATA', (New-Item -ItemType Directory -Path (Join-Path $tmp 'local')).FullName)
     [Environment]::SetEnvironmentVariable('APPDATA', (New-Item -ItemType Directory -Path (Join-Path $tmp 'roaming')).FullName)
     [Environment]::SetEnvironmentVariable('ARCFLOW_DISABLE_LEGACY_DISCOVERY', '1')
+    [Environment]::SetEnvironmentVariable('ARCFLOW_DISABLE_CLIPBOARD', '1')
 
     # A. Encrypted archive: wrong library candidates -> manual prompt (wrong then correct) -> success summary.
     $appA = New-App 'app-a' "`r`n[password]`r`n1=wrong-one`r`n2=wrong-two`r`n" 0 1
@@ -356,6 +357,8 @@ try {
     Check 'A interactive extraction succeeds' ($exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $appA 'a.txt')))
 
     # B. Cancel manual password -> explainable failure summary, non-zero exit, no output.
+    # P1-4 persisted the successful password as lastPass in case A.
+    Write-Ini $appA
     Remove-Item -LiteralPath (Join-Path $appA 'a.txt') -Force -ErrorAction SilentlyContinue
     $proc = Start-Interactive $appA ('x "' + $arcA + '"')
     $dialog = Wait-Window $proc 'ArcFlow - 输入压缩包密码'
@@ -689,18 +692,19 @@ try {
     $labels = [string[]]@('用 7-Zip 打开', '智能解压', '创建压缩包', '手动指定代码页解压', '打开 ArcFlow 设置',
         '解压前预览', '检查压缩包', '解压到…', '解压到当前位置')
     $selected = [bool[]]@($false, $true, $false, $false, $true, $true, $false, $false, $false)
+    $testClasses = 'Software\ArcFlowTest-' + [guid]::NewGuid().ToString('N')
     try {
-        $menuMessage = [ArcFlow.Core.Shell.ShellMenuService]::RegisterContext($appMenu, $labels, $selected)
+        $menuMessage = [ArcFlow.Core.Shell.ShellMenuService]::RegisterContext($appMenu, $labels, $selected, $testClasses)
         $unzipCommand = Get-RegCommand 'Software\Classes\*\shell\ArcFlow\shell\UnZip\command'
-        $expectedUnzip = '"' + (Join-Path $appMenu 'ArcFlow.exe') + '" x "%1"'
+        $expectedUnzip = '"' + (Join-Path $appMenu 'ArcFlow.exe') + '" --shell x "%1"'
         Check 'R right-click UnZip command is interactive' ($unzipCommand -eq $expectedUnzip) ('actual=[' + $unzipCommand + ']')
-        Check 'R right-click Preview command unchanged' ((Get-RegCommand 'Software\Classes\*\shell\ArcFlow\shell\Preview\command') -eq
-            ('"' + (Join-Path $appMenu 'ArcFlow.Settings.exe') + '" --preview "%1"'))
+        Check 'R right-click Preview uses selection' ((Get-RegCommand 'Software\Classes\*\shell\ArcFlow\shell\Preview\command') -eq
+            ('"' + (Join-Path $appMenu 'ArcFlow.exe') + '" --shell preview "%1"'))
         Check 'R right-click Panel command unchanged' ((Get-RegCommand 'Software\Classes\*\shell\ArcFlow\shell\Panel\command') -eq
             ('"' + (Join-Path $appMenu 'ArcFlow.Settings.exe') + '" --standalone'))
         Check 'R custom menu labels preserved' ((Get-RegValue 'Software\Classes\*\shell\ArcFlow\shell\UnZip' 'MUIVerb') -eq '智能解压' -and
             (Get-RegValue 'Software\Classes\*\shell\ArcFlow\shell\Panel' 'MUIVerb') -eq '打开 ArcFlow 设置')
-        $state = [ArcFlow.Core.Shell.ShellMenuService]::ReadContextState()
+        $state = [ArcFlow.Core.Shell.ShellMenuService]::ReadContextState($testClasses)
         Check 'R menu selection state preserved' ($state.Length -eq 9 -and $state[1] -and $state[4] -and $state[5] -and
             (-not $state[0]) -and (-not $state[2]) -and (-not $state[3]) -and (-not $state[6]) -and (-not $state[7]) -and (-not $state[8]))
         Check 'R folder menu keeps only selected entries' ((Get-RegCommand 'Software\Classes\Directory\shell\ArcFlow\shell\UnZip\command') -eq $null -and
@@ -720,9 +724,7 @@ try {
         $exit = Wait-Exit $proc
         Check 'R right-click command extracts successfully' ($exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $appMenu 'a.txt')))
     } finally {
-        foreach ($sub in 'Software\Classes\*\shell\ArcFlow', 'Software\Classes\Directory\shell\ArcFlow') {
-            try { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($sub, $false) } catch { }
-        }
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($testClasses, $false)
     }
 
     Write-Output ("ITEM514 UI SMOKE PASS assertions=$passes")

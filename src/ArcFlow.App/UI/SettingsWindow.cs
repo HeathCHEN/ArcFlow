@@ -3036,7 +3036,7 @@ namespace ArcFlow.Settings
             return true;
         }
 
-        private void BringToFront()
+        internal void BringToFront()
         {
             if (WindowState == WindowState.Minimized)
                 WindowState = WindowState.Normal;

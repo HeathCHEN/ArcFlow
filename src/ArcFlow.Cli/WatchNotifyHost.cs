@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -19,7 +20,7 @@ namespace ArcFlow.Cli
     internal static class WatchNotifyHost
     {
         private const uint WmTray = 0x0404;
-        private const int NinBalloonUserClick = 0x0400;
+        private const int NinBalloonUserClick = 0x0405;
         private const uint NimAdd = 0;
         private const uint NimModify = 1;
         private const uint NimDelete = 2;
@@ -56,15 +57,15 @@ namespace ArcFlow.Cli
 
         private sealed class NotifyWindow : NativeWindow
         {
-            private readonly Action onClick;
-            public NotifyWindow(Action onClick) { this.onClick = onClick; }
+            private readonly Action<uint> onClick;
+            public NotifyWindow(Action<uint> onClick) { this.onClick = onClick; }
 
             protected override void WndProc(ref Message m)
             {
                 if (m.Msg == (int)WmTray && m.LParam != IntPtr.Zero)
                 {
                     var code = (int)(m.LParam.ToInt64() & 0xFFFF);
-                    if (code == NinBalloonUserClick && onClick != null) onClick();
+                    if (code == NinBalloonUserClick) onClick(unchecked((uint)m.WParam.ToInt64()));
                 }
                 base.WndProc(ref m);
             }
@@ -104,9 +105,14 @@ namespace ArcFlow.Cli
             var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
             var appDir = Path.GetDirectoryName(exePath) ?? "";
             Icon icon = null;
-            var window = new NotifyWindow(() => HandleClick(appDir));
+            var messages = new Dictionary<uint, WatchNotifyMessage>();
+            var window = new NotifyWindow(id =>
+            {
+                WatchNotifyMessage message;
+                if (messages.TryGetValue(id, out message)) HandleClick(appDir, message);
+            });
             var form = new HostForm();
-            var added = false;
+            uint nextId = 0;
             var notifyData = new NOTIFYICONDATA();
             try
             {
@@ -138,9 +144,6 @@ namespace ArcFlow.Cli
                     szInfoTitle = "",
                     guidItem = Guid.Empty
                 };
-                try { added = Shell_NotifyIconW(NimAdd, ref notifyData); } catch { added = false; }
-                var lastClick = new WatchNotifyMessage();
-                HandleClickAction = () => HandleClick(appDir, lastClick);
                 var missingSince = DateTime.MinValue;
                 var timer = new System.Windows.Forms.Timer { Interval = 50 };
                 timer.Tick += (sender, args) =>
@@ -157,9 +160,17 @@ namespace ArcFlow.Cli
                         }
                         foreach (var message in WatchNotifyQueue.Drain(queueDir))
                         {
-                            if (message != null) lastClick = message;
-                            ShowBalloon(ref notifyData, message.Title, message.Body);
-                            Thread.Sleep(20);
+                            // Each notification needs its own icon ID: a click can arrive after later completions.
+                            var data = notifyData;
+                            data.uID = ++nextId;
+                            if (!Shell_NotifyIconW(NimAdd, ref data)) continue;
+                            messages.Add(data.uID, message);
+                            ShowBalloon(ref data, message.Title, message.Body);
+                            if (nextId > 64)
+                            {
+                                data.uID = nextId - 64;
+                                if (messages.Remove(data.uID)) Shell_NotifyIconW(NimDelete, ref data);
+                            }
                         }
                     }
                     catch { }
@@ -167,8 +178,9 @@ namespace ArcFlow.Cli
                 timer.Start();
                 Application.Run(new ApplicationContext());
                 timer.Dispose();
-                if (added)
+                foreach (var id in messages.Keys)
                 {
+                    notifyData.uID = id;
                     try { Shell_NotifyIconW(NimDelete, ref notifyData); } catch { }
                 }
             }
@@ -183,8 +195,6 @@ namespace ArcFlow.Cli
             }
             return 0;
         }
-
-        private static Action HandleClickAction;
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadIcon(IntPtr instance, IntPtr name);
@@ -207,12 +217,6 @@ namespace ArcFlow.Cli
         {
             if (string.IsNullOrEmpty(text)) return "";
             return text.Length <= length ? text : text.Substring(0, length);
-        }
-
-        private static void HandleClick(string appDir)
-        {
-            var action = HandleClickAction;
-            if (action != null) action();
         }
 
         private static void HandleClick(string appDir, WatchNotifyMessage message)

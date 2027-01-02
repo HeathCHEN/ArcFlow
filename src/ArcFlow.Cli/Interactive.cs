@@ -31,16 +31,15 @@ namespace ArcFlow.Cli
         private volatile bool cancelled;
         private bool completed;
         private Exception workerError;
-        private IList<ExtractionResult> results;
         private string statusText;
 
-        public InteractiveExtractionSession(bool showProgress, string initialStatus)
+        public InteractiveExtractionSession(bool showProgress, string initialStatus, string action = "解压")
         {
             this.showProgress = showProgress;
             statusText = initialStatus ?? "";
             form = new Form
             {
-                Text = "ArcFlow - 正在解压",
+                Text = "ArcFlow - 正在" + action,
                 StartPosition = showProgress ? FormStartPosition.CenterScreen : FormStartPosition.Manual,
                 FormBorderStyle = showProgress ? FormBorderStyle.FixedDialog : FormBorderStyle.None,
                 MaximizeBox = false,
@@ -69,7 +68,7 @@ namespace ArcFlow.Cli
             bar = new ProgressBar
             {
                 Left = 16, Top = 90, Width = 488, Height = 18, Style = ProgressBarStyle.Marquee,
-                MarqueeAnimationSpeed = 30, AccessibleName = "解压进度", AccessibleRole = AccessibleRole.ProgressBar
+                MarqueeAnimationSpeed = 30, AccessibleName = action + "进度", AccessibleRole = AccessibleRole.ProgressBar
             };
             statusLabel = title;
             cancelButton = new Button
@@ -123,24 +122,25 @@ namespace ArcFlow.Cli
             catch { }
         }
 
-        public IList<ExtractionResult> Run(Func<IList<ExtractionResult>> work)
+        public T Run<T>(Func<T> work)
         {
+            T result = default(T);
             form.Shown += (sender, args) =>
             {
                 if (showProgress) timer.Start();
-                var worker = new Thread(() => Work(work)) { IsBackground = true, Name = "ArcFlow extract UI" };
+                var worker = new Thread(() => Work(() => result = work())) { IsBackground = true, Name = "ArcFlow task UI" };
                 worker.Start();
             };
             Application.Run(form);
             timer.Stop();
             if (workerError != null)
                 throw new InvalidOperationException(workerError.Message, workerError);
-            return results ?? new List<ExtractionResult>();
+            return result;
         }
 
-        private void Work(Func<IList<ExtractionResult>> work)
+        private void Work(Action work)
         {
-            try { results = work(); }
+            try { work(); }
             catch (Exception ex) { workerError = ex; }
             finally
             {
@@ -215,7 +215,7 @@ namespace ArcFlow.Cli
             }
         }
 
-        private static string StepLabel(string stepId)
+        internal static string StepLabel(string stepId)
         {
             switch (stepId)
             {
@@ -236,12 +236,15 @@ namespace ArcFlow.Cli
             }
         }
 
+        // Modal dialogs pump WinForms messages, including Invoke from sibling workers.
+        private readonly object promptGate = new object();
+
         public string PromptPassword(PasswordPromptRequest request)
         {
             if (form.IsDisposed || !form.IsHandleCreated) return null;
             try
             {
-                return (string)form.Invoke(new Func<string>(() => ShowPasswordDialog(request)));
+                lock (promptGate) return (string)form.Invoke(new Func<string>(() => ShowPasswordDialog(request)));
             }
             catch { return null; }
         }
@@ -263,7 +266,7 @@ namespace ArcFlow.Cli
             if (form.IsDisposed || !form.IsHandleCreated) return null;
             try
             {
-                return (VaultCredential)form.Invoke(new Func<VaultCredential>(() => ShowVaultUnlock(request)));
+                lock (promptGate) return (VaultCredential)form.Invoke(new Func<VaultCredential>(() => ShowVaultUnlock(request)));
             }
             catch { return null; }
         }
@@ -274,9 +277,18 @@ namespace ArcFlow.Cli
             if (form.IsDisposed || !form.IsHandleCreated) return true;
             try
             {
-                return (bool)form.Invoke(new Func<bool>(() => ShowMojibakeConfirm(request)));
+                lock (promptGate) return (bool)form.Invoke(new Func<bool>(() => ShowMojibakeConfirm(request)));
             }
             catch { return true; }
+        }
+
+        public bool ConfirmArchiveCopy(string destination)
+        {
+            lock (promptGate)
+                return (bool)form.Invoke(new Func<bool>(() =>
+                    MessageBox.Show(form, "解压结果仍为压缩包。是否继续复制到以下位置？\n" + destination,
+                        "ArcFlow - 确认复制", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2) == DialogResult.Yes));
         }
 
         private bool ShowMojibakeConfirm(MojibakeConfirmRequest request)

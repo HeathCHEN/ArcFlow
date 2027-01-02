@@ -13,8 +13,8 @@ namespace ArcFlow.Core.Shell
         private static readonly Dictionary<string, string[]> Allowed = new Dictionary<string, string[]> {
             { "x", ("nested folder notify open-folder mojibake source copy-source fallback rules layout folder-name "
                 + "output copy-to code-page as-ext rename-ext exclude-ext exclude-name parallel precheck").Split(' ') },
-            { "a", "format level output name volume solid method threads delete-source encrypt-header exclude-ext exclude-name".Split(' ') },
-            { "copy", new[] { "to" } },
+            { "a", "format level output name volume solid method threads delete-source encrypt-header exclude-ext exclude-name notify".Split(' ') },
+            { "copy", new[] { "to", "notify" } },
             { "t", new[] { "notify", "code-page" } },
             { "o", new[] { "notify", "open-folder" } }
         };
@@ -24,7 +24,7 @@ namespace ArcFlow.Core.Shell
             string[] keys;
             if (entry == null || !TaskLog.CanRetryTask(entry) || string.IsNullOrEmpty(entry.Id)
                 || string.IsNullOrEmpty(entry.Action) || !Allowed.TryGetValue(entry.Action, out keys)) return null;
-            if (entry.Action == "a" && (entry.PasswordUsed || !string.IsNullOrEmpty(entry.Password)
+            if ((entry.Action == "a" || entry.Action == "o") && (entry.PasswordUsed || !string.IsNullOrEmpty(entry.Password)
                 || entry.Passwords.Count != 0)) return null;
             var args = new List<string> { entry.Action };
             var destination = false;

@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using ArcFlow.Core.Util;
 
 namespace ArcFlow.Core.Extraction
 {
@@ -71,7 +72,11 @@ namespace ArcFlow.Core.Extraction
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
         private static extern bool CreateDirectoryW(string path, IntPtr security);
 
-        internal static bool Exists(string path) { return File.Exists(path) || Directory.Exists(path); }
+        internal static bool Exists(string path)
+        {
+            var io = PathUtil.IoPath(path);
+            return File.Exists(io) || Directory.Exists(io);
+        }
 
         internal static bool Same(string a, string b)
         {
@@ -93,7 +98,7 @@ namespace ArcFlow.Core.Extraction
         {
             for (var p = Path.GetFullPath(path); !String.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
             {
-                if (Exists(p) && (File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0)
+                if (Exists(p) && (File.GetAttributes(PathUtil.IoPath(p)) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("不支持重解析点：" + p);
             }
         }
@@ -121,7 +126,7 @@ namespace ArcFlow.Core.Extraction
 
         internal static string Reserve(string path, bool number)
         {
-            return Reserve(path, number, target => CreateDirectoryW(target, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error());
+            return Reserve(path, number, target => CreateDirectoryW(PathUtil.IoPath(target), IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error());
         }
 
         internal static string Reserve(string path, bool number, Func<string, int> create)
@@ -175,13 +180,14 @@ namespace ArcFlow.Core.Extraction
         // Only the caller that successfully reserved a private staging directory may clean it.
         internal static void Clean(string staging)
         {
-            if (String.IsNullOrEmpty(staging) || (!Directory.Exists(staging) && !File.Exists(staging))) return;
+            if (String.IsNullOrEmpty(staging) || !Exists(staging)) return;
             DeleteTreeSafe(staging);
         }
 
         // 删除自己管辖的暂存树时绝不跟随重解析点：链接本身直接删除，避免清理阶段被指向外部目录。
         private static void DeleteTreeSafe(string path)
         {
+            path = PathUtil.IoPath(path);
             var attributes = File.GetAttributes(path);
             var directory = (attributes & FileAttributes.Directory) != 0;
             if ((attributes & FileAttributes.ReparsePoint) != 0)
@@ -211,7 +217,7 @@ namespace ArcFlow.Core.Extraction
             {
                 Check(cancel);
                 if (Same(source, destination)) return new MoveOutcome(MoveKind.SamePath, source, destination, "");
-                var directory = Directory.Exists(source);
+                var directory = Directory.Exists(PathUtil.IoPath(source));
                 CheckPath(source);
                 CheckPath(Path.GetDirectoryName(destination));
                 if (directory && Within(destination, source)) throw new IOException("目标位于源目录内");
@@ -229,8 +235,8 @@ namespace ArcFlow.Core.Extraction
                     if (Exists(target)) continue;
                     try
                     {
-                        if (directory) Directory.Move(source, target);
-                        else File.Move(source, target);
+                        if (directory) Directory.Move(PathUtil.IoPath(source), PathUtil.IoPath(target));
+                        else File.Move(PathUtil.IoPath(source), PathUtil.IoPath(target));
                         return new MoveOutcome(MoveKind.Moved, source, target, "");
                     }
                     catch (UnauthorizedAccessException)
@@ -255,7 +261,7 @@ namespace ArcFlow.Core.Extraction
             var parent = Path.GetDirectoryName(Path.GetFullPath(destination));
             CheckPath(source);
             CheckPath(parent);
-            if (Directory.Exists(source) && Within(parent, source)) throw new IOException("复制目标位于源目录内：" + parent);
+            if (Directory.Exists(PathUtil.IoPath(source)) && Within(parent, source)) throw new IOException("复制目标位于源目录内：" + parent);
             var staging = Temporary(parent);
             string published = null;
             try
@@ -281,6 +287,8 @@ namespace ArcFlow.Core.Extraction
         private static void CopyTree(string source, string destination, Func<bool> cancel, Predicate<string> omit)
         {
             Check(cancel);
+            source = PathUtil.IoPath(source);
+            destination = PathUtil.IoPath(destination);
             var attributes = File.GetAttributes(source);
             if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("不支持重解析点：" + source);
             if ((attributes & FileAttributes.Directory) != 0)
@@ -291,15 +299,37 @@ namespace ArcFlow.Core.Extraction
                 PreserveMetadata(source, destination, true, attributes);
                 return;
             }
-            using (var input = File.OpenRead(source))
             using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 var buffer = new byte[81920];
-                int count;
-                while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                var stamp = new FileStamp(source);
+                for (var attempt = 0; ; attempt++)
                 {
-                    Check(cancel);
-                    output.Write(buffer, 0, count);
+                    bool writing = false;
+                    try
+                    {
+                        using (var input = File.OpenRead(source))
+                        {
+                            if (attempt != 0 && !stamp.Matches()) throw new IOException("复制过程中源已变化：" + source);
+                            input.Position = output.Position;
+                            int count;
+                            while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                Check(cancel);
+                                writing = true;
+                                output.Write(buffer, 0, count);
+                                writing = false;
+                            }
+                            if (output.Position != stamp.Size) throw new IOException("复制长度不匹配：" + source);
+                        }
+                        break;
+                    }
+                    catch (IOException ex)
+                    {
+                        var error = ex.HResult & 0xffff;
+                        if (writing || attempt >= 2 || (error != 53 && error != 59 && error != 64 && error != 121 && error != 1231)) throw;
+                        for (var tick = 0; tick < (attempt + 1) * 5; tick++) { Check(cancel); Thread.Sleep(100); }
+                    }
                 }
             }
             PreserveMetadata(source, destination, false, attributes);

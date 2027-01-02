@@ -90,6 +90,7 @@ namespace ArcFlow.Core.Extraction
         // Interactive hooks. Null in headless/silent mode; callers only wire them when UI is allowed.
         public Func<PasswordPromptRequest, string> PasswordPrompt;
         public Func<VaultUnlockRequest, VaultCredential> VaultUnlock;
+        public Func<string, bool> ConfirmArchiveCopy;
         // P1-4 密码库运行期维护（autoAddPass/次数/排序/裁剪）统一接入点：
         // 任何引擎确认可用密码后都会回调 (password, source)，这里不落盘/不写明文日志。
         public Action<string, string> PasswordSuccess;
@@ -155,6 +156,7 @@ namespace ArcFlow.Core.Extraction
         public string TempRoot = "";
         public int ExitCode = -1;
         public string ExtractedPassword = "";
+        internal VaultCredential TaskCredential;
         public bool EmptyExtraction;
         public bool MojibakeSkippedCopy;
         public bool CopySkipped;
@@ -403,7 +405,7 @@ namespace ArcFlow.Core.Extraction
                 : Result.Success ? (Result.MojibakeSkippedCopy ? "partial" : "ok") :
                 Result.Outputs.Count > 0 ? "partial" : Result.Errors.Count > 0 ? "failed" : "skipped";
             Result.ExitCode = Result.Success && Result.Status == "ok" ? 0 : 1;
-            Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (Result.EndQpc == 0) Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp();
             Result.DurationMs = (long)((Result.EndQpc - Result.StartQpc) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
         }
 
@@ -834,7 +836,7 @@ namespace ArcFlow.Core.Extraction
             }
             var pending = Result.LocalOutputs.Where(p => !OmitIntermediate(p)).ToList();
             if (pending.Count == 0) return;
-            if (pending.Count > 0 && pending.All(IsArchiveLikeOutput))
+            if (pending.All(IsArchiveLikeOutput) && (Request.ConfirmArchiveCopy == null || !Request.ConfirmArchiveCopy(Request.CopyToDir)))
             {
                 CopySkipped = true;
                 Result.CopySkipped = true;
@@ -860,9 +862,9 @@ namespace ArcFlow.Core.Extraction
             {
                 Check();
                 if (!OutputCommit.Exists(src)) AddFailure(src, "复制源不存在");
-                else if (Directory.Exists(src) && OutputCommit.Within(target, src))
+                else if (Directory.Exists(PathUtil.IoPath(src)) && OutputCommit.Within(target, src))
                     Skip(src, "复制目标文件夹位于源文件夹内部，已跳过复制");
-                else if (IsReparsePoint(src)) Skip(src, "复制源包含重解析点，已跳过复制");
+                else if (IsReparsePoint(PathUtil.IoPath(src))) Skip(src, "复制源包含重解析点，已跳过复制");
             }
             if (Result.Errors.Count > 0 || Result.Skips.Count > 0)
             {
@@ -870,7 +872,7 @@ namespace ArcFlow.Core.Extraction
                 CopySkipped = Result.Skips.Count > 0;
                 return;
             }
-            Directory.CreateDirectory(target);
+            Directory.CreateDirectory(PathUtil.IoPath(target));
             var staged = new List<CopyRecord>();
             string root = null;
             try

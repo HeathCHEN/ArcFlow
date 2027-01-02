@@ -27,21 +27,23 @@ namespace ArcFlow.Core.Extraction
         internal FileStamp(string path)
         {
             Path = System.IO.Path.GetFullPath(path);
-            if ((File.GetAttributes(Path) & FileAttributes.ReparsePoint) != 0)
+            var io = PathUtil.IoPath(Path);
+            if ((File.GetAttributes(io) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("不支持重解析点：" + path);
-            modified = File.GetLastWriteTimeUtc(Path);
-            created = File.GetCreationTimeUtc(Path);
-            if (Directory.Exists(Path))
-                children = Directory.GetFileSystemEntries(Path).Select(p => new FileStamp(p)).ToList();
-            else Size = new FileInfo(Path).Length;
+            modified = File.GetLastWriteTimeUtc(io);
+            created = File.GetCreationTimeUtc(io);
+            if (Directory.Exists(io))
+                children = Directory.GetFileSystemEntries(io).Select(p => new FileStamp(p)).ToList();
+            else Size = new FileInfo(io).Length;
         }
 
         internal bool Matches()
         {
-            if (!OutputCommit.Exists(Path) || (File.GetAttributes(Path) & FileAttributes.ReparsePoint) != 0
-                || File.GetLastWriteTimeUtc(Path) != modified || File.GetCreationTimeUtc(Path) != created) return false;
-            if (children == null) return File.Exists(Path) && new FileInfo(Path).Length == Size;
-            return Directory.Exists(Path) && Directory.GetFileSystemEntries(Path).Length == children.Count && children.All(c => c.Matches());
+            var io = PathUtil.IoPath(Path);
+            if (!OutputCommit.Exists(io) || (File.GetAttributes(io) & FileAttributes.ReparsePoint) != 0
+                || File.GetLastWriteTimeUtc(io) != modified || File.GetCreationTimeUtc(io) != created) return false;
+            if (children == null) return File.Exists(io) && new FileInfo(io).Length == Size;
+            return Directory.Exists(io) && Directory.GetFileSystemEntries(io).Length == children.Count && children.All(c => c.Matches());
         }
     }
 
@@ -116,9 +118,9 @@ namespace ArcFlow.Core.Extraction
             return ExtractBatch(new[] { request }, true, recycle)[0];
         }
 
-        public static List<ExtractionResult> ExtractBatch(IEnumerable<ExtractionRequest> requests, bool allowRecycle = true)
+        public static List<ExtractionResult> ExtractBatch(IEnumerable<ExtractionRequest> requests, bool allowRecycle = true, int parallel = 1)
         {
-            return ExtractBatch(requests, allowRecycle, Recycle);
+            return ExtractBatch(requests, allowRecycle, Recycle, SevenZipRunner.RunEngine, LockName, parallel);
         }
 
         internal static List<ExtractionResult> ExtractBatch(IEnumerable<ExtractionRequest> requests, bool allowRecycle, Action<string> recycle)
@@ -137,7 +139,7 @@ namespace ArcFlow.Core.Extraction
         }
 
         internal static List<ExtractionResult> ExtractBatch(IEnumerable<ExtractionRequest> requests, bool allowRecycle,
-            Action<string> recycle, EngineRun run, string lockName)
+            Action<string> recycle, EngineRun run, string lockName, int parallel = 1)
         {
             if (requests == null || recycle == null || run == null) throw new ArgumentNullException();
             var batch = requests.Select(Start).ToList();
@@ -180,10 +182,33 @@ namespace ArcFlow.Core.Extraction
                             }
                             catch (Exception ex) { ctx.AddFailure(ctx.Request.SourcePath, ex.Message); }
                         }
-                        foreach (var ctx in batch)
+                        var limit = parallel <= 0 ? Math.Min(Environment.ProcessorCount, 8) : Math.Min(parallel, 64);
+                        Action<ExtractionTaskContext> execute = ctx =>
                         {
                             OutputCommit.Check(cancel);
-                            if (ctx.Result.Errors.Count == 0) ExecuteGroup(ctx);
+                            if (ctx.Result.Errors.Count != 0) return;
+                            ctx.Result.StartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+                            try { ExecuteGroup(ctx); }
+                            finally { ctx.Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp(); }
+                        };
+                        if (limit == 1 || batch.Count == 1)
+                        {
+                            foreach (var ctx in batch) execute(ctx);
+                        }
+                        else
+                        {
+                            // Keep the cross-process lock and the all-or-nothing recycle barrier around the whole batch.
+                            try
+                            {
+                                System.Threading.Tasks.Parallel.ForEach(batch,
+                                    new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = limit }, execute);
+                            }
+                            catch (AggregateException ex)
+                            {
+                                if (ex.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
+                                    throw new OperationCanceledException();
+                                throw;
+                            }
                         }
                         OutputCommit.Check(cancel);
                         FinalizeBatch(batch, allowRecycle, cancel);
@@ -269,6 +294,7 @@ namespace ArcFlow.Core.Extraction
                 ctx.Check();
                 if ((!frame.Placed && !ctx.EmptyExtractionSeen) || ctx.Result.Errors.Count != 0) return;
                 ctx.Result.ExtractedPassword = frame.ExtractedPassword;
+                ctx.Result.TaskCredential = request.Credential;
                 pipeline.Run(ctx, new ExtractionFrameContext { IsFinalize = true }, observer);
                 ctx.Check();
                 ctx.Committed = ctx.Result.Errors.Count == 0 && ctx.Result.Skips.Count == 0;

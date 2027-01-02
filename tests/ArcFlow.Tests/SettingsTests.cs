@@ -200,6 +200,13 @@ namespace ArcFlow.Tests
                 && !File.ReadAllText(extIni, Encoding.UTF8).Contains("pw-three"));
 
             var taskApp = Path.Combine(root, "task-app");
+            var portable = Path.Combine(root, "portable.ini");
+            externalHost.HandleUiMessage(new[] { "export-config", portable });
+            var portableDoc = IniDocument.Load(portable);
+            Check("portable export includes external password values and no source binding",
+                PasswordLibrary.ExternalVaultPath(portableDoc, root) == ""
+                && PasswordLibrary.ParsePasswordLibrary(portableDoc.ToText()).Values.Contains("pw-three")
+                && File.ReadAllText(extIni).Contains("[passwordMeta]"));
             Directory.CreateDirectory(taskApp);
             var taskIni = Path.Combine(taskApp, "ArcFlow.ini");
             ConfigService.Open(taskIni, new ConfigOptions(taskApp, true, 174, false));
@@ -229,6 +236,26 @@ namespace ArcFlow.Tests
             taskHost.HandleUiMessage(new[] { "retry-task", entry.Id, generation });
             Check("retry validates source existence before launch",
                 taskMessages.Any(m => m[0] == "error" && m[1].Contains("源文件或文件夹已不存在")));
+            using (var live = new LiveTask(taskApp, "x", new[] { missingSource }, System.Diagnostics.Stopwatch.GetTimestamp()))
+            {
+                Check("live task waits for extraction gate", LiveTask.Read(taskApp).Single().Result == "排队中");
+                live.Started();
+                taskHost.HandleUiMessage(new[] { "pause-task", entry.Id });
+                taskHost.HandleUiMessage(new[] { "refresh-tasks" });
+                taskHost.HandleUiMessage(new[] { "pause-task", live.Id });
+                Check("live task pauses without affecting historical rows", LiveTask.Read(taskApp).Single().Result == "已暂停");
+                taskHost.HandleUiMessage(new[] { "resume-task", live.Id });
+                Check("live task resumes", LiveTask.Read(taskApp).Single().Result == "进行中" && !live.Check(null));
+                taskHost.HandleUiMessage(new[] { "cancel-task", live.Id });
+                Check("live task cancellation reaches worker", live.Check(null));
+            }
+            Check("live task removed on close", LiveTask.Read(taskApp).Count == 0);
+            var grant = PasswordVault.Derive("test-grant");
+            var vault = PasswordVault.Parse(PasswordVault.Seal("test", grant, "ask"));
+            TaskLogWriter.RecordPassword(entry, "synthetic-secret", vault, grant);
+            var stored = TaskLog.ToText(new TaskLogPaths(), entry);
+            Check("protected task record is sealed and unlocks after parse", !stored.Contains("synthetic-secret")
+                && TaskLogWriter.RevealPassword(TaskLog.Parse(stored), "test-grant") == "synthetic-secret");
         }
 
         private static void SettingsShellAndLogTests(string root)
@@ -253,15 +280,11 @@ namespace ArcFlow.Tests
                 && WatchLogStore.Load(watchDir).Count == 0);
 
             var appDir = @"C:\Program Files\ArcFlow 测试";
-            Eq("shell command open zip", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" o \"%1\"", ShellMenuService.CommandFor(0, appDir));
-            Eq("shell command extract", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" x \"%1\"", ShellMenuService.CommandFor(1, appDir));
-            Eq("shell command compress", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" a --format=zip \"%1\"", ShellMenuService.CommandFor(2, appDir));
-            Eq("shell command code page", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" xc \"%1\"", ShellMenuService.CommandFor(3, appDir));
+            var verbs = new[] { "o", "x", "a", "xc", "", "preview", "t", "xto", "xhere" };
+            for (var i = 0; i < verbs.Length; i++)
+                if (verbs[i] != "") Eq("shell selection " + verbs[i], "\"" + appDir + "\\ArcFlow.exe\" --shell "
+                    + verbs[i] + " \"%1\"", ShellMenuService.CommandFor(i, appDir));
             Eq("shell command panel", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.Settings.exe\" --standalone", ShellMenuService.CommandFor(4, appDir));
-            Eq("shell command preview", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.Settings.exe\" --preview \"%1\"", ShellMenuService.CommandFor(5, appDir));
-            Eq("shell command check", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" t \"%1\"", ShellMenuService.CommandFor(6, appDir));
-            Eq("shell command extract to", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" xto \"%1\"", ShellMenuService.CommandFor(7, appDir));
-            Eq("shell command extract here", "\"C:\\Program Files\\ArcFlow 测试\\ArcFlow.exe\" xhere \"%1\"", ShellMenuService.CommandFor(8, appDir));
             Check("shell menu enabled commands keep interactive flags",
                 ShellMenuService.Items.All(item => !item.Arguments.Contains("--notify=off")
                     && !item.Arguments.Contains("--open-folder=off")));

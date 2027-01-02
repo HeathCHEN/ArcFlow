@@ -116,6 +116,44 @@ namespace ArcFlow.Core.Passwords
             if (info.Values.Count > 2000)
                 throw new InvalidOperationException("密码库条目超过上限，未保存。");
             var mode = protectionSpecified ? (protectionMode ?? "") : (vault != null ? vault.Mode : "");
+            var text = Serialize(original, info, credential, mode);
+            var updated = PasswordLibrary.LibraryRevision(text);
+            FileIo.WriteTextAtomic(iniPath, text);
+            info.SourceRevision = updated;
+        }
+
+        public static string ExportConfiguration(ConfigSnapshot config, string destination)
+        {
+            var original = config.ToText();
+            var doc = IniDocument.FromText("", original);
+            var sources = PasswordLibrary.GetPasswordSources(doc, config.AppDir);
+            if (sources.Files.Any(source => string.Equals(Path.GetFullPath(destination), Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("不能覆盖外部密码库。");
+            if (config.IsVaultProtected() || sources.Primary == "") return original;
+            var info = ReadConfiguredLibrary(config);
+            if (info.Status != "ok" && info.Status != "empty")
+                throw new InvalidOperationException("无法读取外部密码库，未导出：" + info.Status);
+            var seen = new HashSet<string>(info.Values, StringComparer.Ordinal);
+            foreach (var extra in sources.Extras)
+            {
+                var more = PasswordLibrary.ReadPasswordFile(extra);
+                for (var i = 0; i < more.Values.Count; i++)
+                {
+                    if (!seen.Add(more.Values[i])) continue;
+                    info.Values.Add(more.Values[i]);
+                    info.Counts.Add(i < more.Counts.Count ? more.Counts[i] : 0);
+                }
+            }
+            if (info.Values.Count > MaxEntries) throw new InvalidOperationException("密码库条目超过上限，未导出。");
+            doc.Set("set", "vaultPath", "");
+            doc.Set("set", "passDictFile", "");
+            doc.ClearNumberedKeys("passFiles");
+            doc.Set("passFiles", "1", "");
+            return Serialize(doc.ToText(), info, null, "");
+        }
+
+        private static string Serialize(string original, PasswordLibraryData info, VaultCredential credential, string mode)
+        {
             var text = PasswordLibrary.StripPasswordSections(original, info.LastPass ?? "", mode == "");
             var passwords = new StringBuilder("[password]\r\n");
             var counts = new StringBuilder("[passwordSort]\r\n");
@@ -141,9 +179,7 @@ namespace ArcFlow.Core.Passwords
                 library = PasswordVault.Seal(library + "\r\n[temp]\r\nlastPass=" + (info.LastPass ?? "") + "\r\n", credential, mode);
             }
             text = text.TrimEnd('\r', '\n') + "\r\n\r\n" + library;
-            var updated = PasswordLibrary.LibraryRevision(text);
-            FileIo.WriteTextAtomic(iniPath, text);
-            info.SourceRevision = updated;
+            return text;
         }
 
         /// <summary>

@@ -126,15 +126,20 @@ namespace ArcFlow.Core.Compression
                 {
                     foreach (var dir in request.Sources)
                     {
-                        var baseName = !string.IsNullOrEmpty(request.CustomName) ? request.CustomName
-                            : Path.GetFileName(dir.TrimEnd('\\', '/'));
-                        var archive = UniqueArchivePath(Path.Combine(outputDir, baseName + ext));
-                        var input = dir.TrimEnd('\\', '/') + "\\*";
-                        var runArgs = "a " + PathUtil.QuoteArg(archive) + " " + args + " " + PathUtil.QuoteArg(input);
-                        var run = runner.Run(exe, runArgs, true, null, request.Cancel);
-                        debugLog.LogEngine(runArgs, "", run.ExitCode);
-                        ApplyRunResult(result, archive, run);
-                        if (result.Cancelled || result.Errors.Count != 0) return result;
+                        try
+                        {
+                            var baseName = !string.IsNullOrEmpty(request.CustomName) ? request.CustomName
+                                : Path.GetFileName(dir.TrimEnd('\\', '/'));
+                            var archive = UniqueArchivePath(Path.Combine(outputDir, baseName + ext));
+                            var input = dir.TrimEnd('\\', '/') + "\\*";
+                            var runArgs = "a " + PathUtil.QuoteArg(archive) + " " + args + " " + PathUtil.QuoteArg(input);
+                            var run = runner.Run(exe, runArgs, true, null, request.Cancel);
+                            debugLog.LogEngine(runArgs, "", run.ExitCode);
+                            ApplyRunResult(result, archive, run);
+                            if (result.Cancelled) break;
+                        }
+                        catch (IOException ex) { result.Errors.Add(new ExtractionIssue { Path = dir, Message = ex.Message }); }
+                        catch (UnauthorizedAccessException ex) { result.Errors.Add(new ExtractionIssue { Path = dir, Message = ex.Message }); }
                     }
                 }
                 else
@@ -164,6 +169,7 @@ namespace ArcFlow.Core.Compression
                     debugLog.LogEngine(runArgs, "", run.ExitCode);
                     ApplyRunResult(result, archive, run);
                 }
+                if (result.Outputs.Count > 0 && !string.IsNullOrEmpty(password)) result.ExtractedPassword = password;
                 return result;
             }
             catch (Exception ex)

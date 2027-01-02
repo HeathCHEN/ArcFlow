@@ -32,7 +32,8 @@ namespace ArcFlow.Settings
             if (file.ShowDialog(this) != true)
                 return;
             if (!SettingsMessageDialog.Confirm(this, Localization.T("导入配置"),
-                Localization.T("导入会替换当前配置和密码库。ArcFlow 会先备份当前配置，导入后重新加载设置。"), Localization.T("导入")))
+                Localization.T("导入会替换当前配置和密码库。ArcFlow 会先备份当前配置，导入后重新加载设置。")
+                + "\n\n" + Localization.T("请先确认配置来源可信，并核对外部工具路径、自动监视、复制和删除源文件设置。"), Localization.T("导入")))
                 return;
 
             configurationImportPending = true;

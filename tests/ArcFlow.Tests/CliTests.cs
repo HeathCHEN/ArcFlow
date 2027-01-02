@@ -176,8 +176,8 @@ namespace ArcFlow.Tests
                     CliRejects(new[] { "x", "--layout=smart", "--folder-name=foo", zipA }, "互斥")
                     && CliRejects(new[] { "x", "--folder=on", "--layout=smart", zipA }, "互斥"));
                 Check("cli rejects unsupported parallel values",
-                    CliRejects(new[] { "x", "--parallel=2", zipA }, "当前仅支持串行解压")
-                    && CliRejects(new[] { "x", "--parallel=0", zipA }, "当前仅支持串行解压"));
+                    CliRejects(new[] { "x", "--parallel=65", zipA }, "--parallel")
+                    && CliRejects(new[] { "x", "--parallel=-1", zipA }, "--parallel"));
                 Check("cli rejects invalid boolean and code page values",
                     CliRejects(new[] { "x", "--precheck=maybe", zipA }, "--precheck 可选值")
                     && CliRejects(new[] { "x", "--notify=maybe", zipA }, "--notify 可选值")
@@ -190,9 +190,18 @@ namespace ArcFlow.Tests
                 r = RunCli("xc", "--result=" + missingResult, zipA);
                 Check("cli xc rejects result without code page", r.Exit == 2 && r.Out == "" && !File.Exists(missingResult)
                     && r.Err.Contains("xc 使用 --result 时必须指定 --code-page"), "exit=" + r.Exit + " err=" + r.Err);
-                r = RunProcess(exe, tmpDir, "x", "--parallel=2", "--notify=off", zipA);
-                Check("cli parallel unsupported errors", r.Exit == 2 && r.Out == ""
-                    && r.Err.Contains("当前仅支持串行解压，请使用 --parallel=1"), "exit=" + r.Exit + " err=" + r.Err);
+                r = RunProcess(exe, tmpDir, "x", "--parallel=2", "--notify=off", "--output=" + outDir, zipA, zipB);
+                Check("cli parallel keeps both colliding products", r.Exit == 0
+                    && Directory.GetFileSystemEntries(outDir).Length == 2, r.Err + r.Out);
+                var jobs = TaskLogWriter.SplitBlocks(File.ReadAllText(Path.Combine(appDir, "ArcFlow.log")))
+                    .Reverse().Take(2).Select(TaskLog.Parse).ToArray();
+                Check("cli batch retains sibling timing and measured stages", jobs.Length == 2 && jobs[0].Batch != ""
+                    && jobs[0].Batch == jobs[1].Batch && jobs[0].Submitted == jobs[1].Submitted
+                    && jobs.All(job => job.Started >= job.Submitted && job.Finished >= job.Started
+                        && job.Stages.Any(stage => stage.Name == "读取压缩包" && stage.DurMs > 0)));
+                var profile = new ConfigSnapshot("", tmpDir, "[7z]\r\nopenAdd=.7z\" -t7z -mx=3 -sdel\r\n");
+                var open = ArcFlow.Cli.CliArguments.Parse(new[] { "o", src1 }).Compression(profile);
+                Check("openAdd binds only supported safe options", open.Format == "7z" && open.Level == "3" && open.DeleteSource == "");
 
                 // Compression request binding and validation.
                 var compOut = Path.Combine(tmpDir, "comp-out");

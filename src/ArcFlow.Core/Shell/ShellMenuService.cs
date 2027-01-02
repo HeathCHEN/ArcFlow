@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using ArcFlow.Core.Util;
 using System.IO;
@@ -37,7 +38,7 @@ namespace ArcFlow.Core.Shell
         public static readonly IList<ShellMenuItem> Items = Array.AsReadOnly(new[] {
             new ShellMenuItem("openZipName", "OpenZip", "o", "用 7-Zip 打开", "o", true),
             new ShellMenuItem("unZipName", "UnZip", "x", "智能解压", "x"),
-            new ShellMenuItem("addZipName", "AddZip", "a", "创建压缩包", "a --format=zip", true),
+            new ShellMenuItem("addZipName", "AddZip", "a", "创建压缩包", "a", true),
             new ShellMenuItem("unZipCPName", "UnZipCP", "xc", "手动指定代码页解压", "xc"),
             new ShellMenuItem("panelName", "Panel", "", "打开ArcFlow控制面板", "--standalone", true, true),
             new ShellMenuItem("previewName", "Preview", "preview", "解压前预览", "--preview", false, true),
@@ -80,8 +81,8 @@ namespace ArcFlow.Core.Shell
         public static string CommandFor(int index, string appDir)
         {
             var item = Items[index];
-            return PathUtil.QuoteArg(item.Executable(appDir)) + " " + item.Arguments
-                + (item.Command == "" ? "" : " \"%1\"");
+            return item.Command == "" ? PathUtil.QuoteArg(item.Executable(appDir)) + " " + item.Arguments
+                : PathUtil.QuoteArg(Path.Combine(appDir, "ArcFlow.exe")) + " --shell " + item.Command + " \"%1\"";
         }
 
         /// <summary>判断注册表值中的可执行程序是否来自旧版 SmartZip 产品目录。</summary>
@@ -150,21 +151,64 @@ namespace ArcFlow.Core.Shell
             return false;
         }
 
-        private static void CleanLegacySmartZipMenus(string classesRoot)
+        private static IEnumerable<string> LegacyMenus(string classesRoot)
         {
             var roots = new List<string> {
                 classesRoot + "\\*\\shell\\" + LegacyRootName,
                 classesRoot + "\\Directory\\shell\\" + LegacyRootName
             };
             foreach (var path in LegacySmartZipFlatPaths) roots.Add(classesRoot + "\\" + path);
-            foreach (var path in roots)
+            return roots.Distinct(StringComparer.OrdinalIgnoreCase).Where(IsOwnedLegacySmartZipKey);
+        }
+
+        private static bool HasShellPackage()
+        {
+            foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+            using (var key = hive.OpenSubKey(@"Software\Classes\PackagedCom\Package"))
+                if (key != null && key.GetSubKeyNames().Any(name => name.StartsWith("ArcFlow.Shell_", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("SmartZip.Shell_", StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
+        private static bool OwnedMenu(RegistryKey root, string appDir)
+        {
+            if ((root.GetValue("MUIVerb") as string) != RootName) return false;
+            using (var children = root.OpenSubKey("shell"))
             {
-                try
+                if (children == null || root.SubKeyCount != 1) return false;
+                foreach (var verb in children.GetSubKeyNames())
                 {
-                    if (IsOwnedLegacySmartZipKey(path)) Registry.CurrentUser.DeleteSubKeyTree(path, false);
+                    var index = Array.IndexOf(Verbs, verb);
+                    if (index < 0) return false;
+                    using (var key = children.OpenSubKey(verb + "\\command"))
+                    {
+                        var command = key == null ? "" : key.GetValue("") as string;
+                        if (string.IsNullOrEmpty(command) || !command.StartsWith(
+                            PathUtil.QuoteArg(Items[index].Executable(appDir)) + " ", StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(command, CommandFor(index, appDir), StringComparison.OrdinalIgnoreCase)) return false;
+                    }
                 }
-                catch { }
+                return children.SubKeyCount > 0 || (root.GetValue("ArcFlowOwner") as string) == appDir;
             }
+        }
+
+        private static string BackupMenus(string appDir, IEnumerable<string> keys)
+        {
+            var dir = Path.Combine(appDir, "backup", "menu-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
+            var count = 0;
+            foreach (var key in keys)
+            {
+                Directory.CreateDirectory(dir);
+                var file = Path.Combine(dir, (++count) + ".reg");
+                var args = "export " + PathUtil.QuoteArg("HKCU\\" + key) + " " + PathUtil.QuoteArg(file);
+                using (var process = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "reg.exe"), args)
+                    { UseShellExecute = false, CreateNoWindow = true }))
+                {
+                    process.WaitForExit();
+                    if (process.ExitCode != 0 || !File.Exists(file)) throw new IOException("右键菜单备份失败，未改写：" + key);
+                }
+            }
+            return count == 0 ? "" : " 备份：" + dir;
         }
 
         private static void SetValue(RegistryKey key, string name, string value)
@@ -187,6 +231,7 @@ namespace ArcFlow.Core.Shell
             {
                 SetValue(item, "MUIVerb", label);
                 SetValue(item, "", label);
+                SetValue(item, "MultiSelectModel", "Player");
                 if (!string.IsNullOrEmpty(icon)) SetValue(item, "Icon", icon);
                 using (var command = item.CreateSubKey("command"))
                     SetValue(command, "", CommandFor(index, appDir));
@@ -194,37 +239,45 @@ namespace ArcFlow.Core.Shell
         }
 
         /// <summary>写入 ArcFlow 文件/目录右键子菜单；返回摘要信息。</summary>
-        public static string RegisterContext(string appDir, string[] labels, bool[] selected, string classesRoot = "Software\\Classes")
+        public static string RegisterContext(string appDir, string[] labels, bool[] selected, string classesRoot = "Software\\Classes",
+            string configuredIcon = "")
         {
             var fileRootPath = classesRoot + "\\*\\shell\\" + RootName;
             var folderRootPath = classesRoot + "\\Directory\\shell\\" + RootName;
             var any = false;
             for (var i = 0; i < selected.Length && i < Keys.Length; i++) any |= selected[i];
-            Registry.CurrentUser.DeleteSubKeyTree(fileRootPath, false);
-            Registry.CurrentUser.DeleteSubKeyTree(folderRootPath, false);
-            if (!any) return "已删除 ArcFlow 静态右键子菜单。";
-            var icon = "";
-            try
+            var replace = new List<string>();
+            foreach (var path in new[] { fileRootPath, folderRootPath })
+            using (var root = Registry.CurrentUser.OpenSubKey(path))
             {
-                // 图标：优先使用配置中的图标路径（由调用方忽略；这里使用程序图标）。
-                var candidate = Path.Combine(appDir ?? "", "ArcFlow.Settings.exe");
-                if (File.Exists(candidate)) icon = candidate;
+                if (root == null) continue;
+                if (!OwnedMenu(root, appDir)) throw new InvalidOperationException("右键菜单归属不明或属于其他安装，已保留：" + path);
+                replace.Add(path);
             }
-            catch { }
+            var legacy = any ? LegacyMenus(classesRoot).ToList() : new List<string>();
+            var backup = BackupMenus(appDir, replace.Concat(legacy));
+            foreach (var path in replace) Registry.CurrentUser.DeleteSubKeyTree(path, false);
+            if (!any) return "已删除 ArcFlow 静态右键子菜单。" + backup;
+            var icon = File.Exists(configuredIcon) ? configuredIcon : Path.Combine(appDir, "ArcFlow.Settings.exe");
+            if (!File.Exists(icon)) icon = "";
             using (var fileRoot = Registry.CurrentUser.CreateSubKey(fileRootPath))
             {
                 WriteMenuRoot(fileRoot, icon);
+                SetValue(fileRoot, "ArcFlowOwner", appDir);
+                if (HasShellPackage()) SetValue(fileRoot, "LegacyDisable", "");
                 for (var i = 0; i < selected.Length && i < Keys.Length; i++)
                     if (selected[i]) WriteMenuItem(fileRoot, i, labels != null && i < labels.Length ? labels[i] : DefaultLabels[i], icon, appDir);
             }
+            if (Items.Where((item, i) => i < selected.Length && selected[i]).Any(item => item.ForFolders))
             using (var folderRoot = Registry.CurrentUser.CreateSubKey(folderRootPath))
             {
                 WriteMenuRoot(folderRoot, icon);
+                SetValue(folderRoot, "ArcFlowOwner", appDir);
                 for (var i = 0; i < Items.Count && i < selected.Length; i++)
                     if (Items[i].ForFolders && selected[i]) WriteMenuItem(folderRoot, i, labels != null && i < labels.Length ? labels[i] : DefaultLabels[i], icon, appDir);
             }
-            CleanLegacySmartZipMenus(classesRoot);
-            return "已更新 ArcFlow 右键子菜单。";
+            foreach (var path in legacy) Registry.CurrentUser.DeleteSubKeyTree(path, false);
+            return "已更新 ArcFlow 右键子菜单。" + backup;
         }
 
         public static bool[] ReadContextState(string classesRoot = "Software\\Classes")
@@ -287,16 +340,22 @@ namespace ArcFlow.Core.Shell
                 if (!name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) name += ".lnk";
                 var link = Path.Combine(folder, name);
                 var enabled = i < selected.Length && selected[i];
-                if (!enabled)
-                {
-                    if (File.Exists(link)) File.Delete(link);
-                    continue;
-                }
+                if (!enabled && !File.Exists(link)) continue;
                 var exe = Items[i].Executable(appDir);
                 var args = Items[i].Arguments;
                 var shell = Activator.CreateInstance(shellType);
                 var shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { link });
                 var scType = shortcut.GetType();
+                if (File.Exists(link))
+                {
+                    var target = scType.InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null) as string;
+                    if (!string.Equals(target, exe, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!enabled) continue;
+                        throw new IOException("发送到快捷方式属于其他程序，已保留：" + link);
+                    }
+                    if (!enabled) { File.Delete(link); continue; }
+                }
                 scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { exe });
                 scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, shortcut, new object[] { args ?? "" });
                 scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
@@ -317,18 +376,21 @@ namespace ArcFlow.Core.Shell
         {
             try
             {
-                var path = "Software\\Classes\\CLSID\\" + ClassicMenuClsid;
-                if (enable)
+                foreach (var clsid in new[] { ClassicMenuClsid, "{51668040-5e31-4023-bbe3-149163bd80f1}" })
                 {
-                    using (var key = Registry.CurrentUser.CreateSubKey(path + "\\InprocServer32"))
+                    var path = "Software\\Classes\\CLSID\\" + clsid + "\\InprocServer32";
+                    using (var existing = Registry.CurrentUser.OpenSubKey(path))
                     {
-                        if (key == null) return false;
-                        key.SetValue("", "", RegistryValueKind.String);
+                        if (existing != null && ((existing.GetValue("") as string) != ""
+                            || existing.SubKeyCount != 0 || existing.ValueCount != 1)) return false;
+                        if (existing == null && !enable) continue;
                     }
-                }
-                else
-                {
-                    Registry.CurrentUser.DeleteSubKeyTree(path, false);
+                    if (enable)
+                    {
+                        using (var key = Registry.CurrentUser.CreateSubKey(path))
+                            key.SetValue("", "", RegistryValueKind.String);
+                    }
+                    else Registry.CurrentUser.DeleteSubKey(path, false);
                 }
                 return true;
             }
