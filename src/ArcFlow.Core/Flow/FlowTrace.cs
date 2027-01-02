@@ -159,7 +159,7 @@ namespace ArcFlow.Core.Flow
         public const string PreviewKind = "preview";
         public const string WatchKind = "watch";
         private static readonly string[] Kinds = { ExtractKind, PreviewKind, WatchKind };
-        // 只保护文件写入本身，不保存任何任务状态。
+        // 同进程读取期间禁止替换，否则 Windows 的读句柄可能阻止最后一次状态写入。
         private static readonly object FileGate = new object();
 
         public static string[] KindList()
@@ -225,7 +225,10 @@ namespace ArcFlow.Core.Flow
 
         public static string ReadPath(string path)
         {
-            try { return TextFile.ReadAuto(path) ?? ""; }
+            try
+            {
+                lock (FileGate) return TextFile.ReadAuto(path) ?? "";
+            }
             catch { return ""; }
         }
 
