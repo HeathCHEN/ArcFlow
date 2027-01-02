@@ -980,20 +980,385 @@ namespace ArcFlow.Tests
                 }
             }, true, path => { collisionRecycled.Add(path); try { if (File.Exists(path)) File.Delete(path); } catch { } },
                 collisionEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
-            Check("watch pipeline nested collision recycles unique restored intermediate",
-                collisionResult.Success && Directory.Exists(Path.Combine(collisionOut, "b.zip"))
-                && File.Exists(Path.Combine(collisionOut, "b.zip", "plain.txt"))
+            Check("watch pipeline nested collision numbers output and cleans intermediate",
+                collisionResult.Success && Directory.Exists(Path.Combine(collisionOut, "b.zip_1"))
+                && File.Exists(Path.Combine(collisionOut, "b.zip_1", "plain.txt"))
+                && !File.Exists(Path.Combine(collisionOut, "b.zip"))
                 && !Directory.Exists(Path.Combine(collisionOut, "b.zip.解压中"))
                 && !File.Exists(Path.Combine(collisionOut, "b_1.zip"))
-                && collisionRecycled.Any(p => p.EndsWith("b_1.zip", StringComparison.OrdinalIgnoreCase)),
+                && collisionRecycled.Any(p => p.EndsWith("b.zip", StringComparison.OrdinalIgnoreCase)),
                 "recycled=" + string.Join("|", collisionRecycled.ToArray())
                 + " files=" + string.Join("|", Directory.GetFileSystemEntries(collisionOut)));
+
+            // Single-stream output naming ignores the temporary .解压中 suffix:
+            // sample.bz2 must decompress to "sample", not back to the source name "sample.bz2".
+            var singleDir = WatchFolder(root, "pipeline-single-stream");
+            var singleSource = Path.Combine(singleDir, "sample.bz2");
+            File.WriteAllBytes(singleSource, new byte[] { 0x42, 0x5A, 0x68, 0x39, 1, 2, 3, 4 });
+            EngineRun singleEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = sample\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "sample.bz2"), "raw-bzip2-content");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var singleResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = singleSource, OutputDir = singleDir, SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, Layout = "smart"
+                }
+            }, true, path => { }, singleEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("watch pipeline single-stream output uses unmarked name",
+                singleResult.Success && File.Exists(Path.Combine(singleDir, "sample"))
+                && !File.Exists(Path.Combine(singleDir, "sample_1.bz2"))
+                && File.Exists(singleSource)
+                && File.ReadAllText(Path.Combine(singleDir, "sample")) == "raw-bzip2-content",
+                "files=" + string.Join("|", Directory.GetFileSystemEntries(singleDir).Select(Path.GetFileName))
+                + " errors=" + string.Join("|", singleResult.Errors.Select(e => e.Message)));
+
+            // Publishing must treat the marked source's original name as occupied, so an
+            // extracted item with the same name gets numbered instead of replacing the source.
+            var reserveDir = WatchFolder(root, "pipeline-reserve-origin");
+            var reserveSource = Path.Combine(reserveDir, "outer.zip");
+            var reserveOriginal = MinimalZipBytes();
+            File.WriteAllBytes(reserveSource, reserveOriginal);
+            EngineRun reserveEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = outer.zip\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "outer.zip"), "inner-product");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var reserveResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = reserveSource, OutputDir = reserveDir, SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, Layout = "smart"
+                }
+            }, true, path => { }, reserveEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("watch pipeline collision numbering reserves marked source name",
+                reserveResult.Success && File.Exists(reserveSource)
+                && File.ReadAllBytes(reserveSource).SequenceEqual(reserveOriginal)
+                && File.Exists(Path.Combine(reserveDir, "outer_1.zip"))
+                && File.ReadAllText(Path.Combine(reserveDir, "outer_1.zip")) == "inner-product"
+                && !File.Exists(Path.Combine(reserveDir, "outer_1.zip.解压中")),
+                "files=" + string.Join("|", Directory.GetFileSystemEntries(reserveDir).Select(Path.GetFileName))
+                + " outputs=" + string.Join("|", reserveResult.Outputs.Select(Path.GetFileName))
+                + " errors=" + string.Join("|", reserveResult.Errors.Select(e => e.Message)));
+
+            // A nested restored collision target that survives a failing task is cleaned up
+            // instead of remaining as an untracked sibling archive for the next scan.
+            var leakDir = WatchFolder(root, "pipeline-restored-leak");
+            var leakSource = Path.Combine(leakDir, "outer.zip");
+            File.WriteAllBytes(leakSource, MinimalZipBytes());
+            var leakRecycled = new List<string>();
+            EngineRun leakEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = b.zip\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    if (args.Contains("outer.zip"))
+                    {
+                        File.WriteAllBytes(Path.Combine(dir, "b.zip"), MinimalZipBytes());
+                        return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                    }
+                    // Simulate an external file occupying the nested original while it is marked.
+                    File.WriteAllText(Path.Combine(leakDir, "b.zip"), "external-occupier");
+                    File.WriteAllText(Path.Combine(dir, "blocked.txt"), "x");
+                    return new SevenZipRunResult { Started = true, ExitCode = 2, Diagnostics = "ERROR: Wrong password?" };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var leakResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = leakSource, OutputDir = leakDir, SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, Nesting = true, NestingMuilt = true,
+                    DeleteIntermediate = true, Layout = "smart"
+                }
+            }, true, path => { leakRecycled.Add(path); try { if (File.Exists(path)) File.Delete(path); } catch { } },
+                leakEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("watch pipeline cleans nested restored collision target on failure",
+                !leakResult.Success && File.Exists(Path.Combine(leakDir, "b.zip"))
+                && File.ReadAllText(Path.Combine(leakDir, "b.zip")) == "external-occupier"
+                && !File.Exists(Path.Combine(leakDir, "b_1.zip"))
+                && !File.Exists(Path.Combine(leakDir, "b.zip.解压中"))
+                && leakRecycled.Any(p => p.EndsWith("b_1.zip", StringComparison.OrdinalIgnoreCase)),
+                "recycled=" + string.Join("|", leakRecycled.ToArray())
+                + " files=" + string.Join("|", Directory.GetFileSystemEntries(leakDir).Select(Path.GetFileName))
+                + " owned=" + string.Join("|", leakResult.WatchOwnedPaths.Select(Path.GetFileName))
+                + " errors=" + string.Join("|", leakResult.Errors.Select(e => e.Message)));
+
+            // Root source restored to a collision sibling must be reported as task-owned so
+            // the watch state can register it, and RememberOutputs rejects roots/ancestors/missing paths.
+            var rootExtDir = WatchFolder(root, "pipeline-root-external");
+            var rootExtSource = Path.Combine(rootExtDir, "orig.zip");
+            File.WriteAllBytes(rootExtSource, MinimalZipBytes());
+            EngineRun rootExtEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = a.txt\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "a.txt"), "ok");
+                    // External recreation of the original name during extraction.
+                    File.WriteAllText(rootExtSource, "external-original");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var rootExtResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = rootExtSource, OutputDir = rootExtDir, SevenZipExe = dummyExe,
+                    WatchMode = true, WatchInProgressMark = true, Layout = "smart"
+                }
+            }, true, path => { }, rootExtEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            var rootSibling = Path.Combine(rootExtDir, "orig_1.zip");
+            Check("watch pipeline root restored sibling is reported as task-owned",
+                File.Exists(rootSibling) && rootExtResult.WatchOwnedPaths.Any(p => OutputCommit.Same(p, rootSibling))
+                && File.ReadAllText(rootExtSource) == "external-original",
+                "owned=" + string.Join("|", rootExtResult.WatchOwnedPaths.Select(Path.GetFileName))
+                + " files=" + string.Join("|", Directory.GetFileSystemEntries(rootExtDir).Select(Path.GetFileName)));
+
+            // RememberOutputs ignores missing paths and watch roots/ancestors, and remembers owned paths.
+            var guardDir = WatchFolder(root, "output-guard");
+            var guardData = WatchFolder(root, "output-guard-data");
+            var guardSource = WatchZip(guardDir, "guard-source.zip");
+            var guardOwned = Path.Combine(guardDir, "owned.txt");
+            File.WriteAllText(guardOwned, "owned");
+            var guardCore = new WatchServiceCore(new ConfigSnapshot("", root, WatchIni(guardDir, "watchAuto=1")), guardData, "",
+                request =>
+                {
+                    var ownedResult = new ExtractionResult { Status = "failed" };
+                    ownedResult.Errors.Add(new ExtractionIssue { Message = "fixture failure" });
+                    ownedResult.WatchOwnedPaths.Add(guardOwned);
+                    ownedResult.WatchOwnedPaths.Add(Path.Combine(guardDir, "missing.txt"));
+                    ownedResult.WatchOwnedPaths.Add(guardDir);
+                    ownedResult.WatchOwnedPaths.Add(root);
+                    return ownedResult;
+                });
+            var guardNow = DateTime.Now;
+            guardCore.ScanOnce(guardNow);
+            guardCore.ScanOnce(guardNow.AddSeconds(4));
+            var guardState = guardCore.LoadState();
+            Check("watch outputs remember owned paths and reject missing/root/ancestor",
+                guardState.Outputs.ContainsKey(WatchStateStore.PathKey(guardOwned))
+                && !guardState.Outputs.ContainsKey(WatchStateStore.PathKey(Path.Combine(guardDir, "missing.txt")))
+                && !guardState.Outputs.ContainsKey(WatchStateStore.PathKey(guardDir))
+                && !guardState.Outputs.ContainsKey(WatchStateStore.PathKey(root)),
+                "outputs=" + string.Join("|", guardState.Outputs.Values.Select(o => Path.GetFileName(o.Path)).ToArray()));
         }
 
         private static void WatchBehaviorEngineTests()
         {
             WatchEngineNestedPending();
             WatchEngineCopyNotificationOrder();
+            WatchEngineMarkedSingleStreamLoop();
+        }
+
+        private static string BuildWatchNestedChain(string root, string z7, int levels, string stageName)
+        {
+            var stage = WatchFolder(root, stageName);
+            File.WriteAllText(Path.Combine(stage, "hello.txt"), "deep-hello");
+            if (RunTool(z7, "a -t7z lvl1.7z hello.txt", stage).ExitCode != 0)
+                throw new InvalidOperationException("failed to build leaf 7z");
+            var current = Path.Combine(stage, "lvl1.7z");
+            for (var i = 2; i <= levels; i++)
+            {
+                var dir = Directory.CreateDirectory(Path.Combine(stage, "l" + i)).FullName;
+                File.Copy(current, Path.Combine(dir, "X.7z"), true);
+                if (RunTool(z7, "a -t7z lvl" + i + ".7z X.7z", dir).ExitCode != 0)
+                    throw new InvalidOperationException("failed to build nested 7z level " + i);
+                current = Path.Combine(dir, "lvl" + i + ".7z");
+            }
+            var wrap = Directory.CreateDirectory(Path.Combine(stage, "wrap")).FullName;
+            File.Copy(current, Path.Combine(wrap, "X.7z"), true);
+            if (RunTool(z7, "a -t7z wrapped.7z X.7z", wrap).ExitCode != 0)
+                throw new InvalidOperationException("failed to build wrapped 7z");
+            return Path.Combine(wrap, "wrapped.7z");
+        }
+
+        private static WatchServiceCore WatchEngineLoopCore(string root, string z7, string watchDir, string dataDir, bool delSource)
+        {
+            var appDir = Directory.CreateDirectory(Path.Combine(root, "app-" + Guid.NewGuid().ToString("N"))).FullName;
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
+            File.WriteAllText(iniPath,
+                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n"
+                + "watchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\n"
+                + "watchInterval=2\r\nwatchStable=3\r\nwatchInProgressMark=1\r\n"
+                + "extractToSameNameFolder=0\r\nextractPrecheck=0\r\n"
+                + "nesting=1\r\nnestingMuilt=1\r\nembeddedAuto=1\r\nmojibakeFix=0\r\n"
+                + "winrarFallback=0\r\nbsdtarFallback=0\r\nautoUpdate=0\r\nresultNotify=0\r\nopenFolderAfter=0\r\ncopyTo=0\r\n"
+                + "delSource=" + (delSource ? "1" : "0") + "\r\ndelWhenHasPass=0\r\ndelIntermediate=1\r\n"
+                + "targetDir=" + watchDir + "\r\n[watchDirs]\r\n1=" + watchDir + "\r\n",
+                new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            Action<string> delete = path =>
+            {
+                try { if (File.Exists(path)) File.Delete(path); else if (Directory.Exists(path)) Directory.Delete(path, true); }
+                catch { }
+            };
+            var core = new WatchServiceCore(config, dataDir, z7, request =>
+                ExtractionService.ExtractBatch(new[] { request }, true, delete, SevenZipRunner.RunEngine, lockName).Single());
+            core.RecycleAction = delete;
+            return core;
+        }
+
+        private static void WatchEngineMarkedSingleStreamLoop()
+        {
+            var z7 = selectedEngine;
+            var tmpRoot = Path.GetDirectoryName(TempPath("watch-single-loop"));
+            var t0 = new DateTime(2026, 1, 2, 0, 0, 0);
+
+            // BZh single-stream outer archive whose nested chain exceeds the depth limit.
+            var deepStage = WatchFolder(tmpRoot, "marked-deep-stage");
+            var wrapped = BuildWatchNestedChain(tmpRoot, z7, 10, "marked-deep-chain");
+            File.Copy(wrapped, Path.Combine(deepStage, "wrapped.7z"), true);
+            if (RunTool(z7, "a -tbzip2 sample.bz2 wrapped.7z", deepStage).ExitCode != 0)
+                throw new InvalidOperationException("failed to build bzip2 fixture");
+            var deepWatch = WatchFolder(tmpRoot, "marked-deep-watch");
+            var deepData = Path.Combine(tmpRoot, "marked-deep-data");
+            File.Copy(Path.Combine(deepStage, "sample.bz2"), Path.Combine(deepWatch, "sample.bz2"));
+            var deepSource = Path.Combine(deepWatch, "sample.bz2");
+            var deepBytes = File.ReadAllBytes(deepSource);
+            var deepCore = WatchEngineLoopCore(tmpRoot, z7, deepWatch, deepData, true);
+            deepCore.ScanOnce(t0);
+            var deepScan = deepCore.ScanOnce(t0.AddSeconds(5));
+            var deepErrors = deepScan.Results.SelectMany(r => r.Errors).Select(e => e.Message).ToArray();
+            var deepFiles = Directory.GetFiles(deepWatch).Select(Path.GetFileName).OrderBy(n => n).ToArray();
+            var deepState = deepCore.LoadState();
+            var deepBytesNow = Directory.GetFiles(deepWatch).Sum(f => new FileInfo(f).Length);
+            var deepSourceUnchanged = File.Exists(deepSource) && File.ReadAllBytes(deepSource).SequenceEqual(deepBytes);
+            var deepResidualsRegistered = deepFiles
+                .Where(n => !string.Equals(n, "sample.bz2", StringComparison.OrdinalIgnoreCase))
+                .All(n => deepState.Outputs.ContainsKey(WatchStateStore.PathKey(Path.Combine(deepWatch, n)))
+                    && deepState.Outputs[WatchStateStore.PathKey(Path.Combine(deepWatch, n))].Sig != "");
+            Check("watch engine marked bzip2 nested failure keeps source and registers residues",
+                deepErrors.Any(m => m.Contains("嵌套层数超过上限"))
+                && deepSourceUnchanged
+                && deepFiles.All(n => !n.EndsWith(".解压中", StringComparison.OrdinalIgnoreCase))
+                && !deepFiles.Any(n => n.StartsWith("sample_", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".bz2", StringComparison.OrdinalIgnoreCase))
+                && deepFiles.Contains("sample", StringComparer.OrdinalIgnoreCase)
+                && deepResidualsRegistered,
+                "files=" + string.Join("|", deepFiles) + " errors=" + string.Join("|", deepErrors)
+                + " outputs=" + string.Join("|", deepState.Outputs.Values.Select(o => Path.GetFileName(o.Path)).ToArray()));
+            var deepCount = deepFiles.Length;
+            var deepLogStarts = File.ReadAllText(deepCore.Store.LogPath).Split(new[] { "开始自动解压:" }, StringSplitOptions.None).Length - 1;
+            var deepStable = true;
+            foreach (var offset in new[] { 9, 13, 17 })
+            {
+                var extra = deepCore.ScanOnce(t0.AddSeconds(offset));
+                if (extra.Processed.Count + extra.Failed.Count + extra.Pending.Count != 0) deepStable = false;
+            }
+            // Simulate watcher restart with the persisted state.
+            var restarted = WatchEngineLoopCore(tmpRoot, z7, deepWatch, deepData, true);
+            foreach (var offset in new[] { 21, 25 })
+            {
+                var extra = restarted.ScanOnce(t0.AddSeconds(offset));
+                if (extra.Processed.Count + extra.Failed.Count + extra.Pending.Count != 0) deepStable = false;
+            }
+            Check("watch engine marked bzip2 failure does not multiply across scans and restart",
+                deepStable && deepLogStarts == 1
+                && Directory.GetFiles(deepWatch).Length == deepCount
+                && Directory.GetFiles(deepWatch).Sum(f => new FileInfo(f).Length) == deepBytesNow
+                && restarted.LoadState().Items.Count == 1,
+                "count=" + deepCount + " starts=" + deepLogStarts
+                + " files=" + string.Join("|", Directory.GetFiles(deepWatch).Select(Path.GetFileName).ToArray()));
+
+            // 7z content disguised as .bz2 follows the same nested chain without multiplying the source.
+            var disguisedWatch = WatchFolder(tmpRoot, "marked-disguised-watch");
+            var disguisedData = Path.Combine(tmpRoot, "marked-disguised-data");
+            File.Copy(wrapped, Path.Combine(disguisedWatch, "disguised.bz2"), true);
+            var disguisedSource = Path.Combine(disguisedWatch, "disguised.bz2");
+            var disguisedBytes = File.ReadAllBytes(disguisedSource);
+            var disguisedCore = WatchEngineLoopCore(tmpRoot, z7, disguisedWatch, disguisedData, true);
+            disguisedCore.ScanOnce(t0);
+            var disguisedScan = disguisedCore.ScanOnce(t0.AddSeconds(5));
+            var disguisedFiles = Directory.GetFiles(disguisedWatch).Select(Path.GetFileName).OrderBy(n => n).ToArray();
+            var disguisedState = disguisedCore.LoadState();
+            Check("watch engine disguised bz2 nested failure registers residues and keeps source",
+                disguisedScan.Results.SelectMany(r => r.Errors).Any(e => e.Message.Contains("嵌套层数超过上限"))
+                && File.Exists(disguisedSource) && File.ReadAllBytes(disguisedSource).SequenceEqual(disguisedBytes)
+                && disguisedFiles.All(n => !n.EndsWith(".解压中", StringComparison.OrdinalIgnoreCase))
+                && !disguisedFiles.Any(n => n.StartsWith("disguised_", StringComparison.OrdinalIgnoreCase))
+                && disguisedFiles.Where(n => !string.Equals(n, "disguised.bz2", StringComparison.OrdinalIgnoreCase))
+                    .All(n => disguisedState.Outputs.ContainsKey(WatchStateStore.PathKey(Path.Combine(disguisedWatch, n)))),
+                "files=" + string.Join("|", disguisedFiles));
+            var disguisedCount = disguisedFiles.Length;
+            var disguisedLogStarts = File.ReadAllText(disguisedCore.Store.LogPath).Split(new[] { "开始自动解压:" }, StringSplitOptions.None).Length - 1;
+            var disguisedStable = true;
+            foreach (var offset in new[] { 9, 13 })
+            {
+                var extra = disguisedCore.ScanOnce(t0.AddSeconds(offset));
+                if (extra.Processed.Count + extra.Failed.Count + extra.Pending.Count != 0) disguisedStable = false;
+            }
+            var disguisedRestart = WatchEngineLoopCore(tmpRoot, z7, disguisedWatch, disguisedData, true);
+            var disguisedRestartScan = disguisedRestart.ScanOnce(t0.AddSeconds(17));
+            Check("watch engine disguised bz2 does not redispatch after restart",
+                disguisedStable && disguisedLogStarts == 1
+                && disguisedRestartScan.Processed.Count + disguisedRestartScan.Failed.Count == 0
+                && Directory.GetFiles(disguisedWatch).Length == disguisedCount,
+                "count=" + disguisedCount + " starts=" + disguisedLogStarts);
+
+            // Nested same-name collision on success cleans intermediates and leaves the source intact.
+            var okStage = WatchFolder(tmpRoot, "marked-ok-stage");
+            var okWrapped = BuildWatchNestedChain(tmpRoot, z7, 3, "marked-ok-chain");
+            File.Copy(okWrapped, Path.Combine(okStage, "wrapped.7z"), true);
+            if (RunTool(z7, "a -tbzip2 ok.bz2 wrapped.7z", okStage).ExitCode != 0)
+                throw new InvalidOperationException("failed to build ok bzip2 fixture");
+            var okWatch = WatchFolder(tmpRoot, "marked-ok-watch");
+            var okData = Path.Combine(tmpRoot, "marked-ok-data");
+            File.Copy(Path.Combine(okStage, "ok.bz2"), Path.Combine(okWatch, "ok.bz2"));
+            var okCore = WatchEngineLoopCore(tmpRoot, z7, okWatch, okData, false);
+            okCore.ScanOnce(t0);
+            var okScan = okCore.ScanOnce(t0.AddSeconds(5));
+            var okFiles = Directory.GetFiles(okWatch).Select(Path.GetFileName).OrderBy(n => n).ToArray();
+            Check("watch engine nested same-name success leaves only source and final output",
+                okScan.Processed.Contains(Path.Combine(okWatch, "ok.bz2"))
+                && okFiles.Length == 2
+                && okFiles.Contains("ok.bz2") && okFiles.Contains("hello.txt")
+                && !okFiles.Any(n => n.EndsWith(".解压中", StringComparison.OrdinalIgnoreCase))
+                && okCore.LoadState().Outputs.ContainsKey(WatchStateStore.PathKey(Path.Combine(okWatch, "hello.txt"))),
+                "files=" + string.Join("|", okFiles) + " processed=" + string.Join("|", okScan.Processed.ToArray())
+                + " errors=" + string.Join("|", okScan.Results.SelectMany(r => r.Errors).Select(e => e.Message).ToArray()));
+            var okExtra1 = okCore.ScanOnce(t0.AddSeconds(9));
+            var okExtra2 = okCore.ScanOnce(t0.AddSeconds(13));
+            var okRestart = WatchEngineLoopCore(tmpRoot, z7, okWatch, okData, false);
+            var okRestartScan = okRestart.ScanOnce(t0.AddSeconds(17));
+            Check("watch engine nested same-name success is not redispatched",
+                okExtra1.Processed.Count + okExtra1.Failed.Count == 0
+                && okExtra2.Processed.Count + okExtra2.Failed.Count == 0
+                && okRestartScan.Processed.Count + okRestartScan.Failed.Count == 0
+                && Directory.GetFiles(okWatch).Length == 2,
+                "files=" + string.Join("|", Directory.GetFiles(okWatch).Select(Path.GetFileName).ToArray()));
         }
 
         private static WatchServiceCore IsolatedWatchEngine(ConfigSnapshot config, string dataDir, string engine)

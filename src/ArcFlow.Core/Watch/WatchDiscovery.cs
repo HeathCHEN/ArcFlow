@@ -323,8 +323,18 @@ namespace ArcFlow.Core.Watch
         private void RememberOutput(WatchStateFile state, string path, string time)
         {
             if (string.IsNullOrEmpty(path)) return;
-            var key = WatchStateStore.PathKey(path);
-            var output = new WatchStateOutput { Path = path, Time = time };
+            if (!File.Exists(path) && !Directory.Exists(path)) return;
+            var normalized = WatchStateStore.NormalizePath(path);
+            if (normalized == "") return;
+            var key = WatchStateStore.PathKey(normalized);
+            // Never remember a watched folder root or one of its ancestors as an output:
+            // that would hide every later download in the folder.
+            foreach (var dir in WatchDirs)
+            {
+                var root = WatchStateStore.PathKey(dir);
+                if (root != "" && WatchStateStore.PathIsUnder(root, key)) return;
+            }
+            var output = new WatchStateOutput { Path = normalized, Time = time };
             unsaved = state;
             state.Outputs[key] = output;
             try
@@ -343,8 +353,10 @@ namespace ArcFlow.Core.Watch
 
         private void RememberOutputs(WatchStateFile state, ExtractionResult result, string time)
         {
+            if (result == null) return;
             var paths = new HashSet<string>(result.LocalOutputs, StringComparer.OrdinalIgnoreCase);
             paths.UnionWith(result.Outputs);
+            paths.UnionWith(result.WatchOwnedPaths);
             foreach (var copy in result.Copies) { paths.Add(copy.Source); paths.Add(copy.Path); }
             foreach (var path in paths) RememberOutput(state, path, time);
         }
@@ -415,9 +427,8 @@ namespace ArcFlow.Core.Watch
             }
             Store.Log("恢复遗留 .解压中 文件: " + marked + " -> " + target);
             WatchStateStore.ShellNotifyRenamed(marked, target);
-            var changed = false;
-            if (ForgetPathState(state, WatchStateStore.PathKey(marked))) changed = true;
-            if (ForgetPathState(state, WatchStateStore.PathKey(target))) changed = true;
+            ForgetPathState(state, WatchStateStore.PathKey(marked));
+            ForgetPathState(state, WatchStateStore.PathKey(target));
             unsaved = state;
             result.Recovered.Add(target);
             return true;

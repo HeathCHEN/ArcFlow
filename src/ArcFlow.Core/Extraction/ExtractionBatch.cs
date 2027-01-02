@@ -232,6 +232,11 @@ namespace ArcFlow.Core.Extraction
             {
                 foreach (var ctx in batch) ctx.AddFailure(ctx.Request.SourcePath, ex.Message);
             }
+            foreach (var ctx in batch)
+            {
+                try { ExtractionService.RestoreWatchActiveMark(ctx); } catch { }
+                try { ExtractionService.CleanupWatchNestedPaths(ctx); } catch { }
+            }
             foreach (var ctx in batch) ctx.Finish();
             return batch.Select(c => c.Result).ToList();
         }

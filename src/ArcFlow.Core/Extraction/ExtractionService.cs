@@ -152,6 +152,11 @@ namespace ArcFlow.Core.Extraction
         public string Status = "failed";
         public List<string> Outputs = new List<string>();
         public List<string> LocalOutputs = new List<string>();
+        // Watch integration: paths left in watched folders that belong to this task but
+        // are not user-facing products (for example a restored .解压中 collision sibling).
+        // They must be remembered as output roots so the next scan never treats them as
+        // a new download, even when the task failed or only partially committed.
+        public List<string> WatchOwnedPaths = new List<string>();
         public List<ExtractionIssue> Errors = new List<ExtractionIssue>();
         public List<CopyRecord> Copies = new List<CopyRecord>();
         public List<string> Steps = new List<string>();
@@ -182,6 +187,8 @@ namespace ArcFlow.Core.Extraction
         internal override bool ProgressEmpty { get { return EmptySuccess; } }
 
         public string Archive = "";
+        internal string WatchOriginalPath = "";
+        internal string WatchRestoredPath = "";
         public string TmpDir = "";
         public string TmpRoot = "";
         public string DisplayPath = "";
@@ -237,6 +244,8 @@ namespace ArcFlow.Core.Extraction
         internal Action<string> Recycle = ExtractionService.Recycle;
         internal bool AllowRecycle = true;
         internal readonly List<FileStamp> Intermediate = new List<FileStamp>();
+        internal readonly List<string> WatchNestedPaths = new List<string>();
+        internal readonly HashSet<string> WatchSourceOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         internal readonly List<FileStamp> Copied = new List<FileStamp>();
         internal readonly List<FileStamp> Products = new List<FileStamp>();
         internal readonly List<string> Rules = new List<string>();
@@ -427,6 +436,9 @@ namespace ArcFlow.Core.Extraction
         {
             Result.LocalOutputs.RemoveAll(p => !OutputCommit.Exists(p));
             Result.Outputs.RemoveAll(p => !OutputCommit.Exists(p));
+            Result.WatchOwnedPaths = Result.WatchOwnedPaths
+                .Where(p => !string.IsNullOrEmpty(p) && OutputCommit.Exists(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             Result.Copies.RemoveAll(r => !OutputCommit.Exists(r.Path));
             foreach (var local in Result.LocalOutputs)
                 if (!Result.Copies.Any(c => OutputCommit.Same(c.Source, local)) && !Result.Outputs.Contains(local)) Result.Outputs.Add(local);
@@ -648,6 +660,19 @@ namespace ArcFlow.Core.Extraction
 
         public string CreateNumberedFolder(string basePath)
         {
+            if (Request.WatchMode && Request.WatchInProgressMark && WatchSourceOrigins.Count > 0)
+            {
+                var full = Path.GetFullPath(basePath).TrimEnd('\\');
+                if (WatchSourceOrigins.Contains(full))
+                {
+                    for (var i = 1; i <= OutputCommit.Limit; i++)
+                    {
+                        var candidate = OutputCommit.Name(basePath, true, i);
+                        if (!OutputCommit.Exists(candidate) && !WatchSourceOrigins.Contains(Path.GetFullPath(candidate).TrimEnd('\\')))
+                            return OutputCommit.Reserve(candidate, false);
+                    }
+                }
+            }
             return OutputCommit.Reserve(basePath, true);
         }
 
@@ -671,6 +696,8 @@ namespace ArcFlow.Core.Extraction
 
         internal string Publish(ExtractionFrameContext frame, string source, string destination)
         {
+            if (Request.WatchMode && Request.WatchInProgressMark && WatchSourceOrigins.Count > 0)
+                destination = AvoidWatchSourceCollision(destination, Directory.Exists(source));
             MoveOutcome result;
             try { result = OutputCommit.Move(source, destination, IsCancelled, frame.Written); }
             catch (PublishedCopyException ex)
@@ -687,6 +714,20 @@ namespace ArcFlow.Core.Extraction
             AddOutput(result.Destination);
             AddStep("移动: " + result.Destination);
             return result.Destination;
+        }
+
+        private string AvoidWatchSourceCollision(string destination, bool directory)
+        {
+            var full = Path.GetFullPath(destination).TrimEnd('\\');
+            if (!WatchSourceOrigins.Contains(full)) return destination;
+            for (var i = 1; i <= OutputCommit.Limit; i++)
+            {
+                var candidate = OutputCommit.Name(destination, directory, i);
+                if (!OutputCommit.Exists(candidate)
+                    && !WatchSourceOrigins.Contains(Path.GetFullPath(candidate).TrimEnd('\\')))
+                    return candidate;
+            }
+            return destination;
         }
 
         public List<string> MoveDirectOutputs(string frameArchive, string tempFolder, string targetDir)
@@ -1149,6 +1190,10 @@ namespace ArcFlow.Core.Extraction
             var original = frame.Archive ?? "";
             if (original == "" || WatchStateStore.IsInProgressPath(original)) return;
             if (!File.Exists(original) || Directory.Exists(original)) return;
+            if (frame.IsNested)
+            {
+                try { ctx.WatchNestedPaths.Add(Path.GetFullPath(original)); } catch { }
+            }
             var marked = original + WatchStateStore.InProgressSuffix();
             if (File.Exists(marked) || Directory.Exists(marked))
             {
@@ -1167,6 +1212,13 @@ namespace ArcFlow.Core.Extraction
             ctx.ActiveWatchMark = new WatchLayerMark { Original = original, Marked = marked, Frame = frame };
             frame.Archive = marked;
             frame.Input = marked;
+            frame.WatchOriginalPath = original;
+            frame.WatchRestoredPath = "";
+            ctx.WatchSourceOrigins.Add(Path.GetFullPath(original).TrimEnd('\\'));
+            if (frame.IsNested)
+            {
+                try { ctx.WatchNestedPaths.Add(Path.GetFullPath(marked)); } catch { }
+            }
         }
 
         private static void WatchLayerUp(ExtractionTaskContext ctx, ExtractionFrameContext frame)
@@ -1201,6 +1253,7 @@ namespace ArcFlow.Core.Extraction
             var frame = active.Frame;
             if (frame != null)
             {
+                frame.WatchRestoredPath = target;
                 if (frame.Archive == marked) frame.Archive = target;
                 if (frame.Input == marked) frame.Input = target;
                 if (frame.Group != null)
@@ -1209,10 +1262,139 @@ namespace ArcFlow.Core.Extraction
                         if (string.Equals(member.Path, original, StringComparison.OrdinalIgnoreCase))
                             member.Path = target;
                 }
+                if (frame.IsNested)
+                {
+                    ctx.WatchNestedPaths.Add(Path.GetFullPath(target));
+                }
+                else if (!OutputCommit.Same(target, original))
+                {
+                    // Top-level source bytes were preserved at a collision sibling. Keep
+                    // the user's file, but mark it task-owned so it cannot enter a retry loop.
+                    if (!ctx.Result.WatchOwnedPaths.Any(p => OutputCommit.Same(p, target)))
+                        ctx.Result.WatchOwnedPaths.Add(Path.GetFullPath(target));
+                }
             }
             foreach (var stamp in ctx.Intermediate)
                 if (string.Equals(stamp.Path, original, StringComparison.OrdinalIgnoreCase))
                     stamp.Path = target;
+        }
+
+        // Watch-layer marking changes the on-disk archive name to "<name>.解压中". 7-Zip
+        // derives single-stream output names from the archive file name, so a marked
+        // sample.bz2 would decompress to "sample.bz2" instead of the unmarked "sample".
+        // Restore the unmarked single-stream output name inside the temp folder before
+        // layout runs; container archives keep their entry names untouched.
+        private static void NormalizeMarkedSingleStreamOutput(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            if (!ctx.Request.WatchMode || frame == null || string.IsNullOrEmpty(frame.WatchOriginalPath)) return;
+            var originalName = Path.GetFileName(frame.WatchOriginalPath);
+            if (string.IsNullOrEmpty(originalName)) return;
+            var expected = SingleStreamOutputName(originalName, frame.DetectedFormat);
+            if (string.IsNullOrEmpty(expected)
+                || string.Equals(expected, originalName, StringComparison.OrdinalIgnoreCase)) return;
+            string[] entries;
+            try
+            {
+                if (!Directory.Exists(frame.TmpDir)) return;
+                entries = Directory.GetFileSystemEntries(frame.TmpDir);
+            }
+            catch { return; }
+            if (entries.Length != 1 || Directory.Exists(entries[0])) return;
+            if (!string.Equals(Path.GetFileName(entries[0]), originalName, StringComparison.OrdinalIgnoreCase)) return;
+            var destination = Path.Combine(frame.TmpDir, expected);
+            if (OutputCommit.Exists(destination)) return;
+            try
+            {
+                File.Move(entries[0], destination);
+                ctx.AddStep("单流输出按原文件名命名: " + originalName + " -> " + expected);
+            }
+            catch (Exception ex)
+            {
+                ctx.AddStep("单流输出改名失败: " + originalName + " -> " + expected + " / " + ex.Message);
+            }
+        }
+
+        private static bool IsSingleStreamFormat(string format)
+        {
+            switch ((format ?? "").ToLowerInvariant())
+            {
+                case "bzip2": case "gzip": case "xz": case "zstd":
+                case "lz4": case "lz5": case "brotli":
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsSingleStreamExtension(string ext)
+        {
+            switch ((ext ?? "").ToLowerInvariant())
+            {
+                case "bz2": case "bzip2": case "gz": case "gzip": case "xz": case "zst": case "zstd":
+                case "lzma": case "lz4": case "lz5": case "br": case "brotli":
+                    return true;
+            }
+            return false;
+        }
+
+        private static string SingleStreamOutputName(string originalName, string format)
+        {
+            var ext = Path.GetExtension(originalName).TrimStart('.').ToLowerInvariant();
+            var single = IsSingleStreamFormat(format);
+            if (!single && !string.IsNullOrEmpty(format) && format != "") return "";
+            if (!single && !IsSingleStreamExtension(ext)) return "";
+            var m = Regex.Match(originalName, @"(?i)^(.*)\.tar\.(gz|bz2|xz|zst|lzma|lz4|lz5|br|brotli)$");
+            if (m.Success) return m.Groups[1].Value + ".tar";
+            m = Regex.Match(originalName, @"(?i)^(.*)\.(tgz|tbz2?|tb2|txz|tzst|tz2|tlz4?|tlz5?)$");
+            if (m.Success) return m.Groups[1].Value + ".tar";
+            if (IsSingleStreamExtension(ext)) return Path.GetFileNameWithoutExtension(originalName);
+            return "";
+        }
+
+        internal static void CleanupWatchNestedPaths(ExtractionTaskContext ctx)
+        {
+            if (ctx == null || ctx.Request == null || !ctx.Request.WatchMode || !ctx.Request.WatchInProgressMark) return;
+            if (ctx.WatchNestedPaths.Count == 0) return;
+            var keep = new List<string>();
+            Action<string> addKeep = p =>
+            {
+                if (string.IsNullOrEmpty(p)) return;
+                try { keep.Add(Path.GetFullPath(p).TrimEnd('\\')); } catch { }
+            };
+            if (ctx.Root != null) foreach (var m in ctx.Root.Members) addKeep(m.Path);
+            addKeep(ctx.Request.SourcePath);
+            foreach (var p in ctx.Result.Outputs) addKeep(p);
+            foreach (var p in ctx.Result.LocalOutputs) addKeep(p);
+            foreach (var copy in ctx.Result.Copies) { addKeep(copy.Source); addKeep(copy.Path); }
+            foreach (var pending in ctx.Result.PendingVolumes)
+                if (pending != null && !string.IsNullOrEmpty(pending.First)) addKeep(pending.First);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in ctx.WatchNestedPaths)
+            {
+                if (string.IsNullOrEmpty(raw)) continue;
+                string path;
+                try { path = Path.GetFullPath(raw).TrimEnd('\\'); } catch { continue; }
+                if (!seen.Add(path)) continue;
+                if (keep.Any(k => string.Equals(k, path, StringComparison.OrdinalIgnoreCase)
+                    || k.StartsWith(path + "\\", StringComparison.OrdinalIgnoreCase)
+                    || path.StartsWith(k + "\\", StringComparison.OrdinalIgnoreCase))) continue;
+                if (!File.Exists(path) && !Directory.Exists(path)) continue;
+                try
+                {
+                    if (ctx.AllowRecycle) ctx.Recycle(path);
+                    else if (Directory.Exists(path)) Directory.Delete(path, true);
+                    else File.Delete(path);
+                    ctx.AddStep("清理嵌套中间产物: " + path);
+                }
+                catch (Exception ex)
+                {
+                    ctx.AddStep("清理嵌套中间产物失败: " + path + " / " + ex.Message);
+                }
+                if (File.Exists(path) || Directory.Exists(path))
+                {
+                    if (!ctx.Result.WatchOwnedPaths.Any(p => OutputCommit.Same(p, path)))
+                        ctx.Result.WatchOwnedPaths.Add(path);
+                }
+            }
         }
 
         private static void ArchiveScanDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
@@ -1780,6 +1962,7 @@ namespace ArcFlow.Core.Extraction
                 ctx.FailFrame(frame, "压缩包包含链接或硬链接条目，已拒绝（防止写出暂存区外）");
                 return;
             }
+            NormalizeMarkedSingleStreamOutput(ctx, frame);
             frame.ExtractSucceeded = true;
             frame.ExtractedPassword = password;
             ctx.AddStep("[0] 解压 <--> " + frame.DisplayPath);
@@ -1861,7 +2044,8 @@ namespace ArcFlow.Core.Extraction
                     });
                 }
             }
-            if (!ctx.Request.DeleteIntermediate || !frame.Placed || frame.Stop || ctx.Result.Errors.Count != 0) return;
+            var watchNested = ctx.Request.WatchMode && ctx.Request.WatchInProgressMark;
+            if ((!ctx.Request.DeleteIntermediate && !watchNested) || !frame.Placed || frame.Stop || ctx.Result.Errors.Count != 0) return;
             if (!frame.Group.SafeToRecycle) { ctx.Skip(frame.Archive, "无法确认分卷完整性，保留中间包"); return; }
             ctx.Intermediate.AddRange(frame.Group.Members);
         }

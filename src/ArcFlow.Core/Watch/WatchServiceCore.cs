@@ -1149,6 +1149,7 @@ namespace ArcFlow.Core.Watch
             var time = now.ToString("yyyy-MM-dd HH:mm:ss");
             RememberOutputs(state, extracted, time);
             unsaved = state;
+            if (unsaved != null) Flush();
             // 嵌套解出的缺卷组交给待补分卷状态机；外层任务照常结束。
             if (extracted.PendingVolumes != null)
             {
@@ -1171,6 +1172,7 @@ namespace ArcFlow.Core.Watch
                 ? PreferExisting(extracted.LocalOutputs, extracted.Copies.Select(c => c.Path), extracted.Outputs)
                 : "";
             Record(state, first, sig, now, outcome.Status, outcome.Label, outcome.Reason, output, chainText);
+            if (unsaved != null) Flush();
             if (outcome.Ok)
             {
                 var doneReason = outcome.Reason;
