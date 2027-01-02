@@ -600,8 +600,10 @@ namespace ArcFlow.Tests
                     host = new PreviewStandaloneHost(new[] { nestedZip }, config, 0,
                         action => action(), fields => { lock (messages) messages.Add(fields); });
                     host.SelectArchive(1);
+                    // A previous host can still publish its asynchronous close to the shared trace.
                     Check("preview live flow waits for load state",
-                        SpinWait.SpinUntil(() => FlowTraceStore.Read(FlowTraceStore.PreviewKind).Contains("state=done"), 12000));
+                        SpinWait.SpinUntil(() => PreviewHasMessage(messages, m => m[0] == "tree")
+                            && FlowTraceStore.Read(FlowTraceStore.PreviewKind).Contains("state=done"), 12000));
                     var doc = FlowTrace.Parse(FlowTraceStore.Read(FlowTraceStore.PreviewKind));
                     Check("preview live flow header and meta",
                         doc.Title == FlowTrace.PreviewTitle && doc.State == "done"
@@ -645,7 +647,8 @@ namespace ArcFlow.Tests
                         action => action(), fields => { lock (offMessages) offMessages.Add(fields); });
                     offHost.SelectArchive(1);
                     Check("preview live flow auto probe off completes",
-                        SpinWait.SpinUntil(() => FlowTraceStore.Read(FlowTraceStore.PreviewKind).Contains("state=done"), 12000));
+                        SpinWait.SpinUntil(() => PreviewHasMessage(offMessages, m => m[0] == "tree")
+                            && FlowTraceStore.Read(FlowTraceStore.PreviewKind).Contains("state=done"), 12000));
                     var offDoc = FlowTrace.Parse(FlowTraceStore.Read(FlowTraceStore.PreviewKind));
                     Check("preview live flow auto probe off skips probe steps",
                         offDoc.Meta.Contains("自动探测已关闭")
