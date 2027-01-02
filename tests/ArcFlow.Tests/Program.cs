@@ -2170,7 +2170,7 @@ namespace ArcFlow.Tests
                 + "[watchDirs]\r\n1=" + wd + "\r\n",
                 new UTF8Encoding(false));
             var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
-            var service = new WatchServiceCore(config, dataDir, z7);
+            var service = IsolatedWatchEngine(config, dataDir, z7);
             var notices = new List<WatchNotification>();
             service.Notification += notices.Add;
             var sample = Path.Combine(wd, "sample.zip");

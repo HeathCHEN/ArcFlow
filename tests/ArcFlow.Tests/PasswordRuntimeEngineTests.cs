@@ -318,11 +318,7 @@ namespace ArcFlow.Tests
                     var sample = Path.Combine(watchDir, "secret-aes.zip");
                     File.Copy(Path.Combine(fx, "secret-aes.zip"), sample);
                     var dataDir = Path.Combine(root, "watch-data");
-                    // 使用独立的提取锁名，避免并行测试工作区共享 Local\ArcFlow.Extraction 造成 Busy 跳过。
-                    Func<ExtractionRequest, ExtractionResult> isolatedExtract = request =>
-                        ExtractionService.ExtractBatch(new[] { request }, true, ExtractionService.Recycle,
-                            SevenZipRunner.RunEngine, "Local\\ArcFlow.PasswordRuntimeTests")[0];
-                    var service = new WatchServiceCore(snapshot, dataDir, z7, isolatedExtract);
+                    var service = IsolatedWatchEngine(snapshot, dataDir, z7);
                     var t0 = new DateTime(2026, 1, 1, 0, 0, 0);
                     service.ScanOnce(t0);
                     var scan = service.ScanOnce(t0.AddSeconds(4));

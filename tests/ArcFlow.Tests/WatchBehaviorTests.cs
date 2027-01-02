@@ -996,6 +996,16 @@ namespace ArcFlow.Tests
             WatchEngineCopyNotificationOrder();
         }
 
+        private static WatchServiceCore IsolatedWatchEngine(ConfigSnapshot config, string dataDir, string engine)
+        {
+            // Non-blocking watch scans must not compete with a deployed app or a parallel test suite.
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            return new WatchServiceCore(config, dataDir, engine, request =>
+                ExtractionService.ExtractBatch(new[] { request }, true,
+                    path => { throw new InvalidOperationException("Unexpected recycle in watch fixture"); },
+                    SevenZipRunner.RunEngine, lockName).Single());
+        }
+
         private static void WatchEngineNestedPending()
         {
             var z7 = selectedEngine;
@@ -1022,7 +1032,7 @@ namespace ArcFlow.Tests
                     input.CopyTo(stream);
             }
             File.Copy(outer, Path.Combine(wd, "outer.zip"));
-            var service = new WatchServiceCore(config, dataDir, z7);
+            var service = IsolatedWatchEngine(config, dataDir, z7);
             service.RecycleAction = path => { try { if (File.Exists(path)) File.Delete(path); } catch { } };
             var notices = new List<WatchNotification>();
             service.Notification += notices.Add;
@@ -1067,7 +1077,7 @@ namespace ArcFlow.Tests
                 new UTF8Encoding(false));
             var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
             File.Copy(Path.Combine(fx, "sample.zip"), Path.Combine(wd, "sample.zip"));
-            var service = new WatchServiceCore(config, dataDir, z7);
+            var service = IsolatedWatchEngine(config, dataDir, z7);
             var notices = new List<WatchNotification>();
             service.Notification += notices.Add;
             var t0 = DateTime.Now;
