@@ -8,6 +8,7 @@ using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Pipeline;
 
 namespace ArcFlow.Cli
 {
@@ -28,12 +29,18 @@ namespace ArcFlow.Cli
             for (int i = 0; i < requests.Count; i++)
             {
                 var index = i;
+                requests[i].ReportTransfers = true;
                 requests[i].Progress += progress => dispatcher.BeginInvoke(DispatcherPriority.Background,
                     new Action(() => window.Apply(index, progress)));
             }
         }
 
         public bool IsCancelled() { return cancelled; }
+
+        public void ReportCopy(PipelineProgress progress)
+        {
+            dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => window.ApplyCopy(progress)));
+        }
 
         private void Cancel()
         {
@@ -82,6 +89,11 @@ namespace ArcFlow.Cli
         public string PromptPassword(PasswordPromptRequest request)
         {
             return Prompt(() => InteractionWindow.Password(window, request));
+        }
+
+        public bool ConfirmExisting(string archive, int count)
+        {
+            return Prompt(() => InteractionWindow.ConfirmExtraction(window, archive, count, null));
         }
 
         public VaultCredential UnlockVault(VaultUnlockRequest request)

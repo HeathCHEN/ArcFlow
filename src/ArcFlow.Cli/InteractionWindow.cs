@@ -168,6 +168,28 @@ namespace ArcFlow.Cli
             }
         }
 
+        internal static bool ConfirmExtraction(Window owner, string archive, int count, Action showExisting)
+        {
+            var window = new InteractionWindow(UiText.T(count > 0 ? "ArcFlow - 确认再次解压" : "ArcFlow - 已有解压任务"), 560, owner);
+            window.AddButton("取消", false, () => window.DialogResult = false).IsCancel = true;
+            window.AddButton("继续解压", true, () => window.DialogResult = true);
+            if (showExisting != null)
+                window.AddButton("查看当前窗口", false, () => { showExisting(); window.DialogResult = false; });
+            var stack = new StackPanel();
+            var name = window.LabelText(Path.GetFileName(archive), 16);
+            name.FontWeight = FontWeights.SemiBold;
+            name.ToolTip = archive;
+            stack.Children.Add(name);
+            var description = window.LabelText(count > 0
+                ? UiText.Format("目标位置已有 {1} 项同名产物，此压缩包可能已解压过。是否继续解压？同名产物将自动编号，不会覆盖已有文件。", count)
+                : UiText.T("此文件已有解压任务或结果窗口。是否继续解压？如任务仍在运行，将等待它结束。"), 14);
+            description.Margin = new Thickness(0, 10, 0, 6);
+            description.TextWrapping = TextWrapping.Wrap;
+            stack.Children.Add(description);
+            window.Body.Children.Add(stack);
+            return window.ShowDialog() == true;
+        }
+
         internal static bool Message(string title, string text, Window owner = null, bool confirm = false, bool defaultNo = false)
         {
             var window = new InteractionWindow(title, confirm ? 520 : 640, owner);

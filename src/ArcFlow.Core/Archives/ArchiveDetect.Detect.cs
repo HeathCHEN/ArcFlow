@@ -557,7 +557,7 @@ namespace ArcFlow.Core.Archives
             return data;
         }
 
-        private static void ParseDetectListing(string text, DetectListingData data)
+        internal static void ParseDetectListing(string text, DetectListingData data)
         {
             var inEntries = false;
             DetectListingEntry current = null;

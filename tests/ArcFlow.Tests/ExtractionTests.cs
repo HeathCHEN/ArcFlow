@@ -70,6 +70,23 @@ namespace ArcFlow.Tests
 
         private static void TestExtractionRepairs()
         {
+            var repeat = new ExtractionFixture { Listing = "----------\r\nPath = folder\\a.txt\r\nSize = 3\r\n" };
+            var original = Path.Combine(repeat.Request.OutputDir, "a.txt");
+            File.WriteAllText(original, "original");
+            var conflicts = 0;
+            repeat.Request.ConfirmExisting = (path, count) => { conflicts = count; return false; };
+            Check("repeat cancelled before x preserves source and output", repeat.Execute().Cancelled && conflicts == 1
+                && repeat.Attempts == 0 && repeat.Recycled.Count == 0 && File.ReadAllText(original) == "original");
+            repeat.Request.ConfirmExisting = (path, count) => count == 1;
+            Check("repeat confirmed uses numbered output", repeat.Execute().Success && File.ReadAllText(original) == "original"
+                && File.ReadAllText(Path.Combine(repeat.Request.OutputDir, "a_1.txt")) == "new");
+            repeat.Request.Layout = "archive-name";
+            repeat.Request.ConfirmExisting = (path, count) => false;
+            Check("folder layout does not prompt for unrelated file", repeat.Execute().Success);
+            Check("folder layout detects existing directory before x", repeat.Execute().Cancelled && repeat.Attempts == 2);
+            repeat.Request.WatchMode = true;
+            Check("watch ignores existing output prompt", repeat.Execute().Success && repeat.Attempts == 3);
+
             var good = new ExtractionFixture();
             var result = good.Execute();
             Check("X recycle is an explicit recording action", result.Success && good.Recycled.SequenceEqual(new[] { good.Request.SourcePath })
@@ -299,6 +316,18 @@ namespace ArcFlow.Tests
             Check("X standalone copy validates before creation", !result.Success && result.Skips.Count == 1 && !Directory.Exists(Path.Combine(numbered, "inside")));
 
             var partial = new ExtractionFixture();
+            var measured = new ExtractionFixture();
+            measured.Request.CopyTo = measured.Request.ReportTransfers = true;
+            measured.Write = dir =>
+            {
+                File.WriteAllBytes(Path.Combine(dir, "one.bin"), new byte[120000]);
+                File.WriteAllBytes(Path.Combine(Directory.CreateDirectory(Path.Combine(dir, "sub")).FullName, "two.bin"), new byte[80000]);
+            };
+            var samples = new List<ArcFlow.Core.Pipeline.PipelineProgress>();
+            measured.Request.Progress = p => { if (p.EventName == "transfer") samples.Add(p); };
+            Check("copy reports actual writes across files and directories", measured.Execute().Success && samples.Count >= 2
+                && samples.First().Bytes == 81920 && samples.Last().Bytes == 200000 && samples.Last().Percent == 100
+                && samples.All(p => p.TotalBytes == 200000 && p.CurrentFile.EndsWith(".bin")));
             partial.Request.CopyTo = partial.Request.DelAfterCopy = true;
             partial.Request.CopyToDir = Path.Combine(partial.Request.OutputDir, "folder", "sub");
             partial.Write = dir =>

@@ -45,6 +45,18 @@ namespace ArcFlow.Core.Pipeline
         public readonly bool EmptySuccess;
         public readonly bool HasReturn;
         public readonly IList<string> StepIds;
+        public int Percent { get; private set; }
+        public long Bytes { get; private set; }
+        public long TotalBytes { get; private set; }
+        public string CurrentFile { get; private set; }
+        public long ElapsedMs { get; private set; }
+
+        internal static PipelineProgress Transfer(PipelineFrame frame, int percent, long bytes, long total, string file, long elapsed)
+        {
+            return new PipelineProgress("transfer", frame, "", null) {
+                Percent = percent, Bytes = bytes, TotalBytes = total, CurrentFile = file, ElapsedMs = elapsed
+            };
+        }
         private static readonly IList<string> Empty = Array.AsReadOnly(new string[0]);
 
         private PipelineProgress(string name, PipelineFrame frame, string id, IList<string> ids, bool hasReturn = false)

@@ -5,6 +5,7 @@ using ArcFlow.Core;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Tasks;
 
 namespace ArcFlow.Cli
 {
@@ -21,6 +22,47 @@ namespace ArcFlow.Cli
         internal string FileName = "";
         internal int Depth;
         internal int Candidate, Candidates;
+        internal int Percent = -1;
+        internal string TransferDetail = "";
+        private long activeFrame;
+        private string fallbackStage = "";
+        private bool extracting;
+
+        private void ResetTransfer()
+        {
+            Percent = -1;
+            TransferDetail = "";
+            extracting = false;
+        }
+
+        private void Transfer(PipelineProgress p)
+        {
+            if (p.FrameId != activeFrame || p.Percent < Percent || p.Percent > 100 || Current == ""
+                || States[Current] != "执行中" || (!extracting && !Current.StartsWith("layout-") && Current != "copy-outputs")) return;
+            Percent = p.Percent;
+            Message = TransferText(p, extracting);
+            TransferDetail = p.CurrentFile ?? "";
+        }
+
+        internal static string TransferText(PipelineProgress p, bool extracting)
+        {
+            var text = new List<string>();
+            if (p.Percent >= 0) text.Add(p.Percent + "%");
+            if (p.TotalBytes > 0 || p.Bytes > 0)
+            {
+                var size = (extracting ? "≈ " : "") + UiText.Measure(TaskLog.FormatSize(p.Bytes));
+                if (p.TotalBytes > 0) size += " / " + UiText.Measure(TaskLog.FormatSize(p.TotalBytes));
+                text.Add(size);
+            }
+            if (p.ElapsedMs >= 500 && p.Bytes > 0)
+            {
+                var speed = p.Bytes * 1000.0 / p.ElapsedMs;
+                text.Add(UiText.Measure(TaskLog.FormatSize((long)speed)) + "/s");
+                if (p.TotalBytes > p.Bytes)
+                    text.Add(UiText.Format("剩余约 {1} 秒", Math.Ceiling((p.TotalBytes - p.Bytes) / speed)));
+            }
+            return String.Join("  ·  ", text);
+        }
         internal bool Finished;
         internal string Outcome;
         internal sealed class StationRecord
@@ -73,11 +115,20 @@ namespace ArcFlow.Cli
             if (!frames.TryGetValue(p.FrameId, out active)) return;
             if ((p.EventName == "step-up-start" || p.EventName == "step-up-done") && !p.HasReturn) return;
             var id = p.StepId;
+            if (p.EventName == "transfer") { Transfer(p); return; }
+            if (p.EventName == "fallback-list" || p.EventName == "fallback-extract")
+            {
+                if (fallbackStage == p.EventName + id) return;
+                fallbackStage = p.EventName + id;
+            }
+            else fallbackStage = "";
+            ResetTransfer();
             switch (p.EventName)
             {
                 case "step-down-start":
                 case "step-up-start":
                     InsideEngine = false;
+                    activeFrame = p.FrameId;
                     Advance(FlowDisplay.StepTitle(id));
                     States = active;
                     FileName = p.FrameLabel;
@@ -106,13 +157,13 @@ namespace ArcFlow.Cli
                     if (parts.Length != 2 || !int.TryParse(parts[0], out n) || !int.TryParse(parts[1], out total)
                         || n < 1 || n > total) return;
                     if (Candidates == 0) Advance("密码探测");
-                    Candidate = n;
+                    Candidate = Candidates == total ? Math.Max(n, Candidate) : n;
                     Candidates = total;
-                    Message = UiText.Format("正在尝试密码库（第 {1}/{2} 条）", n, total);
+                    Message = UiText.Format("正在尝试密码库（第 {1}/{2} 条）", Candidate, total);
                     return;
                 case "list-start": InsideEngine = true; Station = Message = UiText.T("列目录 / 加密检测"); break;
                 case "precheck-start": Advance("解压前预检"); Message = Station; break;
-                case "extract-start": InsideEngine = false; Advance(FlowDisplay.StepTitle(Current)); Message = UiText.T("正在解压…"); break;
+                case "extract-start": extracting = true; InsideEngine = false; Advance(FlowDisplay.StepTitle(Current)); Message = UiText.T("正在解压…"); break;
                 case "vault-prompt": Advance("等待解锁密码库"); Message = Station; break;
                 case "password-prompt": Advance("等待输入密码"); Message = Station; break;
                 case "fallback-list": Advance("回退引擎"); Message = UiText.T("备用引擎检查压缩包：") + id; break;
@@ -129,6 +180,7 @@ namespace ArcFlow.Cli
         {
             if (Finished) return;
             Finished = true;
+            ResetTransfer();
             Candidate = Candidates = 0;
             Outcome = result.Status == "cancelled" ? "已取消" : result.Status == "skipped" ? "已跳过"
                 : result.Status == "ok" ? "已完成" : result.Status == "partial" ? "部分成功" : "失败";

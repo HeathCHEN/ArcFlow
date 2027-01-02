@@ -12,6 +12,7 @@ using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Maintenance;
 using ArcFlow.Core.Passwords;
+using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Tasks;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Verification;
@@ -120,10 +121,16 @@ namespace ArcFlow.Cli
                     && (ArchiveDetect.IsArchiveFile(cli.Sources[0]) || config.GetList("extForOpen").Any(ext =>
                         string.Equals(ext.TrimStart('.'), Path.GetExtension(cli.Sources[0]).TrimStart('.'), StringComparison.OrdinalIgnoreCase))))
                     return OpenArchive(cli, config);
-                Func<int> publish;
-                using (var live = new LiveTask(AppDir, cli.Command.StartsWith("x", StringComparison.Ordinal) ? "x" : cli.Command, cli.Sources, submitted))
-                    publish = RunTask(cli, config, live, submitted);
-                return publish();
+                Func<int> execute = () =>
+                {
+                    Func<int> publish;
+                    using (var live = new LiveTask(AppDir, cli.Command.StartsWith("x", StringComparison.Ordinal) ? "x" : cli.Command, cli.Sources, submitted))
+                        publish = RunTask(cli, config, live, submitted);
+                    return publish();
+                };
+                return IsExtractionCommand(cli.Command) && !cli.Silent && Environment.UserInteractive
+                    ? WithExtractionClaims(cli, execute, (path, show) => InteractionWindow.ConfirmExtraction(null, path, 0, show))
+                    : execute();
             }
             catch (Exception ex)
             {
@@ -140,18 +147,18 @@ namespace ArcFlow.Cli
                 case "t":
                     var groups = ArchiveDetect.BuildVolumeGroups(cli.Sources);
                     return RunOperation(cli, live, "检查", groups.Sum(g => g.SetBytes) > 10L * 1024 * 1024,
-                        cancel => RunCheck(cli, config, groups, cancel));
+                        (cancel, progress) => RunCheck(cli, config, groups, cancel));
                 case "copy":
-                    var copy = RunOperation(cli, live, "复制", true, cancel =>
+                    var copy = RunOperation(cli, live, "复制", true, (cancel, progress) =>
                         ExtractionService.Copy(cli.Sources, cli.Get("to"), cancel,
-                            config.GetBool("copyCancelCleanup", true), config));
+                            config.GetBool("copyCancelCleanup", true), config, progress: progress));
                     copy.LogOptions = cli.LogOptions;
                     return () => Finish(cli, config, "copy", new[] { copy });
                 case "a": case "o":
                     var request = cli.Compression(config);
                     var error = CompressionService.ValidateOptions(request);
                     if (error != "") return () => Invalid(error);
-                    var compressed = RunOperation(cli, live, "压缩", true, cancel =>
+                    var compressed = RunOperation(cli, live, "压缩", true, (cancel, progress) =>
                     {
                         request.Cancel = cancel;
                         return CompressionService.Compress(request);
@@ -341,11 +348,12 @@ namespace ArcFlow.Cli
             return Publish(cli, text, "ok");
         }
 
-        private static T RunOperation<T>(CliArguments cli, LiveTask live, string action, bool progress, Func<Func<bool>, T> run)
+        private static T RunOperation<T>(CliArguments cli, LiveTask live, string action, bool progress,
+            Func<Func<bool>, Action<PipelineProgress>, T> run)
         {
-            if (!progress || !DesktopInteractive(cli)) return run(() => live.Check(null));
+            if (!progress || !DesktopInteractive(cli)) return run(() => live.Check(null), null);
             using (var session = new InteractiveExtractionSession(true, UiText.T("正在" + action + "：") + Path.GetFileName(cli.Sources[0]), action))
-                return session.Run(() => run(() => live.Check(session.IsCancelled)));
+                return session.Run(() => run(() => live.Check(session.IsCancelled), session.ReportCopy));
         }
 
         private static bool DesktopInteractive(CliArguments cli)
@@ -500,6 +508,7 @@ namespace ArcFlow.Cli
                 {
                     request.Cancel = () => live.Check(session.IsCancelled);
                     request.PasswordPrompt = session.PromptPassword;
+                    request.ConfirmExisting = session.ConfirmExisting;
                     request.VaultUnlock = session.UnlockVault;
                     request.MojibakeConfirm = session.ConfirmMojibake;
                     request.ConfirmArchiveCopy = session.ConfirmArchiveCopy;

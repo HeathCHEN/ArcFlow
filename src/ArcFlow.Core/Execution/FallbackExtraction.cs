@@ -1339,6 +1339,7 @@ namespace ArcFlow.Core.Execution
                         var passArg = pwd == "" ? "-p-" : PathUtil.QuoteArg("-p" + pwd);
                         var args = "x -o+ -y -ibck " + passArg + " " + PathUtil.QuoteArg(alias)
                             + " " + PathUtil.QuoteArg(staging + "\\");
+                        ctx.Report("extract", "WinRAR", i + 1, pwds.Count, 0);
                         var extract = RunBounded(ctx, winrar, args, ctx.Request.ExtractTimeoutMs, "extract", "WinRAR");
                         if (extract.Cancelled)
                         {

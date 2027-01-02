@@ -13,6 +13,7 @@ using ArcFlow.Core.Flow;
 using ArcFlow.Core.Mojibake;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
+using ArcFlow.Core.Preview;
 using ArcFlow.Core.Util;
 using ArcFlow.Core.Watch;
 
@@ -82,6 +83,8 @@ namespace ArcFlow.Core.Extraction
         public bool NonBlocking;
         public Func<bool> CanRecycle;
         public Action<PipelineProgress> Progress;
+        public bool ReportTransfers;
+        public Func<string, int, bool> ConfirmExisting;
         // Download-watch integration: only watch auto-extraction sets these, so right-click/CLI
         // behavior (no .解压中 rename, no watch volume notes, no staged notification) stays intact.
         public bool WatchMode;
@@ -212,6 +215,8 @@ namespace ArcFlow.Core.Extraction
         public string LastTopLevel = "";
         public string LastFile = "";
         public long TotalBytes;
+        internal Action<string, int> Written;
+        internal bool ExistingConfirmed;
         public bool EmptySuccess;
         public int RawFileCount;
     }
@@ -299,6 +304,36 @@ namespace ArcFlow.Core.Extraction
             if (publish == null) return;
             try { publish(PipelineProgress.Mark(stage, frame)); }
             catch { /* 进度观察者不能中断真实解压。 */ }
+        }
+
+        internal void NotifyTransfer(PipelineProgress progress)
+        {
+            try { Request.Progress(progress); }
+            catch { /* A UI observer must never block pipe drainage or file publication. */ }
+        }
+
+        internal Action<string, int> TrackWrites(ExtractionFrameContext frame, long total)
+        {
+            if (!Request.ReportTransfers || Request.Progress == null) return null;
+            var clock = Stopwatch.StartNew();
+            long bytes = 0, last = -150;
+            return (file, count) =>
+            {
+                bytes += count;
+                var elapsed = clock.ElapsedMilliseconds;
+                if (elapsed - last < 150 && bytes != total) return;
+                last = elapsed;
+                var percent = total > 0 ? (int)Math.Min(100, bytes * 100.0 / total) : -1;
+                NotifyTransfer(PipelineProgress.Transfer(frame, percent, bytes, total, Path.GetFileName(file), elapsed));
+            };
+        }
+
+        internal void ConfirmExisting(ExtractionFrameContext frame, int count)
+        {
+            if (count == 0 || frame.ExistingConfirmed || frame.IsNested || Request.WatchMode || Request.ConfirmExisting == null) return;
+            if (!Request.ConfirmExisting(frame.DisplayPath, count)) throw new OperationCanceledException();
+            frame.ExistingConfirmed = true;
+            AddStep("已确认继续解压，同名产物自动编号：" + count);
         }
 
         internal void NotifyPasswordTry(ExtractionFrameContext frame, int index, int total)
@@ -637,7 +672,7 @@ namespace ArcFlow.Core.Extraction
         internal string Publish(ExtractionFrameContext frame, string source, string destination)
         {
             MoveOutcome result;
-            try { result = OutputCommit.Move(source, destination, IsCancelled); }
+            try { result = OutputCommit.Move(source, destination, IsCancelled, frame.Written); }
             catch (PublishedCopyException ex)
             {
                 AddOutput(ex.Published);
@@ -815,7 +850,7 @@ namespace ArcFlow.Core.Extraction
                 RenameFinalOutputTree(source, ext, name, exp, KeepOutputNames.Contains(Path.GetFullPath(source).TrimEnd('\\')));
         }
 
-        public void CopyOutputsToTarget()
+        public void CopyOutputsToTarget(ExtractionFrameContext frame = null)
         {
             if (!Request.CopyTo || Result.Errors.Count > 0 || Result.Skips.Count > 0) return;
             if (Request.BeforeCopy != null)
@@ -839,10 +874,10 @@ namespace ArcFlow.Core.Extraction
                 foreach (var src in pending) Skip(src, "解压结果仍为压缩包，已跳过复制");
                 return;
             }
-            CopyItems(pending, Request.CopyToDir, false);
+            CopyItems(pending, Request.CopyToDir, false, frame);
         }
 
-        internal void CopyItems(List<string> pending, string target, bool standalone)
+        internal void CopyItems(List<string> pending, string target, bool standalone, ExtractionFrameContext frame = null)
         {
             Check();
             if (String.IsNullOrWhiteSpace(target) || pending.Count == 0)
@@ -870,17 +905,22 @@ namespace ArcFlow.Core.Extraction
             }
             Directory.CreateDirectory(PathUtil.IoPath(target));
             var staged = new List<CopyRecord>();
+            var stamps = new List<FileStamp>();
+            if (Request.ReportTransfers)
+                foreach (var source in pending) { Check(); stamps.Add(new FileStamp(source)); }
+            var written = TrackWrites(frame, stamps.Sum(s => s.CopyBytes(OmitIntermediate)));
             string root = null;
             try
             {
                 if (Request.CopyCancelCleanup) root = OutputCommit.Temporary(target);
-                foreach (var src in pending)
+                for (var index = 0; index < pending.Count; index++)
                 {
                     Check();
-                    var stamp = new FileStamp(src);
+                    var src = pending[index];
+                    var stamp = stamps.Count == 0 ? new FileStamp(src) : stamps[index];
                     var destination = Path.Combine(root ?? target, Path.GetFileName(src));
                     string copied;
-                    try { copied = OutputCommit.Copy(src, destination, IsCancelled, OmitIntermediate); }
+                    try { copied = OutputCommit.Copy(src, destination, IsCancelled, OmitIntermediate, written); }
                     catch (PublishedCopyException ex)
                     {
                         if (root == null) RegisterCopy(new CopyRecord { Source = src, Path = ex.Published }, standalone);
@@ -965,7 +1005,7 @@ namespace ArcFlow.Core.Extraction
         private static void CopyOutputsDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)
         {
             var errors = ctx.Result.Errors.Count;
-            ctx.CopyOutputsToTarget();
+            ctx.CopyOutputsToTarget(frame);
             if (ctx.Result.Errors.Count > errors) ctx.NotifyStage(frame, "step-failed");
             else if (ctx.CopySkipped || ctx.Result.Copies.Count == 0) ctx.NotifyStage(frame, "step-skipped");
         }
@@ -1235,10 +1275,12 @@ namespace ArcFlow.Core.Extraction
             ctx.AddStep("压缩包: ." + ext + " 偏移 " + offset + "（从 0 起算）");
         }
 
-        private static SevenZipRunResult Invoke(ExtractionTaskContext ctx, string exe, string args)
+        private static SevenZipRunResult Invoke(ExtractionTaskContext ctx, string exe, string args, Action<int, string> progress = null)
         {
             ctx.Check();
-            var run = ctx.Run(exe, args, ctx.IsCancelled);
+            var run = progress != null && ctx.Run == (EngineRun)SevenZipRunner.RunEngine
+                ? SevenZipRunner.Extract(exe, args, ctx.IsCancelled, progress)
+                : ctx.Run(exe, args, ctx.IsCancelled);
             try { ctx.DebugLog.LogEngine(args, (run.Output ?? "") + "\n" + (run.Diagnostics ?? ""), run.ExitCode); }
             catch { }
             // 7-Zip also returns 255 on EOF at the password prompt when reading
@@ -1618,18 +1660,47 @@ namespace ArcFlow.Core.Extraction
                 }
             }
 
-            if (!frame.IsNested && (ctx.Request.Precheck ?? ctx.Config.GetBool("extractPrecheck", true))
-                && frame.Group.Members.Sum(m => m.Size) >= 20L * 1024 * 1024)
+            var precheck = !frame.IsNested && (ctx.Request.Precheck ?? ctx.Config.GetBool("extractPrecheck", true))
+                && frame.Group.Members.Sum(m => m.Size) >= 20L * 1024 * 1024;
+            var confirm = !frame.IsNested && !ctx.Request.WatchMode && ctx.Request.ConfirmExisting != null;
+            var transfers = ctx.Request.ReportTransfers && ctx.Request.Progress != null;
+            if (precheck || (encrypted && listing.ExitCode != 0 && (confirm || transfers)))
             {
                 ctx.NotifyStage(frame, "precheck-start");
                 if (encrypted) listing = Invoke(ctx, exe, "l -slt" + options + input);
-                if (!SpaceAvailable(ctx, frame, listing)) return;
+                if (precheck && !SpaceAvailable(ctx, frame, listing)) return;
+            }
+            if (confirm && listing.ExitCode == 0)
+            {
+                var data = new DetectListingData();
+                ArchiveDetect.ParseDetectListing(listing.Output, data);
+                var entries = new ArchiveListing();
+                foreach (var entry in data.Entries)
+                    entries.Entries.Add(new ArchiveListEntry { Path = entry.Path, Folder = entry.Folder, Size = entry.Size });
+                var projector = new PreviewProjector(new PreviewProjectionOptions(ctx.Config) {
+                    Layout = frame.Layout, FolderName = frame.FolderName, OutputDir = frame.OutputDir,
+                    RulesOn = ctx.Request.RulesOn, Excludes = ctx.Request.Excludes, RenameExt = ctx.Request.RenameExt
+                });
+                ctx.ConfirmExisting(frame, projector.BuildRoot(frame.DisplayPath, entries).ExistingItems);
             }
             var args = "x" + input + " -aou -o" + PathUtil.QuoteArg(frame.TmpDir) + options;
             foreach (var pattern in ctx.Rules) args += " " + PathUtil.QuoteArg("-xr!" + pattern);
             ctx.Check();
+            Action<int, string> report = null;
+            if (transfers)
+            {
+                long total = 0;
+                if (listing.ExitCode == 0)
+                {
+                    try { total = ListedBytes(listing.Output); }
+                    catch (OverflowException) { ctx.AddStep("无法估算解压后大小"); }
+                }
+                var clock = Stopwatch.StartNew();
+                report = (percent, file) => ctx.NotifyTransfer(PipelineProgress.Transfer(frame, percent,
+                    (long)((decimal)total * percent / 100), total, file, clock.ElapsedMilliseconds));
+            }
             ctx.NotifyStage(frame, "extract-start");
-            var result = Invoke(ctx, exe, args);
+            var result = Invoke(ctx, exe, args, report);
             frame.ExitCode = result.ExitCode;
             if (!frame.IsNested) ctx.Result.EngineExitCode = result.ExitCode;
             var kind = SevenZipRunner.Classify(result);
@@ -1754,6 +1825,19 @@ namespace ArcFlow.Core.Extraction
                 }
                 ctx.FailFrame(frame, "解压完成但没有得到任何文件");
                 return;
+            }
+            frame.Written = ctx.TrackWrites(frame, frame.TotalBytes);
+            // Fallback engines and unreadable headers may not have supplied a usable listing.
+            if (!frame.IsNested && !frame.ExistingConfirmed && !ctx.Request.WatchMode && ctx.Request.ConfirmExisting != null)
+            {
+                var layout = SelectLayout(frame);
+                var names = layout == LayoutStep.Folder
+                    ? new[] { OutputRules.ArchiveOutputFolderName(frame.DisplayPath, frame.Layout, frame.FolderName) }
+                    : layout == LayoutStep.Smart && frame.TopLevelCount == 1 && frame.FileCount == 1
+                        ? new[] { Path.GetFileName(frame.LastFile) }
+                        : Directory.GetFileSystemEntries(frame.TmpDir).Select(Path.GetFileName);
+                ctx.ConfirmExisting(frame, names.Count(name => OutputRules.ValidOutputName(name)
+                    && OutputCommit.Exists(Path.Combine(frame.OutputDir, name))));
             }
             ctx.AddStep("输出: " + frame.FileCount + " 个文件 / " + frame.TotalBytes + " 字节");
         }

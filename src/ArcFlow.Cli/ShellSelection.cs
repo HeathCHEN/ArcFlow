@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -14,6 +15,46 @@ namespace ArcFlow.Cli
     {
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindowAsync(IntPtr window, int command);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetLastActivePopup(IntPtr window);
+
+        internal static bool IsExtractionCommand(string command)
+        {
+            return command == "x" || command == "xc" || command == "xhere" || command == "xto";
+        }
+
+        private static Action FindOwner(string key, int pid)
+        {
+            foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Executable)))
+            using (process)
+            {
+                Mutex marker;
+                if (process.Id == pid || !Mutex.TryOpenExisting(key + "." + process.Id, out marker)) continue;
+                using (marker)
+                {
+                    IntPtr handle;
+                    try { handle = process.MainWindowHandle; }
+                    catch (InvalidOperationException) { continue; }
+                    if (handle == IntPtr.Zero) continue;
+                    return () =>
+                    {
+                        if (IsIconic(handle)) ShowWindowAsync(handle, 9);
+                        SetForegroundWindow(GetLastActivePopup(handle));
+                    };
+                }
+            }
+            return null;
+        }
 
         private static object ShellMember(object instance, string name, params object[] arguments)
         {
@@ -39,6 +80,34 @@ namespace ArcFlow.Cli
             return new[] { clicked };
         }
 
+        internal static int WithExtractionClaims(CliArguments cli, Func<int> run, Func<string, Action, bool> confirm)
+        {
+            var prefix = @"Local\ArcFlow.Selection." + NativeMutex.PathCrcKey(AppDir) + ".x.";
+            var claims = new List<Mutex>();
+            try
+            {
+                string busy = null;
+                int pid;
+                using (var process = Process.GetCurrentProcess()) pid = process.Id;
+                NativeMutex.WithNamedMutex(prefix + "gate", 5000, "读取选中项超时。", () =>
+                {
+                    foreach (var path in cli.Sources.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        bool first;
+                        var key = prefix + NativeMutex.PathCrcKey(path);
+                        claims.Add(new Mutex(false, key, out first));
+                        if (!first && busy == null) busy = path;
+                        claims.Add(new Mutex(false, key + "." + pid));
+                    }
+                });
+                if (busy != null && !cli.Silent && !confirm(busy, FindOwner(prefix + NativeMutex.PathCrcKey(busy), pid)))
+                    return 1;
+                // The batch ExtractionLock serializes writes, but is released before the result dialog.
+                return run();
+            }
+            finally { foreach (var claim in claims) claim.Dispose(); }
+        }
+
         private static int RunShell(string command, string clicked, long submitted)
         {
             if (command == "" || !ShellMenuService.Commands.Contains(command) || !Path.IsPathRooted(clicked))
@@ -46,6 +115,8 @@ namespace ArcFlow.Cli
             var claims = new List<Mutex>();
             try
             {
+                if (IsExtractionCommand(command))
+                    return Dispatch(new[] { command, "--" }.Concat(ExplorerSelection(clicked)).ToArray(), submitted);
                 var prefix = @"Local\ArcFlow.Selection." + NativeMutex.PathCrcKey(AppDir) + "." + command + ".";
                 // Explorer can also launch one invocation per selected file. Claim all siblings before displaying UI.
                 var paths = NativeMutex.WithNamedMutex(prefix + "gate", 5000, "读取选中项超时。", () =>
@@ -66,7 +137,7 @@ namespace ArcFlow.Cli
             }
             catch (Exception ex)
             {
-                System.Windows.Forms.MessageBox.Show(ex.Message, "ArcFlow");
+                InteractionWindow.Message("ArcFlow", ex.Message);
                 return 1;
             }
             finally { foreach (var claim in claims) claim.Dispose(); }

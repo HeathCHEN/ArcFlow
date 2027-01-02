@@ -7,6 +7,7 @@ using ArcFlow.Cli;
 using ArcFlow.Core;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
+using ArcFlow.Core.Execution;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Passwords;
@@ -54,6 +55,23 @@ namespace ArcFlow.Tests
                 Check("progress shown above threshold", ExtractionInteraction.ShouldShowProgress(10, 12L * ExtractionInteraction.Megabyte));
                 Check("progress threshold zero shows all", ExtractionInteraction.ShouldShowProgress(0, 1));
                 TestProgressStates(root);
+                TestProgressOutput();
+                var prompts = 0;
+                var repeated = ArcFlow.Cli.Program.WithExtractionClaims(normal, () =>
+                {
+                    var declined = ArcFlow.Cli.Program.WithExtractionClaims(xhere, () => 99, (path, show) =>
+                    {
+                        prompts++;
+                        return false;
+                    });
+                    var accepted = ArcFlow.Cli.Program.WithExtractionClaims(normal, () => 2, (path, show) =>
+                    {
+                        prompts++;
+                        return path == zip;
+                    });
+                    return declined + accepted;
+                }, (path, show) => { throw new Exception("First claim should not prompt"); });
+                Check("repeat claims cancel or continue across extract verbs", repeated == 3 && prompts == 2);
 
                 Check("result summary shown when setting on", ExtractionInteraction.ShouldShowResultSummary(true, "ok"));
                 Check("result summary hides success when setting off", !ExtractionInteraction.ShouldShowResultSummary(false, "ok"));
@@ -69,6 +87,24 @@ namespace ArcFlow.Tests
                 Check("open folder rejected without success", !ExtractionInteraction.ShouldOpenFolder(true, "ok", false));
             }
             finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        private static void TestProgressOutput()
+        {
+            foreach (var encoding in new[] { Encoding.UTF8, Encoding.GetEncoding(936) })
+            {
+                var text = "  0M Scan test\r    \r  0%\r    \r 12% 3 - 目录\\文件.txt\r\n"
+                    + "  9% - earlier\r 101%\rERROR: 40% broken\r\n 99％ - 末尾.bin\b\b100%\r    \rtrailing";
+                var events = new List<string>();
+                using (var reader = new StreamReader(new MemoryStream(encoding.GetBytes(text)), encoding))
+                {
+                    var diagnostics = SevenZipProgress.Read(reader, (p, file) => events.Add(p + ":" + file)).Result;
+                    Check("7z overwritten progress " + encoding.WebName,
+                        events.SequenceEqual(new[] { "0:", "12:目录\\文件.txt", "99:末尾.bin", "100:" })
+                        && diagnostics.Contains("ERROR: 40% broken") && diagnostics.EndsWith("trailing")
+                        && !diagnostics.Contains("文件.txt"), String.Join("|", events));
+                }
+            }
         }
 
         private static void TestProgressStates(string root)
@@ -105,6 +141,12 @@ namespace ArcFlow.Tests
             first.Apply(PipelineProgress.Mark("extract-start", frame));
             Check("engine substage advances belt and resets candidate counter", first.Candidates == 0 && first.Current == engine.Id
                 && first.History.Last().Name == UiText.T("密码探测") && first.Station == UiText.T("7-Zip 解压"));
+            first.Apply(PipelineProgress.Transfer(frame, 50, 1048576, 2097152, "current.bin", 1000));
+            first.Apply(PipelineProgress.Transfer(frame, 40, 0, 0, "late.bin", 1100));
+            Check("actual engine progress stays at current station and rejects regression",
+                first.Percent == 50 && first.TransferDetail == "current.bin" && first.Message.Contains("1.00 MB / 2.00 MB")
+                && first.Message.Contains("1.00 MB/s") && first.States[engine.Id] == "执行中"
+                && first.Station == UiText.T("7-Zip 解压"));
             frame.Stop = true;
             stream.Event("step-down-done", frame, engine);
             stream.Event("frame-stop", frame, engine);
@@ -114,9 +156,21 @@ namespace ArcFlow.Tests
             stream = PipelineProgress.Observe(second.Apply);
             stream.Steps(frame, new[] { engine.Id });
             stream.Event("step-down-start", frame, engine);
+            second.Apply(PipelineProgress.Mark("extract-start", frame));
+            second.Apply(PipelineProgress.Transfer(frame, 72, 0, 0, "unknown.bin", 10));
+            Check("unknown total shows percent and filename without invented bytes",
+                second.Message == "72%" && second.TransferDetail == "unknown.bin");
+            var child = new ExtractionFrameContext { NestingDepth = 1, ProgressLabel = "inner.zip" };
+            stream.Steps(child, new[] { engine.Id });
+            stream.Event("step-down-start", child, engine);
+            second.Apply(PipelineProgress.Mark("extract-start", child));
+            second.Apply(PipelineProgress.Transfer(child, 4, 0, 0, "inner.bin", 10));
+            second.Apply(PipelineProgress.Transfer(frame, 85, 0, 0, "outer.bin", 20));
+            Check("nested frame restarts its own measurement", second.Depth == 1 && second.Percent == 4 && second.TransferDetail == "inner.bin");
             second.Finish(new ExtractionResult { Status = "cancelled" });
             stream.Event("step-down-done", frame, engine);
-            Check("cancellation wins over late callbacks", second.States[engine.Id] == "已取消" && second.Finished);
+            Check("cancellation wins over late callbacks", second.States[engine.Id] == "已取消" && second.Finished
+                && second.Percent == -1 && second.TransferDetail == "");
             var empty = new ExtractionProgress(spec);
             frame.EmptySuccess = true;
             stream = PipelineProgress.Observe(empty.Apply);

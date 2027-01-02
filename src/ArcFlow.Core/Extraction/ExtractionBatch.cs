@@ -45,6 +45,11 @@ namespace ArcFlow.Core.Extraction
             if (children == null) return File.Exists(io) && new FileInfo(io).Length == Size;
             return Directory.Exists(io) && Directory.GetFileSystemEntries(io).Length == children.Count && children.All(c => c.Matches());
         }
+
+        internal long CopyBytes(Predicate<string> omit)
+        {
+            return children == null ? Size : children.Where(c => !omit(c.Path)).Sum(c => c.CopyBytes(omit));
+        }
     }
 
     internal sealed class SourceGroup
@@ -443,9 +448,9 @@ namespace ArcFlow.Core.Extraction
 
         public static ExtractionResult Copy(IEnumerable<string> sources, string outputDir, Func<bool> cancel,
             bool copyCancelCleanup, ArcFlow.Core.Config.ConfigSnapshot config = null,
-            Action<int, string, string> shellNotify = null)
+            Action<int, string, string> shellNotify = null, Action<PipelineProgress> progress = null)
         {
-            return Transfer(sources, null, outputDir, cancel, LockName, copyCancelCleanup, config, shellNotify);
+            return TransferCore(sources, null, outputDir, cancel, LockName, null, null, copyCancelCleanup, config, shellNotify, progress);
         }
 
         public static ExtractionResult CommitPreview(string stagingDir, string outputDir, Func<bool> cancel = null)
@@ -474,12 +479,12 @@ namespace ArcFlow.Core.Extraction
         private static ExtractionResult TransferCore(IEnumerable<string> sources, string stagingDir, string outputDir,
             Func<bool> cancel, string lockName, string singleSource, string targetName,
             bool copyCancelCleanup = true, ArcFlow.Core.Config.ConfigSnapshot config = null,
-            Action<int, string, string> shellNotify = null)
+            Action<int, string, string> shellNotify = null, Action<PipelineProgress> progress = null)
         {
             var ctx = Start(new ExtractionRequest
             {
                 OutputDir = outputDir, Cancel = cancel, CopyCancelCleanup = copyCancelCleanup, Config = config,
-                ShellNotify = shellNotify
+                ShellNotify = shellNotify, Progress = progress, ReportTransfers = progress != null
             });
             ctx.Result.Sources.Clear();
             try

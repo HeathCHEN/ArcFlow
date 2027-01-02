@@ -407,6 +407,12 @@ ArcFlow - 请输入压缩包密码	ArcFlow - Enter archive password again
 内嵌扫描 / 切片	Embedded scan / slicing
 列目录 / 加密检测	List entries / detect encryption
 7-Zip 解压	7-Zip extraction
+剩余约 {1} 秒	About {1} s left
+ArcFlow - 确认再次解压	ArcFlow - Extract again?
+ArcFlow - 已有解压任务	ArcFlow - Existing extraction
+查看当前窗口	Show current window
+目标位置已有 {1} 项同名产物，此压缩包可能已解压过。是否继续解压？同名产物将自动编号，不会覆盖已有文件。	{1} item(s) already exist at the destination. This archive may have been extracted before. Continue? New items will be numbered without overwriting existing files.
+此文件已有解压任务或结果窗口。是否继续解压？如任务仍在运行，将等待它结束。	This file already has an extraction task or result window. Continue extracting? If the task is still running, the new extraction will wait.
 回退引擎	Fallback engine
 结果判定	Evaluate result
 嵌套帧回溯清理	Clean up nested frames

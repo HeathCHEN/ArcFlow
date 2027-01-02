@@ -1037,6 +1037,7 @@ namespace ArcFlow.Core.Watch
                 RulesOn = true,
                 NonBlocking = true,
                 WatchMode = true,
+                ReportTransfers = !silent && InteractiveProgress != null,
                 WatchInProgressMark = Config.GetBool("watchInProgressMark", true),
                 Cancel = () => !StillCurrent() || (!silent && InteractiveCancelled != null && InteractiveCancelled()),
                 CanRecycle = StillCurrent,

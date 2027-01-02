@@ -211,7 +211,7 @@ namespace ArcFlow.Core.Extraction
             File.Delete(path);
         }
 
-        internal static MoveOutcome Move(string source, string destination, Func<bool> cancel)
+        internal static MoveOutcome Move(string source, string destination, Func<bool> cancel, Action<string, int> written = null)
         {
             try
             {
@@ -225,7 +225,7 @@ namespace ArcFlow.Core.Extraction
                 {
                     // Cross-volume moves are staged at the destination. Never recursively
                     // remove the source here: its owner disposes of its own staging area.
-                    var published = Copy(source, destination, cancel, null);
+                    var published = Copy(source, destination, cancel, null, written);
                     return new MoveOutcome(MoveKind.CopiedSourceRetained, source, published, "跨卷复制，源由暂存区所有者清理");
                 }
                 for (var i = 0; i < Limit; i++)
@@ -256,7 +256,7 @@ namespace ArcFlow.Core.Extraction
             catch (Exception ex) { return new MoveOutcome(MoveKind.Failed, source, destination, ex.Message); }
         }
 
-        internal static string Copy(string source, string destination, Func<bool> cancel, Predicate<string> omit)
+        internal static string Copy(string source, string destination, Func<bool> cancel, Predicate<string> omit, Action<string, int> written = null)
         {
             var parent = Path.GetDirectoryName(Path.GetFullPath(destination));
             CheckPath(source);
@@ -267,7 +267,7 @@ namespace ArcFlow.Core.Extraction
             try
             {
                 var item = Path.Combine(staging, "item");
-                CopyTree(source, item, cancel, omit);
+                CopyTree(source, item, cancel, omit, written);
                 var outcome = Move(item, destination, cancel);
                 if (outcome.Kind != MoveKind.Moved) throw new IOException(destination + " / " + outcome.Reason);
                 published = outcome.Destination;
@@ -284,7 +284,7 @@ namespace ArcFlow.Core.Extraction
             }
         }
 
-        private static void CopyTree(string source, string destination, Func<bool> cancel, Predicate<string> omit)
+        private static void CopyTree(string source, string destination, Func<bool> cancel, Predicate<string> omit, Action<string, int> written)
         {
             Check(cancel);
             source = PathUtil.IoPath(source);
@@ -295,7 +295,7 @@ namespace ArcFlow.Core.Extraction
             {
                 Reserve(destination, false);
                 foreach (var child in Directory.GetFileSystemEntries(source))
-                    if (omit == null || !omit(child)) CopyTree(child, Path.Combine(destination, Path.GetFileName(child)), cancel, omit);
+                    if (omit == null || !omit(child)) CopyTree(child, Path.Combine(destination, Path.GetFileName(child)), cancel, omit, written);
                 PreserveMetadata(source, destination, true, attributes);
                 return;
             }
@@ -319,6 +319,7 @@ namespace ArcFlow.Core.Extraction
                                 writing = true;
                                 output.Write(buffer, 0, count);
                                 writing = false;
+                                if (written != null) written(source, count);
                             }
                             if (output.Position != stamp.Size) throw new IOException("复制长度不匹配：" + source);
                         }

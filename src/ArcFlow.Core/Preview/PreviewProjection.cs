@@ -66,6 +66,7 @@ namespace ArcFlow.Core.Preview
         public string Archive = "";
         public string Destination = "";
         public string TargetPath = "";
+        internal int ExistingItems;
         public string Layout = "";
         public string FolderName = "";
         public List<string> ArchiveExts = new List<string>();
@@ -175,6 +176,7 @@ namespace ArcFlow.Core.Preview
                     var prefix = result.Destination.TrimEnd('\\') + "\\";
                     var folderPath = OutputRules.PathDupl(prefix + folderName, true);
                     var wrappedName = Path.GetFileName(folderPath);
+                    if (wrappedName != folderName) result.ExistingItems++;
                     items = new List<PreviewProjectedNode>
                     {
                         new PreviewProjectedNode { Name = wrappedName, Folder = true, Items = items, RawPath = "" }
@@ -187,6 +189,7 @@ namespace ArcFlow.Core.Preview
                     {
                         var item = items[i];
                         var dupped = OutputRules.PathDupl(Path.Combine(result.Destination, item.Name), item.Folder);
+                        if (Path.GetFileName(dupped) != item.Name) result.ExistingItems++;
                         item.Name = Path.GetFileName(dupped);
                     }
                     targetPath = result.Destination;

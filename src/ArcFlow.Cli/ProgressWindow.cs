@@ -93,7 +93,8 @@ namespace ArcFlow.Cli
                 overview.Children.Add(summary);
                 surface.Children.Add(overview);
             }
-            track = new Grid { Height = 3, ClipToBounds = true, Margin = new Thickness(0, jobs.Length > 0 ? 12 : 0, 0, 0) };
+            track = new Grid { Height = 6, ClipToBounds = true, Visibility = Visibility.Hidden,
+                Margin = new Thickness(0, jobs.Length > 0 ? 12 : 0, 0, 0) };
             track.Children.Add(new Border { Background = Paint("Line"), CornerRadius = new CornerRadius(2) });
             fill = new Border { Background = Paint("StageOk"), CornerRadius = new CornerRadius(2),
                 HorizontalAlignment = HorizontalAlignment.Left };
@@ -112,9 +113,18 @@ namespace ArcFlow.Cli
             if (!cancel.IsEnabled) return;
             var before = jobs[index].Position;
             jobs[index].Apply(progress);
-            if (jobs[index].Position != before) selected = index;
+            if (jobs[index].Position != before || (progress.EventName == "transfer" && jobs[selected].Percent < 0))
+                selected = index;
             if (progress.EventName == "list-start") stationChanged = true;
             dirty = true;
+        }
+
+        internal void ApplyCopy(PipelineProgress progress)
+        {
+            if (!cancel.IsEnabled) return;
+            context.Text = UiText.T("正在复制：") + progress.CurrentFile;
+            status.Text = ExtractionProgress.TransferText(progress, false);
+            SetFraction(progress.Percent / 100.0);
         }
 
         private void Tick()
@@ -123,10 +133,14 @@ namespace ArcFlow.Cli
             elapsed.Text = UiText.Format("已用时 {1} 秒（按 Esc 可取消）", (int)clock.Elapsed.TotalSeconds);
             if (dirty) Render();
             var job = jobs.Length > 0 ? jobs[selected] : null;
-            var determinate = job != null && job.Candidates > 0;
-            fill.Width = track.ActualWidth * (determinate ? (double)job.Candidate / job.Candidates : 0.28);
-            fill.RenderTransform = determinate ? Transform.Identity : new TranslateTransform(
-                (track.ActualWidth - fill.Width) * (1 - Math.Cos(clock.Elapsed.TotalSeconds * 3.6)) / 2, 0);
+            if (job == null) return;
+            SetFraction(job.Candidates > 0 ? (double)job.Candidate / job.Candidates : job.Percent / 100.0);
+        }
+
+        private void SetFraction(double fraction)
+        {
+            track.Visibility = fraction < 0 ? Visibility.Hidden : Visibility.Visible;
+            fill.Width = track.ActualWidth * Math.Max(0, fraction);
         }
 
         private Brush StateColor(string state)
@@ -149,6 +163,7 @@ namespace ArcFlow.Cli
             if (advance || job.Finished || stationChanged) browse = 0;
             if (advance || job.Finished || stationChanged || badge.Text != UiText.T(job.Current == "" ? "待执行" : job.States[job.Current]))
                 DrawBelt(job, false);
+            if (job.TransferDetail != "") detail.ToolTip = detail.Text = job.TransferDetail;
             stationChanged = false;
             lastJob = selected;
             lastPosition = job.Position;
@@ -165,7 +180,8 @@ namespace ArcFlow.Cli
                 : UiText.T(FlowDisplay.Phase(active.Id)) + "  /  " + UiText.T(FlowDisplay.StepTitle(active.Id));
             badge.Text = UiText.T(state);
             badge.Foreground = state == "待执行" ? Paint("Muted") : StateColor(state);
-            if (active != null)
+            if (job.TransferDetail != "") detail.ToolTip = detail.Text = job.TransferDetail;
+            else if (active != null)
             {
                 var fallback = FlowDisplay.StepDetailFallback(active.Id);
                 detail.Text = UiText.T((UiText.IsEnglish || active.Detail == "") && fallback != "" ? fallback : active.Detail);
@@ -249,6 +265,7 @@ namespace ArcFlow.Cli
         internal void Cancelling()
         {
             cancel.IsEnabled = false;
+            track.Visibility = Visibility.Hidden;
             status.Text = UiText.T("正在取消…");
             elapsed.Text = UiText.T("等待 7-Zip 结束当前步骤");
         }
@@ -264,7 +281,7 @@ namespace ArcFlow.Cli
             }
             Render();
             elapsed.Text = "";
-            fill.RenderTransform = Transform.Identity;
+            track.Visibility = results.All(r => r.Status == "ok") ? Visibility.Visible : Visibility.Hidden;
             fill.Width = track.ActualWidth;
             fill.Background = Paint(results.All(r => r.Status == "ok") ? "StatusOk" : "Validation");
         }

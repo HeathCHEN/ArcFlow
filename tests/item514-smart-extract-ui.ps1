@@ -18,6 +18,7 @@ using System.Runtime.InteropServices;
 public static class ArcFlowTestNative {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 }
 "@
 if (!$Artifacts) { $Artifacts = Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts' }
@@ -349,6 +350,104 @@ try {
     [Environment]::SetEnvironmentVariable('APPDATA', (New-Item -ItemType Directory -Path (Join-Path $tmp 'roaming')).FullName)
     [Environment]::SetEnvironmentVariable('ARCFLOW_DISABLE_LEGACY_DISCOVERY', '1')
     [Environment]::SetEnvironmentVariable('ARCFLOW_DISABLE_CLIPBOARD', '1')
+
+    if ($Evidence) {
+        $app = New-App 'repeat' "appearance=dark`r`n" 10 1
+        $archive = Join-Path $app 'repeat.zip'
+        Copy-Item $sampleZip $archive
+        $argsLine = '--shell x "' + $archive + '"'
+        $first = Start-Interactive $app $argsLine
+        $firstResult = Wait-Window $first 'ArcFlow - 解压结果通知'
+        $old = Join-Path $app 'a.txt'
+        $new = Join-Path $app 'a_1.txt'
+        [IO.File]::WriteAllText($old, 'preserve-me')
+        $proc = Start-Interactive $app $argsLine
+        $busy = Wait-Window $proc 'ArcFlow - 已有解压任务'
+        Save-Window $busy 'repeat-busy'
+        Click-Button $busy '查看当前窗口'
+        Check 'Repeat shows existing result without starting a second extraction' ((Wait-Exit $proc) -ne 0 -and !$first.HasExited -and !(Test-Path $new))
+        Check 'Original result is foreground' ([ArcFlowTestNative]::GetForegroundWindow().ToInt64() -eq $firstResult.Current.NativeWindowHandle)
+        $proc = Start-Interactive $app $argsLine
+        Click-Button (Wait-Window $proc 'ArcFlow - 已有解压任务') '继续解压'
+        $confirm = Wait-Window $proc 'ArcFlow - 确认再次解压'
+        Save-Window $confirm 'repeat-existing'
+        Click-Button $confirm '取消'
+        Click-Button (Wait-Window $proc 'ArcFlow - 解压结果通知') '确定'
+        Check 'Cancel preserves existing output' ((Wait-Exit $proc) -ne 0 -and [IO.File]::ReadAllText($old) -eq 'preserve-me' -and !(Test-Path $new))
+        Click-Button $firstResult '确定'
+        [void](Wait-Exit $first)
+        $proc = Start-Interactive $app $argsLine
+        Click-Button (Wait-Window $proc 'ArcFlow - 确认再次解压') '继续解压'
+        $result = Wait-Window $proc 'ArcFlow - 解压结果通知'
+        Save-Window $result 'repeat-numbered'
+        Click-Button $result '确定'
+        Check 'Continue numbers new output' ((Wait-Exit $proc) -eq 0 -and [IO.File]::ReadAllText($old) -eq 'preserve-me' -and (Test-Path $new))
+        $silent = Run-Silent $app ('x --notify=off "' + $archive + '"')
+        Check 'Silent conflict numbers automatically' ($silent.Exit -eq 0 -and (Test-Path (Join-Path $app 'a_2.txt')))
+        $ini = Join-Path $app 'ArcFlow.ini'
+        [IO.File]::WriteAllText($ini, [IO.File]::ReadAllText($ini).Replace('language=zh-CN','language=en').Replace('appearance=dark','appearance=light'))
+        $proc = Start-Interactive $app ('x "' + $archive + '"')
+        $confirm = Wait-Window $proc 'ArcFlow - Extract again?' -Exact
+        Save-Window $confirm 'en-existing'
+        Send-Escape $confirm
+        Click-Button (Wait-Window $proc 'ArcFlow - Extraction result') 'OK'
+        Check 'English conflict Esc cancels' ((Wait-Exit $proc) -ne 0 -and !(Test-Path (Join-Path $app 'a_3.txt')))
+
+        $app = New-App 'real-transfer' "appearance=light`r`nnesting=1`r`n" 0 1
+        $source = Join-Path $tmp 'synthetic.bin'
+        $file = [IO.File]::Create($source)
+        try { $file.SetLength(2GB) } finally { $file.Dispose() }
+        $inner = Join-Path $tmp 'inner.7z'
+        & $Engine a -mx1 -mmt1 $inner $source | Out-Null
+        if ($LASTEXITCODE) { throw 'Inner fixture creation failed' }
+        Remove-Item $source
+        $outer = Join-Path $app 'outer.7z'
+        & $Engine a -mx0 -v128k $outer $inner | Out-Null
+        if ($LASTEXITCODE) { throw 'Outer fixture creation failed' }
+        $proc = Start-Interactive $app ('x "' + $outer + '.001"')
+        $progress = Wait-Window $proc 'ArcFlow - 正在解压'
+        $condition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'CurrentStation')
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        $targets = @(8,45,82)
+        $last = -1
+        $shots = 0
+        while ([DateTime]::UtcNow -lt $deadline -and $shots -lt $targets.Count) {
+            $text = (Get-Texts $progress) -join '|'
+            if ($text -match '第 2 层' -and $text -match '(\d+)%\s+·') {
+                $value = [int]$Matches[1]
+                if ($value -lt $last) { throw "Progress regressed: $last -> $value" }
+                $last = $value
+                if ($value -ge $targets[$shots] -and $value -lt 100) {
+                    $station = $progress.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+                    Check "Live 7-Zip extraction $value%" ($station.Current.Name -eq '7-Zip 解压' -and $text -match 'GB') $text
+                    Save-Window $progress "transfer-$shots"
+                    $shots++
+                }
+            }
+            Start-Sleep -Milliseconds 35
+        }
+        Check 'Three live progress samples from nested split archive' ($shots -eq 3)
+        $result = Wait-Window $proc 'ArcFlow - 解压结果通知' 60000
+        Save-Window $result 'transfer-result'
+        Click-Button $result '确定'
+        Check 'Nested split extraction completes' ((Wait-Exit $proc) -eq 0 -and (Get-Item (Join-Path $app 'synthetic.bin')).Length -eq 2GB)
+        $app = New-App 'cancel-transfer' "appearance=dark`r`n" 0 1
+        $archive = Join-Path $app 'cancel.7z'
+        Copy-Item $inner $archive
+        $proc = Start-Interactive $app ('x "' + $archive + '"')
+        $progress = Wait-Window $proc 'ArcFlow - 正在解压'
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ([DateTime]::UtcNow -lt $deadline -and ((Get-Texts $progress) -join '|') -notmatch '[1-9]\d?%\s+·') {
+            Start-Sleep -Milliseconds 40
+        }
+        Save-Window $progress 'dark-transfer'
+        Send-Escape $progress
+        $result = Wait-Window $proc 'ArcFlow - 解压结果通知'
+        Check 'Esc during 7-Zip reports cancellation' ((Get-SummaryText $result) -match '已取消')
+        Click-Button $result '确定'
+        Check 'Cancelled 7-Zip publishes nothing' ((Wait-Exit $proc) -ne 0 -and !(Test-Path (Join-Path $app 'synthetic.bin')))
+    }
 
     # A. Encrypted archive: wrong library candidates -> manual prompt (wrong then correct) -> success summary.
     $appA = New-App 'app-a' "appearance=light`r`n[password]`r`n1=wrong-one`r`n2=wrong-two`r`n" 0 1

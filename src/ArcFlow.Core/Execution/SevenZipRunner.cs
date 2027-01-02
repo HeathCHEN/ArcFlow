@@ -1,6 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
 namespace ArcFlow.Core.Execution
 {
@@ -71,6 +75,51 @@ namespace ArcFlow.Core.Execution
 
     internal enum AttemptKind { Succeeded, Cancelled, Unsupported, RetryableFailure, Failed }
 
+    internal static class SevenZipProgress
+    {
+        private static readonly Regex Row = new Regex(@"^\s*([0-9]{1,3})\s*[%％](?:\s+([0-9]+))?(?:\s+[-+T]\s+(.+))?\s*$", RegexOptions.CultureInvariant);
+
+        // 7-Zip flushes the current row before emitting its erasing CR on the next update.
+        internal static async Task<string> Read(TextReader reader, Action<int, string> report)
+        {
+            var diagnostics = new StringBuilder();
+            var row = new StringBuilder();
+            var buffer = new char[4096];
+            var last = -1;
+            var lastName = "";
+            int count;
+            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) != 0)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    var c = buffer[i];
+                    if (c != '\r' && c != '\n' && c != '\b') row.Append(c);
+                    var end = c == '\r' || c == '\n' || c == '\b';
+                    if (!end && i != count - 1) continue;
+                    var text = row.ToString();
+                    var match = Row.Match(text);
+                    int percent;
+                    if (match.Success && int.TryParse(match.Groups[1].Value, out percent) && percent <= 100)
+                    {
+                        var name = match.Groups[3].Value;
+                        if (name == "" && match.Groups[2].Success) name = "#" + match.Groups[2].Value;
+                        if (percent > last || (percent == last && name != "" && name != lastName))
+                        {
+                            last = percent;
+                            lastName = name;
+                            report(percent, name);
+                        }
+                    }
+                    else if (end && !String.IsNullOrWhiteSpace(text) && !Regex.IsMatch(text, @"^\s*\d+[KMG] Scan "))
+                        diagnostics.AppendLine(text);
+                    if (end) row.Clear();
+                }
+            }
+            if (row.Length != 0 && !Row.IsMatch(row.ToString())) diagnostics.Append(row);
+            return diagnostics.ToString();
+        }
+    }
+
     public sealed class SevenZipRunner
     {
         public SevenZipRunResult Run(string exePath, string args, bool hidden, JobObject job = null, Func<bool> cancel = null)
@@ -107,7 +156,13 @@ namespace ArcFlow.Core.Execution
             return run.ExitCode == 2 ? AttemptKind.RetryableFailure : AttemptKind.Failed;
         }
 
-        private static SevenZipRunResult Execute(string exe, string args, bool hidden, JobObject job, Func<bool> cancel, bool capture)
+        internal static SevenZipRunResult Extract(string exe, string args, Func<bool> cancel, Action<int, string> progress)
+        {
+            return Execute(exe, args + " -bsp2 -sccUTF-8", true, null, cancel, true, progress);
+        }
+
+        private static SevenZipRunResult Execute(string exe, string args, bool hidden, JobObject job, Func<bool> cancel, bool capture,
+            Action<int, string> progress = null)
         {
             var result = new SevenZipRunResult();
             try
@@ -118,8 +173,8 @@ namespace ArcFlow.Core.Execution
                     FileName = exe, Arguments = args ?? "", UseShellExecute = false,
                     CreateNoWindow = hidden, RedirectStandardInput = true,
                     RedirectStandardOutput = true, RedirectStandardError = true,
-                    StandardOutputEncoding = System.Text.Encoding.Default,
-                    StandardErrorEncoding = System.Text.Encoding.Default
+                    StandardOutputEncoding = progress == null ? Encoding.Default : Encoding.UTF8,
+                    StandardErrorEncoding = progress == null ? Encoding.Default : Encoding.UTF8
                 };
                 if (hidden) psi.WindowStyle = ProcessWindowStyle.Hidden;
                 using (var owned = job == null ? new JobObject() : null)
@@ -132,7 +187,8 @@ namespace ArcFlow.Core.Execution
                         (job ?? owned).Assign(p);
                         p.StandardInput.Close();
                         var output = capture ? p.StandardOutput.ReadToEndAsync() : null;
-                        var errors = capture ? p.StandardError.ReadToEndAsync() : null;
+                        var errors = progress != null ? SevenZipProgress.Read(p.StandardError, progress)
+                            : capture ? p.StandardError.ReadToEndAsync() : null;
                         var drainOut = capture ? null : p.StandardOutput.BaseStream.CopyToAsync(System.IO.Stream.Null);
                         var drainErr = capture ? null : p.StandardError.BaseStream.CopyToAsync(System.IO.Stream.Null);
                         while (!p.WaitForExit(100))
