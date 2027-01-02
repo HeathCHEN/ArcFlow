@@ -173,7 +173,11 @@ namespace ArcFlow.Settings
         {
             var menuLabels = new string[ShellMenuService.Items.Count];
             for (var i = 0; i < ShellMenuService.Items.Count; i++)
+            {
                 menuLabels[i] = ShellMenuService.NormalizeLabel(snapshot.Get(ShellMenuService.Items[i].Key), i);
+                if (Localization.Normalize(snapshot.Get("language")) == Localization.English)
+                    menuLabels[i] = Localization.TranslateMenuName(menuLabels[i], i);
+            }
             return menuLabels;
         }
 

@@ -414,7 +414,7 @@ ArcFlow 设置	ArcFlow Settings
 
 
 
-选择文件	Choose files
+选择文件	Choose file
 
 
 
@@ -3182,7 +3182,7 @@ ArcFlow-配置备份.ini	ArcFlow-settings-backup.ini
 
 
 
-^【(?<category>新增|修复|调整|其他)】$	^【(?<category>新增|修复|调整|其他)】$
+
 
 
 
@@ -3374,7 +3374,7 @@ ArcFlow-配置备份.ini	ArcFlow-settings-backup.ini
 
 
 
-增加	Add
+增加	Increase
 
 
 
@@ -6510,7 +6510,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-当 7-Zip 返回非零退出码且任务未取消时，若已解出总大小达到原包大小的该百分比，仍判定为成功；结果大小不小于原包时同样判定成功。	If 7-Zip returns a non-zero exit code and the task was not cancelled, extraction is still considered successful when the extracted size reaches this percentage of the original archive. Results equal to or larger than the original archive are also treated as successful.
+仅适用于可容错的 7-Zip 错误。解出总量须严格超过原包大小的该百分比，或不小于原包大小。取消、缺卷、密码错误和安全拒绝不适用。	For recoverable 7-Zip errors only. Output must exceed this percentage of the archive size or be at least as large as the archive. Excludes cancellation, missing volumes, password errors and safety checks.
 
 
 
@@ -7046,7 +7046,7 @@ WinRAR 安装位置	WinRAR installation location
 
 
 
-选择要显示在资源管理器 ArcFlow 子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可从子菜单中移除对应命令。	Choose commands to show in the Explorer ArcFlow submenu, then click the button below to apply. Turn an item off and apply to remove it from the submenu.
+选择资源管理器 ArcFlow 子菜单中的命令并应用。旧版升级后请重新应用以启用多选聚合。取消勾选并应用即可移除命令。	Choose commands for the Explorer ArcFlow submenu and apply. After upgrading, reapply to group multiple selections. Uncheck a command and apply to remove it.
 
 
 
@@ -7734,7 +7734,7 @@ GitHub 项目	GitHub project
 
 
 
-x --rules=off --exclude-ext=tmp --exclude-name=广告 "C:\\docs\\sample.zip"	x --rules=off --exclude-ext=tmp --exclude-name=广告 "C:\\docs\\sample.zip"
+x --rules=off --exclude-ext=tmp --exclude-name=广告 "C:\\docs\\sample.zip"	x --rules=off --exclude-ext=tmp --exclude-name=ads "C:\\docs\\sample.zip"
 
 
 
@@ -7814,7 +7814,7 @@ x --rules=off --exclude-ext=tmp --exclude-name=广告 "C:\\docs\\sample.zip"	x -
 
 
 
-x "--folder-name=整理结果" "--output=D:\\Output" "C:\\docs\\sample.zip"	x "--folder-name=整理结果" "--output=D:\\Output" "C:\\docs\\sample.zip"
+x "--folder-name=整理结果" "--output=D:\\Output" "C:\\docs\\sample.zip"	x "--folder-name=Sorted" "--output=D:\\Output" "C:\\docs\\sample.zip"
 
 
 
@@ -7942,7 +7942,7 @@ x "--folder-name=整理结果" "--output=D:\\Output" "C:\\docs\\sample.zip"	x "-
 
 
 
-list "--password=示例密码" "C:\\资料\\加密.7z"	list "--password=示例密码" "C:\\资料\\加密.7z"
+list "--password=示例密码" "C:\\资料\\加密.7z"	list "--password=example" "C:\\Data\\encrypted.7z"
 
 
 
@@ -7974,7 +7974,7 @@ list "--password=示例密码" "C:\\资料\\加密.7z"	list "--password=示例�
 
 
 
-t --notify=off "--result=D:\\Output\\check.json" "C:\\资料\\待解压.part1.rar"	t --notify=off "--result=D:\\Output\\check.json" "C:\\资料\\待解压.part1.rar"
+t --notify=off "--result=D:\\Output\\check.json" "C:\\资料\\待解压.part1.rar"	t --notify=off "--result=D:\\Output\\check.json" "C:\\Data\\archive.part1.rar"
 
 
 
@@ -8006,7 +8006,7 @@ t --notify=off "--result=D:\\Output\\check.json" "C:\\资料\\待解压.part1.ra
 
 
 
-x --notify=off --open-folder=off --mojibake=off "--password=示例密码" "--result=D:\\Output\\x.json" "C:\\资料\\加密.zip"	x --notify=off --open-folder=off --mojibake=off "--password=示例密码" "--result=D:\\Output\\x.json" "C:\\资料\\加密.zip"
+x --notify=off --open-folder=off --mojibake=off "--password=示例密码" "--result=D:\\Output\\x.json" "C:\\资料\\加密.zip"	x --notify=off --open-folder=off --mojibake=off "--password=example" "--result=D:\\Output\\x.json" "C:\\Data\\encrypted.zip"
 
 
 
@@ -8038,7 +8038,7 @@ x --notify=off --open-folder=off --mojibake=off "--password=示例密码" "--res
 
 
 
-detect "C:\\docs\\sample.zip" "C:\\资料\\待解压.part1.rar"	detect "C:\\docs\\sample.zip" "C:\\资料\\待解压.part1.rar"
+detect "C:\\docs\\sample.zip" "C:\\资料\\待解压.part1.rar"	detect "C:\\docs\\sample.zip" "C:\\Data\\archive.part1.rar"
 
 
 
@@ -8070,7 +8070,7 @@ detect "C:\\docs\\sample.zip" "C:\\资料\\待解压.part1.rar"	detect "C:\\docs
 
 
 
-detect --verify=on "--result=D:\\Output\\detect.json" "C:\\资料\\待解压.part1.rar"	detect --verify=on "--result=D:\\Output\\detect.json" "C:\\资料\\待解压.part1.rar"
+detect --verify=on "--result=D:\\Output\\detect.json" "C:\\资料\\待解压.part1.rar"	detect --verify=on "--result=D:\\Output\\detect.json" "C:\\Data\\archive.part1.rar"
 
 
 
@@ -8102,7 +8102,7 @@ detect --verify=on "--result=D:\\Output\\detect.json" "C:\\资料\\待解压.par
 
 
 
-detect --encoding=on --deep=on "C:\\资料\\外层.zip"	detect --encoding=on --deep=on "C:\\资料\\外层.zip"
+detect --encoding=on --deep=on "C:\\资料\\外层.zip"	detect --encoding=on --deep=on "C:\\Data\\outer.zip"
 
 
 
@@ -8150,7 +8150,7 @@ detect --encoding=on --deep=on "C:\\资料\\外层.zip"	detect --encoding=on --d
 
 
 
-detect --verify=on --encoding=on "--password=示例密码" "C:\\资料\\加密.7z"	detect --verify=on --encoding=on "--password=示例密码" "C:\\资料\\加密.7z"
+detect --verify=on --encoding=on "--password=示例密码" "C:\\资料\\加密.7z"	detect --verify=on --encoding=on "--password=example" "C:\\Data\\encrypted.7z"
 
 
 
@@ -8230,7 +8230,7 @@ detect --verify=on --encoding=on "--password=示例密码" "C:\\资料\\加密.7
 
 
 
-o "C:\\资料\\待解压.zip"	o "C:\\资料\\待解压.zip"
+o "C:\\资料\\待解压.zip"	o "C:\\Data\\archive.zip"
 
 
 
@@ -8262,7 +8262,7 @@ o "C:\\资料\\待解压.zip"	o "C:\\资料\\待解压.zip"
 
 
 
-xc "C:\\资料\\待解压.zip"	xc "C:\\资料\\待解压.zip"
+xc "C:\\资料\\待解压.zip"	xc "C:\\Data\\archive.zip"
 
 
 
@@ -8294,7 +8294,7 @@ xc "C:\\资料\\待解压.zip"	xc "C:\\资料\\待解压.zip"
 
 
 
-xto "C:\\资料\\待解压.zip"	xto "C:\\资料\\待解压.zip"
+xto "C:\\资料\\待解压.zip"	xto "C:\\Data\\archive.zip"
 
 
 
@@ -11232,7 +11232,7 @@ ArcFlow - 解压前预览	ArcFlow - Preview before extraction
 
 
 
-解压勾选的条目；没有勾选时解压当前选中的条目	Extract checked entries; if none checked, extract the current selection
+解压勾选的条目；没有勾选时解压当前选中的条目	Extract checked items; if none are checked, extract the currently selected item
 
 
 
@@ -11662,7 +11662,7 @@ ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
-^自动解压完成:\\s*(.+)$	^自动解压完成:\s*(.+)$
+
 
 
 
@@ -11694,7 +11694,7 @@ ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
-^跳过加密压缩包(?:（自动尝试密码失败）)?:\\s*(.+)$	^跳过加密压缩包(?:（自动尝试密码失败）)?:\s*(.+)$
+
 
 
 
@@ -11742,7 +11742,6 @@ ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
-^自动解压失败:\\s*(.+?)\\s+/\\s*(.+)$	^自动解压失败:\s*(.+?)\s+/\s*(.+)$
 
 
 
@@ -11758,7 +11757,8 @@ ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
-^无法读取压缩包:\\s*(.+)$	^无法读取压缩包:\s*(.+)$
+
+
 
 
 
@@ -11790,7 +11790,7 @@ ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
-^分卷还没到齐:\\s*(.+)$	^分卷还没到齐:\s*(.+)$
+
 
 
 
@@ -11838,7 +11838,6 @@ ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
-^解压时发现分卷未到齐，等待后重试:\\s*(.+?)\\s+/\\s*(.+)$	^解压时发现分卷未到齐，等待后重试:\s*(.+?)\s+/\s*(.+)$
 
 
 
@@ -11854,7 +11853,8 @@ ArcFlow - 输入密码	ArcFlow - Enter password
 
 
 
-^开始自动解压:\\s*(.+)$	^开始自动解压:\s*(.+)$
+
+
 
 
 
@@ -12878,7 +12878,6 @@ Star 收藏	Star
 
 
 
-正在读取压缩包目录…	Reading archive listing…
 
 
 
@@ -13114,9 +13113,8 @@ Star 收藏	Star
 
 展开或收起自动复制设置	Expand or collapse auto-copy settings
 
-选择文件	Choose file
 
-压缩	Compression
+压缩	Compress
 
 预览与缓存	Preview and cache
 
@@ -13228,7 +13226,6 @@ deleteExp 移入回收站并清理空目录；改名规则已移至最终产物�
 
 最终产物	Final outputs
 
-密码文件	Password files
 
 后缀标记解压中文件	Mark in-progress files with suffix
 

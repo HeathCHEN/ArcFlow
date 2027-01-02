@@ -99,9 +99,6 @@ namespace ArcFlow.Cli
                     case "plan": return RunPlan(cli);
                     case "watch": return RunWatch();
                     case "preview": return RunPreviewWindow(cli);
-                    case "xto":
-                        if (!ChooseOutput(cli)) return 1;
-                        break;
                 }
                 var options = new ConfigOptions(AppDir, true, ProductInfo.ConfigRevision);
                 var configService = ConfigService.Open(PathUtil.ConfigPath(AppDir), options);
@@ -112,6 +109,8 @@ namespace ArcFlow.Cli
                     WriteStderr("ArcFlow: 已自动修复密码库，原文件已备份为 " + Path.GetFileName(repair.BackupPath) + "。\n");
                 }
                 var config = configService.Snapshot();
+                UiText.SetCurrent(config.Get("language"));
+                if (cli.Command == "xto" && !ChooseOutput(cli)) return 1;
                 if (cli.Command == "xc" && cli.CodePage == 0 && !ChooseCodePage(cli, configService)) return 1;
                 if (cli.Command == "detect") return RunDetect(cli, config);
                 if (cli.Command == "list") return RunList(cli, config);
@@ -343,7 +342,7 @@ namespace ArcFlow.Cli
         private static T RunOperation<T>(CliArguments cli, LiveTask live, string action, bool progress, Func<Func<bool>, T> run)
         {
             if (!progress || !DesktopInteractive(cli)) return run(() => live.Check(null));
-            using (var session = new InteractiveExtractionSession(true, "正在" + action + "：" + Path.GetFileName(cli.Sources[0]), action))
+            using (var session = new InteractiveExtractionSession(true, UiText.T("正在" + action + "：") + Path.GetFileName(cli.Sources[0]), action))
                 return session.Run(() => run(() => live.Check(session.IsCancelled)));
         }
 
@@ -491,8 +490,8 @@ namespace ArcFlow.Cli
             var names = groups.Select(group => Path.GetFileName(group.First))
                 .Where(name => !string.IsNullOrEmpty(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var initial = names.Count == 1
-                ? "正在解压：" + names[0]
-                : "正在处理 " + names.Count + " 个压缩包";
+                ? UiText.T("正在解压：") + names[0]
+                : UiText.Format("正在处理 {1} 个压缩包", names.Count);
             using (var session = new InteractiveExtractionSession(showProgress, initial))
             {
                 foreach (var request in requests)

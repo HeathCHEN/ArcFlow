@@ -5,7 +5,6 @@
 应用发送到菜单设置	Apply Send To menu settings
 已注册发送到菜单	Registered Send To menu
 已删除发送到菜单	Removed Send To menu
-压缩	Compress
 复制	Copy
 日志	Log
 部分成功	Partial success
@@ -16,12 +15,20 @@
 已提示	Prompted
 静默后台	Silent background
 展示解压流程	Show extraction flow
-静默解压（不显示进度/结果窗口）	Silent extraction (no progress/result windows)
 按正常流程展示解压流程	Show extraction flow normally
 ArcFlow 下载监视	ArcFlow Download Watch
 ArcFlow 下载监视（已暂停）	ArcFlow Download Watch (paused)
-打开 ArcFlow 设置	Open ArcFlow Settings
-暂停监视	Pause watching
+暂停监视	Pause monitoring
+外观：自动	Appearance: Auto
+至少\s	At least\s
+外观：白天	Appearance: Light
+外观：黑夜	Appearance: Dark
+……另有 {1} 项	…and {1} more
+结果：成功	Result: Success
+结果：已取消	Result: Cancelled
+将按记录中的参数和当前设置重新处理全部输入，包括已成功的项目。请确认输出位置和删除选项。密码不会从历史记录中恢复。	Retry all inputs, including successful ones, with recorded arguments and current settings. Check output locations and deletion settings. Passwords are not restored from history.
+将把整个资源管理器的右键菜单切换为 Windows 10 经典样式。请在方便时注销并重新登录以生效。\n\n此改动影响所有程序；Windows 更新后可能需要重新设置。\n\n继续吗？	Switch Explorer to the Windows 10 classic context menu. Sign out and back in to apply.\n\nThis affects all apps and may need to be reapplied after a Windows update.\n\nContinue?
+将恢复 Windows 11 默认右键菜单。请在方便时注销并重新登录以生效。\n\n继续吗？	Restore the default Windows 11 context menu. Sign out and back in to apply.\n\nContinue?
 立即扫描	Scan now
 退出下载监视	Exit Download Watch
 下载监视已启动	Download watch started
@@ -48,14 +55,11 @@ ArcFlow 下载监视（已暂停）	ArcFlow Download Watch (paused)
 静态后台	Silent background
 ArcFlow - 解锁密码库	ArcFlow - Unlock password library
 ArcFlow - 输入压缩包密码	ArcFlow - Enter archive password
-ArcFlow - 输入密码	ArcFlow - Enter password
 此压缩包已加密，请输入密码以解压所选文件。	This archive is encrypted. Enter its password to extract the selected files.
-ArcFlow - 解压前预览	ArcFlow - Preview before extraction
 ArcFlow - 正在检查压缩包	ArcFlow - Checking archive
 ArcFlow - 检查压缩包	ArcFlow - Check archive
 ArcFlow - 解压结果通知	ArcFlow - Extraction result
 ArcFlow - 智能解压	ArcFlow - Smart Extract
-ArcFlow - 取消任务	ArcFlow - Cancel task
 ArcFlow - 回滚更新	ArcFlow - Roll back update
 ArcFlow - 导入配置	ArcFlow - Import settings
 ArcFlow - 密码库	ArcFlow - Password library
@@ -67,7 +71,6 @@ ArcFlow - 乱码文件名	ArcFlow - Garbled filenames
 ArcFlow - 复制确认	ArcFlow - Copy confirmation
 读取配置	Read settings
 格式识别与内嵌扫描	Format detection and embedded scan
-解压	Extract
 输出整理	Organize output
 预检	Precheck
 检查	Check
@@ -79,7 +82,6 @@ ArcFlow - 复制确认	ArcFlow - Copy confirmation
 启动与交接	Start and handoff
 继续解压	Continue extraction
 复制到目标	Copy to destination
-改名	Rename
 备用工具回退	Fallback tool
 读取目录与校验	Read contents and verify
 排队等待（不计入解压步骤）	Waiting in queue (not counted as extraction step)
@@ -98,19 +100,15 @@ ArcFlow - 复制确认	ArcFlow - Copy confirmation
 请等当前任务结束后再更改密码库保护。	Wait for the current task to finish before changing password library protection.
 使用指定位置时，密码库以明文保存，不能开启密码库保护。	A custom location stores passwords in plain text and cannot be protected.
 请先解锁密码库。	Unlock the password library first.
-请设置至少 8 个字符的解锁密码。	Use at least 8 characters for the unlock password.
 这个分类已被移除，请重新选择。	This category was removed; select another.
 这个分类已被移除，列表已刷新。	This category was removed; list refreshed.
 这个分类还有密码。请先移走或删除其中的密码。	This category still has passwords. Move or delete them first.
 未知分类操作。	Unknown category operation.
-请输入 1 到 40 个字符的分类名称。	Enter a category name of 1 to 40 characters.
-这个分类名称已被使用。	This category name is already in use.
 请选择 .txt、.dic 或 .lst 字典文件保存密码。	Choose a .txt, .dic, or .lst dictionary file to save passwords.
 密码库为空，没有可导出的密码。	Password library is empty; nothing to export.
 请通过主页的「导入配置」恢复加密的密码库。	Restore the encrypted password library via Import settings on Home.
 文件里没有可导入的密码。	No passwords found in the file.
 请输入 1 到 256 个有效字符的密码。	Enter a valid password of 1 to 256 characters.
-密码库里已经有这条密码。	This password is already in the library.
 请先选择要监视的文件夹。	Choose folders to watch first.
 已重置未完成记录，下次扫描会重新检查失败、跳过或提示过的文件。	Reset unfinished records; the next scan will recheck failed, skipped, or prompted files.
 没有需要清理的失效处理标记。	No stale markers to clean.
@@ -153,7 +151,7 @@ detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/�
 完整参考见程序目录的 ArcFlow-Agent.md（简体中文）。	See ArcFlow-Agent.md in the program folder for the complete reference (Simplified Chinese).
 请输入压缩包密码以查看目录。	Enter the archive password to view contents.
 正在准备只读预览…	Preparing read-only preview…
-正在重新读取压缩包…	Re-reading archive…
+正在重新读取压缩包…	rereading the archive…
 本次没有实际检查内藏候选：只读预览不自动展开嵌套压缩包，也不自动解出隐藏的内藏压缩包	No embedded candidates checked: read-only preview does not auto-expand nested archives or auto-extract hidden embedded archives
 只读预览：未自动展开嵌套或内藏压缩包	Read-only preview: nested and embedded archives were not auto-expanded
 已开启自动复制解压结果	Auto-copy extraction results enabled
@@ -185,7 +183,6 @@ detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/�
 未检查	Not checked
 内藏包需要密码	Embedded archive requires a password
 解密失败（密码错误或文件损坏）	Decryption failed (wrong password or damaged file)
-压缩包	Archive
 正在校验文件指纹…	Verifying file fingerprint…
 正在应用解压规则…	Applying extraction rules…
 准备检查内藏压缩包…	Preparing to check embedded archives…
@@ -263,16 +260,11 @@ detect 检测：每个输入输出真实格式、分卷是否齐全/缺失卷/�
 已加密，需要密码	Encrypted; password required
 已加密，需要密码。	Encrypted; password required.
 已解开	Unlocked
-已解压	Extracted
 已解压此文件：	Extracted this file: 
 已打开：	Opened: 
 已取消。	Cancelled.
 已取消打开。	Open cancelled.
-智能解压	Smart Extract
 ArcFlow - 直接打开	ArcFlow - Open directly
-正在读取内层压缩包…	Reading inner archive…
-正在打开…	Opening…
-正在解压…	Extracting…
 ，点击复制	, click to copy
 ，点击可再次复制	, click to copy again
 点击复制密码	Click to copy password
@@ -288,8 +280,6 @@ ArcFlow - 直接打开	ArcFlow - Open directly
 已复制到剪贴板	Copied to clipboard
 已选择嵌套压缩包：	Selected nested archive: 
 已验证密码	Verified password
-解压勾选的条目；没有勾选时解压当前选中的条目	Extract checked items; if none are checked, extract the currently selected item
-按名称搜索已加载的条目	Search loaded entries by name
 选择	Select
 {1} 个文件    ·    解压后 {2}    ·    {3}	{1} file(s)    ·    Extracted size {2}    ·    {3}
 包内顶层 {1} 项（{2} 个文件夹、{3} 个文件）	{1} item(s) at archive root ({2} folder(s), {3} file(s))
@@ -300,18 +290,14 @@ ArcFlow - 直接打开	ArcFlow - Open directly
 预览缓存	preview cache
 无法计算预计解压结构：	Cannot calculate planned extraction structure: 
 预览已关闭	Preview closed
-正在读取压缩包目录	Reading archive listing
-正在读取压缩包目录…	Reading archive listing…
 {1} 个文件    ·    {2}	{1} file(s)    ·    {2}
 减少	Decrease
-增加	Increase
 请手动输入或取消。	enter it manually or cancel.
 可手动输入密码。	You can enter the password manually.
 请点「输入密码」。	Click "Enter password".
 已解开内层压缩包	Unlocked the inner archive
 已解开外层压缩包	Unlocked the outer archive
 继续读取目录…	continuing to read the listing…
-正在重新读取压缩包…	rereading the archive…
 密码由你输入（未能快速校验，已按你的输入重试）	Password entered by you (could not verify quickly; retried with your input)
 密码库没有解开内层压缩包。	Password library could not unlock the inner archive.
 内层压缩包已加密，需要密码。	The inner archive is encrypted; password required.
@@ -373,6 +359,355 @@ ArcFlow - 直接打开	ArcFlow - Open directly
 选择无效。	Invalid selection.
 无法读取预览配置。	Cannot read preview configuration.
 
-后缀标记解压中文件	Mark in-progress files with suffix
 开启后，下载监视自动解压当前层源文件时临时改名为「原名.解压中」（分卷成员不改名），完成/失败/取消/缺卷后恢复原名；嵌套进入内层前先恢复外层，同一时刻最多一个标记；成功且启用删除源文件时删除源文件。右键/CLI 普通解压不改名。启动/扫描发现遗留的 .解压中（含旧版无记录文件）会安全恢复原名。关闭后不改名。	When on, download-watch auto extraction temporarily renames the currently extracting source archive to "name.解压中" (split-volume members are not renamed) and restores the original name after completion/failure/cancellation/missing volumes; entering a nested layer restores the outer layer first so at most one mark exists; the source is deleted on success when source deletion is enabled. Right-click/CLI extraction never renames. Leftover .解压中 files (including legacy files without state records) are safely recovered at startup/scan. When off, no renaming occurs.
 关闭时弹出「发现可解压的文件」窗口列出候选，可选择「立即解压」或「稍后」；选择稍后（或关闭窗口）会记录为已提示，之后把此开关改为开启并保存时会重新处理这些项。开启后按与右键「智能解压」相同的流程处理：自动改名避免冲突、尝试密码库/密码文件/字典文件、按常规页设置处理嵌套与分卷，并记录结果和原因。	When off, a "Ready to extract" window lists candidates with Extract now / Later; Later (or closing the window) marks them as prompted, and switching this on later reprocesses them. When on, extraction follows the same flow as right-click Smart Extract: conflict-safe renaming, password library/files/dictionary, nesting and split volumes from the extraction settings, with results and reasons recorded.
+ArcFlow - 正在解压	ArcFlow - Extracting
+正在准备解压…	Preparing extraction...
+正在准备…	Preparing...
+解压进度	Extraction progress
+正在取消…	Cancelling...
+等待 7-Zip 结束当前步骤	Waiting for 7-Zip to stop
+正在解压：	Extracting:\s
+：	:\s
+等待输入密码：	Waiting for password:\s
+备用引擎处理：	Fallback engine:\s
+ArcFlow - 请输入压缩包密码	ArcFlow - Enter archive password again
+压缩包已加密，密码库已锁定且没有可用密码。请输入压缩包密码：	The archive is encrypted and the password vault is locked with no usable password. Enter the archive password:
+压缩包已加密，密码库中的候选密码都不正确。请输入压缩包密码：	The archive is encrypted and none of the saved passwords worked. Enter the archive password:
+压缩包已加密，密码库中没有可用密码。请输入压缩包密码：	The archive is encrypted and no saved password is available. Enter the archive password:
+密码库已受保护，请输入解锁密码以使用已保存的密码：	The password vault is protected. Enter the vault password to use saved passwords:
+最终结果：	Final result:\s
+原始文件：	Source:\s
+最终产物：	Outputs:
+（文件夹）	 (folder)
+复制位置：	Copied to:
+失败原因：	Failure reasons:
+跳过原因：	Skipped:
+切换自动复制失败：	Failed to toggle auto-copy:\s
+流水线切换	Switch pipeline
+解压流水线视图	Extraction pipeline
+预览流水线视图	Preview pipeline
+监听流水线视图	Watch pipeline
+帧初始化	Initialize frame
+分卷预检与归一	Check and group volumes
+内容识别门禁	Check file signature
+解压前预检	Preflight extraction
+排除规则	Exclusion rules
+内嵌扫描 / 切片	Embedded scan / slicing
+列目录 / 加密检测	List entries / detect encryption
+7-Zip 解压	7-Zip extraction
+回退引擎	Fallback engine
+结果判定	Evaluate result
+嵌套帧回溯清理	Clean up nested frames
+下载监视层标记	Mark active watch layer
+直接输出到目标目录	Output directly to destination
+同名文件夹布局	Named folder layout
+智能布局	Smart layout
+压入嵌套帧	Push nested frame
+嵌套中间包回收	Recycle intermediate archive
+监视复制前通知	Watch notification before copy
+复制到目标目录	Copy to destination
+复制后删除原产物	Remove local outputs after copy
+监视复制后通知	Watch notification after copy
+维护密码记录	Update password records
+乱码检测 / 自动还原	Detect and repair garbled names
+乱码工具兜底	External filename repair
+延迟复制兜底	Deferred copy
+删除源文件	Remove source
+连接与初始化	Connect and initialize
+读取目录 / 规则投影	List entries / project rules
+探测计划	Plan probes
+密码阶段	Password stage
+逐层探测	Probe layers
+关闭与清理	Disconnect and clean up
+监听启动	Start watching
+监听主循环	Watch loop
+监听收尾清理	Stop and clean up
+同步目录事件通知	Sync folder notifications
+应用目录事件	Process folder events
+扫描监视目录	Scan watched folders
+恢复遗留标记	Restore leftover markers
+等待分卷补齐	Wait for missing volumes
+稳定性检查	Check stability
+提示或自动处理	Prompt or process automatically
+派发解压流水线	Dispatch extraction
+回溯复查	Recheck on return
+等待下一次扫描	Wait for next scan
+回溯清理本轮	Clean up scan cycle
+读取目录与编码	Read entries and encoding
+密码处理	Password handling
+探测预算与深度限制	Probe budgets and depth limits
+按当前后缀展开	Expand by extension
+内藏压缩包探测	Probe embedded archives
+探测临时清理	Remove temporary probe data
+排除 / 删除 / 重命名规则	Exclude / delete / rename rules
+预览结构投影	Project output tree
+写入预览缓存	Write preview cache
+创建隔离临时目录、设置工作目录、准备结果报告	Create isolated workspace and initialize report
+分卷归一到第一卷；缺卷/未下完等待；RAR5 .r32 单卷不误判	Group by first volume; wait for missing parts without treating standalone RAR5 .r32 files as split sets
+内容识别开关控制的入口门禁	Check whether content detection is enabled
+检查目标盘/临时盘空间与同名冲突	Check destination and temporary space and name conflicts
+按当前排除扩展名/名称重新生成 7-Zip 排除参数	Build 7-Zip exclusions from extensions and names
+内容探测/内嵌扫描/切片/--as-ext 别名，取消时清理临时切片	Detect embedded data, slice or alias with --as-ext; remove temporary slices on cancellation
+7-Zip 列目录探测加密与读取状态	Use 7-Zip to check listing and encryption
+密码库/字典/手动输入与自动保存策略	Try the library, dictionary or manual input and apply save policy
+7-Zip x 解压（密码/排除参数/别名切片）	Extract with 7-Zip, passwords, exclusions and aliases
+bsdtar / WinRAR 回退重试	Retry with bsdtar or WinRAR
+产物检查、空包成功、失败归类、临时清理	Check outputs, accept empty archives, classify failures and clean up
+嵌套帧入栈/出栈标记；出栈时回收成功解开的单卷中间包	Track nested frames and recycle successfully extracted single-volume intermediates on return
+下载监视层标记嵌套/外层路径，回溯时恢复	Track active download layers and restore names on return
+单顶层保留，多顶层直接放入，不套压缩包名文件夹	Keep a single top-level item or output multiple items directly without an extra folder
+创建同名文件夹并按需编号	Create a named folder and number it on conflict
+按嵌套开关展开内层/顶层嵌套压缩包	Expand nested archives according to settings
+回收成功解开的单卷嵌套中间包	Recycle successfully extracted single-volume intermediates
+下载监视复制前通知	Notify before copying watched outputs
+回溯阶段复制文件/文件夹到目标文件夹（含复制确认与取消清理）	Copy files and folders on return with confirmation and cancellation cleanup
+复制成功后按配置删除解压产物	Remove local outputs only after a successful copy, if enabled
+下载监视复制后通知	Notify after copying watched outputs
+维护密码使用次数与成功密码缓存	Update usage counts and successful-password cache
+检测乱码名并按编码往返校验自动还原	Verify encoding round trips before restoring garbled names
+调用修复工具并在改名完成后自动关闭	Launch the configured filename repair tool
+无工具调用时执行延迟复制	Run deferred copy when no tool was launched
+按配置在成功后删除源文件	Remove sources after success according to settings
+连接设置窗口并初始化预览状态	Connect to Settings and initialize preview
+解析目录、探测编码、应用规则并渲染树	Parse entries, detect encoding, apply rules and render the tree
+缓存检查、外层密码门、候选与阶段计划	Check cache and outer password, then plan candidates and stages
+外层/内层密码库、解锁与手动输入	Library, unlock and manual passwords for outer and nested archives
+逐节点运行 preview-probe 步骤	Run preview-probe per node
+断开连接并清理预览临时目录	Disconnect and delete temporary preview data
+单实例锁 / 所有权 / 状态载入	Single-instance lock, ownership and state
+读取监视/自动/通知配置	Read watch, automation and notification settings
+循环调度扫描周期	Schedule scan cycles
+回溯：关闭句柄 / 释放锁 / 清理	Close handles, release locks and clean up on return
+同步目录事件通知句柄	Sync folder notification handles
+应用目录事件 / 溢出对账	Process events and reconcile overflow
+清理失效处理标记	Clear stale processing markers
+恢复 .解压中 遗留 / 清理失效项	Restore leftover .解压中 names and remove stale items
+分卷暂存 / 补齐后继续	Track split volumes and continue when complete
+稳定性检查 / 占用重试	Check stability and retry busy files
+自动处理或弹窗询问	Process automatically or prompt
+调用解压流水线（被监视文件）	Run extraction for watched files
+回溯：复查分卷 / 等待下一次扫描	Review split sets and schedule the next scan
+等待目录事件 / 间隔 / 稳定期	Wait for events, intervals or stability
+回溯：清理本轮临时扫描状态	Clear temporary scan state on return
+读取压缩包目录与文件名编码	Read entries and filename encoding
+复用/写入预览缓存	Reuse or write the preview cache
+验证外层/内层密码	Verify outer and nested passwords
+限制探测深度、候选数和体积	Limit depth, candidate count and size
+按当前后缀展开嵌套	Expand nested archives by extension
+内容识别内藏压缩包	Detect embedded archives by content
+失败/取消时清理探测临时目录	Clean up temporary probe data on failure or cancellation
+排除/删除/重命名规则	Exclusion, deletion and renaming rules
+投影预计解压结构	Project expected output structure
+写入目录/树缓存	Cache entries and tree
+关闭连接并清理预览临时目录	Disconnect and clear temporary preview data
+准备与预检	Preparation and preflight
+解压引擎	Extraction engine
+输出整理与规则	Output layout and rules
+嵌套展开	Nested expansion
+任务收尾	Finalize task
+加载与密码	Loading and passwords
+后台探测	Background probes
+结构与规则	Structure and rules
+监听会话	Watch session
+监听扫描周期	Watch cycle
+已启用	Enabled
+回溯完成	Return complete
+执行中	Running
+检查中	Checking
+回溯中	Returning
+已停止	Stopped
+提前停止	Stopped early
+已配置	Configured
+流程步骤 	Pipeline step\s
+ArcFlow 流程	ArcFlow pipeline
+嵌套解压帧	Nested extraction frame
+嵌套预览帧	Nested preview frame
+ · 递归复用同一套流程	 · Reuse pipeline recursively
+ · 再套一层	 · Next layer
+ · 继续递归	 · Continue recursion
+↻ 再套一层…（最多 8 层后回溯）	↻ Next layer (up to 8 before returning)
+↻ 再套一层…（受 previewMaxNested 等限制）	↻ Next layer (subject to previewMaxNested and other limits)
+解压帧	Extraction frame
+嵌套帧 	Nested frame\s
+流程帧	Pipeline frame
+按当前配置	Current configuration
+已完成	Completed
+已关闭	Closed
+应用经典菜单设置	Apply classic menu settings
+已自动修复密码库，原文件已备份为 	Password library repaired automatically. Backup:\s
+当前版本不提供自动更新或回滚，请到发布页手动下载。	This version does not update or roll back automatically. Download releases manually.
+已注册	Registered
+已删除	Deleted
+读取任务日志失败，请重试。 	Could not read task log. Try again.\s
+已暂停	Paused
+这条任务记录已移出列表	This task is no longer listed
+找不到该产物，请刷新任务列表。	Output not found. Refresh the task list.
+产物已移动或删除：	Output moved or removed:\s
+复制任务路径失败，请检查剪贴板后重试。 	Cannot copy task paths. Check the clipboard and retry.\s
+这条任务缺少可安全重试的参数，请重新选择输入。	This task lacks safe retry parameters. Select the inputs again.
+源文件或文件夹已不存在：	Source no longer exists:\s
+找不到 ArcFlow.exe	ArcFlow.exe not found
+处理未成功，退出码 	Operation failed. Exit code:\s
+未能启动任务。	Could not start task.
+正在核对监视配置…	Checking watch settings…
+监视操作失败，请重试。 	Watch operation failed. Try again.\s
+开机自启设置失败。	Could not configure sign-in startup.
+开机自启设置失败：	Could not configure sign-in startup:\s
+检测到旧版 SmartZip 监视正在运行，保存设置或重新登录时将自动接管。	A legacy SmartZip watcher is running. Save settings or sign in again to take over.
+检测到较新的 ArcFlow 监视正在运行，本版本不重复启动。	A newer ArcFlow watcher is running. No duplicate started.
+较新的 ArcFlow 监视正在运行，本版本不停止该实例，也未清理监视记录。	A newer ArcFlow watcher is running. It was not stopped and no records were cleared.
+尚未确认监视已停止，可能仍在处理任务。未清理记录或重启，请稍后重试。	Watch stop not confirmed. A task may be active. No records cleared or restart attempted. Try again later.
+清理监视记录失败，请重试。 	Could not clear watch records. Try again.\s
+检测到较新的 ArcFlow 监视仍在运行，本版本不停止该实例。	A newer ArcFlow watcher is running. This version will not stop it.
+尚未确认监视已停止，可能仍在处理任务。请稍后重试。	Stop not confirmed. A task may be running. Try again later.
+已停止下载监视。	Download watch stopped.
+刷新请求未送达，无法确认后台使用了新配置。请重试或重启监视。	Refresh not delivered. Retry or restart the watcher to apply settings.
+刷新请求已送达，生效情况请以后台代次为准。	Refresh delivered. Check the watcher generation for confirmation.
+尚未确认监视已停止，可能仍在处理任务。未重启，请稍后重试。	Stop not confirmed. A task may be running. Restart deferred.
+已停止原监视实例。	Previous watcher stopped.
+无法停止旧版或其他安装的监视实例（	Unable to stop previous watcher (
+），未启动重复监视，请稍后重试。	). No duplicate started. Please retry.
+已停止旧版 SmartZip 监视并准备接管。	Legacy SmartZip watcher stopped; ready to take over.
+已停止旧版/其他安装的 ArcFlow 监视并准备接管。	Previous ArcFlow watcher stopped; ready to take over.
+检测到其他安装的同版本 ArcFlow 监视正在运行，未重复启动。	Another installation of this version is watching. No duplicate started.
+无法启动后台监视：	Cannot start background watch:\s
+已启动下载监视。	Download watch started.
+已请求启动监视，尚未确认后台实例运行，请稍后刷新状态。	Start requested. Refresh later to confirm the watcher is running.
+找不到 ArcFlow.exe，无法启动后台监视。	ArcFlow.exe not found. Cannot start background watch.
+监视进程未启动。	Watcher did not start.
+已清理 	Cleared\s
+ 个预览缓存文件。	 preview cache files.
+任务记录暂时无法访问。	Task history is temporarily unavailable.
+清空任务日志失败，请重试。 	Could not clear the task log. Try again.\s
+已清空任务日志。	Task log cleared.
+任务列表已刷新，请重新选择任务。	Task list refreshed. Select the task again.
+历史记录不支持控制运行中的任务。	History cannot control running tasks.
+菜单设置已保存，请注销并重新登录。	Menu settings saved. Sign out and back in.
+未能应用菜单设置，请检查权限后重试。	Cannot apply menu settings. Check permissions and retry.
+独立设置窗口暂不支持此操作。	This action is unavailable in standalone settings.
+密码库来源已更改，请刷新后重试。	Library source changed. Refresh and try again.
+密码库文件不存在：	Password library file not found:\s
+密码库读取超时（网络共享无响应）：	Password library read timed out (network share not responding):\s
+密码库读取失败：	Failed to read password library:\s
+这条密码已从密码库移除，列表已刷新。	Password removed from the library. List refreshed.
+未知密码操作。	Unknown password operation.
+导出不能覆盖外部主文件。	Export cannot overwrite the external primary file.
+已按字典格式导出 	Exported as dictionary:\s
+ 条密码	 passwords
+找不到要导入的密码文件。	Import file not found.
+SmartZip 密码列表	SmartZip password list
+ArcFlow 密码列表	ArcFlow password list
+已导入 	Imported\s
+清理非完成记录并裁剪失效项	Clear unfinished records and prune stale entries
+裁剪失效项	Prune stale entries
+：已清理 	: removed\s
+ 条监视记录，保留 	 watch records, retained\s
+ 条。未删除源文件或解压产物。	. No sources or outputs were deleted.
+请选择其他文件，不能覆盖当前配置。	Choose a different file. Cannot overwrite current settings.
+配置已写入并备份到 	Settings written and backed up to\s
+，但重新加载失败，请重新打开设置。 	, but reloading failed. Reopen Settings.\s
+设置已保存，但清理预览缓存失败。 	Settings saved but preview cache cleanup failed.\s
+请等待运行中的任务结束后再导入或重置配置。	Wait for active tasks to finish before importing or resetting settings.
+缺少输入路径。	Missing input path.
+打开发布页	Open releases
+刷新列表	Refresh list
+同组分卷自动归一到第一卷，一批只解压一次。请将全部分卷置于同一文件夹。	Each split set is extracted once per batch, starting with the first volume. Keep all volumes together.
+重置设置失败	Failed to reset settings
+使用记录的参数和当前设置重新运行全部输入	Retry all inputs with recorded arguments and current settings
+仅可重试有完整参数和输入记录的失败、部分成功、取消或中断任务。	Retry requires complete inputs and arguments and a failed, partial, cancelled or interrupted task.
+导入会替换当前配置和密码库。ArcFlow 会先备份当前配置，导入后重新加载设置。	Import replaces settings and the password library. ArcFlow backs up current settings first and reloads after import.
+请先确认配置来源可信，并核对外部工具路径、自动监视、复制和删除源文件设置。	Trust the source before importing. Check external tool paths, automatic monitoring, copying and source deletion settings.
+此压缩包已加密，需要密码	This archive is encrypted and requires a password
+密码不正确，或压缩包已损坏	Wrong password or damaged archive
+压缩包可能不完整	Archive may be incomplete
+解锁后，ArcFlow 会尝试密码库中的记录。取消可跳过密码库。	Unlock to try saved passwords. Cancel to skip the library.
+未能提交全部选中项。	Could not publish all selected items.
+已展开内层压缩包: 	Expanded nested archive:\s
+已提交：	Published:
+手动指定代码页解压	Extract with filename code page
+ArcFlow - 正在压缩	ArcFlow - Compressing
+ArcFlow - 正在复制	ArcFlow - Copying
+ArcFlow - 正在检查	ArcFlow - Checking
+ArcFlow - 检查结果：	ArcFlow - Check results:\s
+ArcFlow - 确认复制	ArcFlow - Confirm copy
+ArcFlow · 文件名编码	ArcFlow · Filename encoding
+选择解压到的文件夹	Choose extraction folder
+选择或输入代码页编号（936 简中，932 日文）	Code page (936 Chinese, 932 Japanese)
+请输入有效的代码页编号。	Enter a valid code page.
+找不到 7-Zip 文件管理器：	7-Zip File Manager not found:\s
+压缩进度	Compression progress
+复制进度	Copy progress
+检查进度	Check progress
+正在压缩：	Compressing:\s
+正在复制：	Copying:\s
+正在检查：	Checking:\s
+已用时 {1} 秒（按 Esc 可取消）	Elapsed: {1} s (Esc to cancel)
+正在处理 {1} 个压缩包	Processing {1} archives
+正在尝试密码库（第 {1}/{2} 条）	Trying saved passwords ({1}/{2})
+备用引擎处理完成：	Fallback completed:\s
+备用引擎检查压缩包：	Checking with fallback engine:\s
+备用引擎验证密码：	Verifying password with fallback engine:\s
+正在用备用引擎解压：	Extracting with fallback engine:\s
+准备解压	Preparing extraction
+识别压缩包	Inspecting archive
+读取压缩包	Reading archive
+整理输出	Organizing output
+提交产物	Publishing outputs
+重命名结果	Renaming results
+修复乱码文件名	Repairing garbled names
+调用乱码处理软件	Opening filename repair tool
+解压结果仍为压缩包。是否继续复制到以下位置？	The outputs are still archives. Copy them to this location?
+检测到解压结果中有疑似乱码的文件名，可以按下面的结果重命名：	Some filenames appear garbled. Suggested renames:
+是否立即重命名？	Rename now?
+选择“否”将打开日文乱码处理软件手动处理，并跳过本次自动复制。	Choose No to launch the external repair tool and skip automatic copying.
+结果摘要	Result summary
+产物：{1} 项	Outputs: {1}
+处理结果：	Outcome:\s
+处理结果：处理成功，但复制未执行（检测到乱码，已调用日文乱码处理软件）	Outcome: Success. Copy skipped because garbled filenames required external repair.
+处理结果：处理成功（压缩包为空或只包含空文件夹）	Outcome: Success (empty archive or empty folders only)
+共 {1} 项，成功 {2} 项	Total: {1}; succeeded: {2}
+耗时：	Duration:\s
+其余任务请查看任务列表。	See the task list for remaining tasks.
+文件大小：	File size:\s
+文件大小：{1} 字节	File size: {1} bytes
+最后阶段：	Last stage:\s
+最终产物：无	Outputs: none
+最终产物：无（压缩包为空或只包含空文件夹）	Outputs: none (empty archive or empty folders only)
+解压完成: 压缩包为空或只包含空文件夹（没有文件）	Extraction complete: empty archive or empty folders only
+原因 / 跳过：	Reasons / skipped:
+检查通过	Check passed
+密码错误	Incorrect password
+检查已取消	Check cancelled
+7-Zip 测试: 使用密码库中的密码	7-Zip test: saved password
+7-Zip 测试: 无密码	7-Zip test: no password
+无法读取压缩包（不是压缩包、格式不支持或文件头损坏）	Cannot read archive: invalid format, unsupported type or damaged header
+压缩包不完整，文件可能还没下载完或已被截断	Incomplete archive. The download may be unfinished or truncated
+密码库已锁定，无可用密码	Password library locked; no password available
+压缩包已加密，密码库中没有可用密码	Encrypted archive; no saved password available
+压缩包数据损坏（CRC 校验失败）	Corrupt archive (CRC error)
+压缩包数据损坏（CRC 校验失败）：	Corrupt archive (CRC error):\s
+不是可识别的压缩包（可能不是压缩包、文件头已损坏或还没下载完整）	Unrecognized archive: invalid format, damaged header or incomplete download
+解锁密码不正确，或加密文件已损坏。	Incorrect unlock password or damaged encrypted file.
+解压嵌套	Extract nested archive
+失败: 	Failed:\s
+跳过: 	Skipped:\s
+复制到: 	Copied to:\s
+警告: 	Warning:\s
+缺少分卷: 	Missing volumes:\s
+缺少分卷：	Missing volumes:\s
+找不到第一卷：	First volume not found:\s
+缺少: 	Missing:\s
+7-Zip 探测: 	7-Zip probe:\s
+密码匹配: 手动输入	Password matched: manual input
+密码匹配: 7-Zip	Password matched: 7-Zip
+结果仍是压缩包	Outputs are still archives
+已取消解压	Extraction cancelled
+结果：成功（部分结果仍是压缩包，未复制）	Result: Success (archive outputs were not copied)
+结果：失败（{1}）	Result: Failed ({1})
+结果：未完成（{1}）	Result: Incomplete ({1})
+结果：已跳过（{1}）	Result: Skipped ({1})
+解压完成：	Extraction completed:\s
+复制完成：	Copy completed:\s
+开始解压：	Extraction started:\s
+（静默后台模式不弹出手动输入；可补充密码库/密码表，或关闭「静默解压」后重试）	 (Silent watch cannot prompt. Add a password or turn off silent extraction and retry.)

@@ -63,6 +63,9 @@ namespace ArcFlow.Settings
             }
 
             source = source.Replace("\r\n", "\n").Replace('\r', '\n');
+            // The packaged text also retains the original SmartZip changelog.
+            var legacy = Regex.Match(source, @"(?m)^\[4\.\d+(?:\.\d+)*\]$");
+            if (legacy.Success) source = source.Substring(0, legacy.Index);
             var matches = ReleaseHeading.Matches(source);
             if (matches.Count == 0)
             {

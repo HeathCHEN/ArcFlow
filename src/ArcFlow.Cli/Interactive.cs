@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
+using ArcFlow.Core;
 using ArcFlow.Core.Config;
 using ArcFlow.Core.Extraction;
 using ArcFlow.Core.Mojibake;
@@ -39,7 +40,7 @@ namespace ArcFlow.Cli
             statusText = initialStatus ?? "";
             form = new Form
             {
-                Text = "ArcFlow - 正在" + action,
+                Text = UiText.T("ArcFlow - 正在" + action),
                 StartPosition = showProgress ? FormStartPosition.CenterScreen : FormStartPosition.Manual,
                 FormBorderStyle = showProgress ? FormBorderStyle.FixedDialog : FormBorderStyle.None,
                 MaximizeBox = false,
@@ -63,18 +64,18 @@ namespace ArcFlow.Cli
             detailLabel = new Label
             {
                 Left = 16, Top = 60, Width = 488, Height = 22, AutoEllipsis = true, UseMnemonic = false,
-                Text = "正在准备…", AccessibleRole = AccessibleRole.StaticText
+                Text = UiText.T("正在准备…"), AccessibleRole = AccessibleRole.StaticText
             };
             bar = new ProgressBar
             {
                 Left = 16, Top = 90, Width = 488, Height = 18, Style = ProgressBarStyle.Marquee,
-                MarqueeAnimationSpeed = 30, AccessibleName = action + "进度", AccessibleRole = AccessibleRole.ProgressBar
+                MarqueeAnimationSpeed = 30, AccessibleName = UiText.T(action + "进度"), AccessibleRole = AccessibleRole.ProgressBar
             };
             statusLabel = title;
             cancelButton = new Button
             {
-                Text = "取消", Left = 424, Top = 132, Width = 80, Height = 28,
-                AccessibleName = "取消", AccessibleRole = AccessibleRole.PushButton
+                Text = UiText.T("取消"), Left = 424, Top = 132, Width = 80, Height = 28,
+                AccessibleName = UiText.T("取消"), AccessibleRole = AccessibleRole.PushButton
             };
             cancelButton.Click += (sender, args) => Cancel();
             form.Controls.AddRange(new Control[] { title, detailLabel, bar, cancelButton });
@@ -98,7 +99,7 @@ namespace ArcFlow.Cli
             timer.Tick += (sender, args) =>
             {
                 if (!completed && showProgress)
-                    detailLabel.Text = "已用时 " + (int)clock.Elapsed.TotalSeconds + " 秒（按 Esc 可取消）";
+                    detailLabel.Text = UiText.Format("已用时 {1} 秒（按 Esc 可取消）", (int)clock.Elapsed.TotalSeconds);
             };
         }
 
@@ -114,8 +115,8 @@ namespace ArcFlow.Cli
                     form.BeginInvoke(new Action(() =>
                     {
                         if (form.IsDisposed) return;
-                        statusLabel.Text = "正在取消…";
-                        detailLabel.Text = "等待 7-Zip 结束当前步骤";
+                        statusLabel.Text = UiText.T("正在取消…");
+                        detailLabel.Text = UiText.T("等待 7-Zip 结束当前步骤");
                         cancelButton.Enabled = false;
                     }));
             }
@@ -169,15 +170,15 @@ namespace ArcFlow.Cli
             switch (progress.EventName)
             {
                 case "run-start":
-                    statusLabel.Text = "正在准备解压…";
+                    statusLabel.Text = UiText.T("正在准备解压…");
                     break;
                 case "step-down-start":
-                    var label = StepLabel(progress.StepId);
+                    var label = UiText.T(StepLabel(progress.StepId));
                     if (label != "")
-                        statusLabel.Text = label + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : "：" + progress.FrameLabel);
+                        statusLabel.Text = label + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : UiText.T("：") + progress.FrameLabel);
                     break;
                 case "extract-start":
-                    statusLabel.Text = "正在解压：" + (progress.FrameLabel ?? "");
+                    statusLabel.Text = UiText.T("正在解压：") + (progress.FrameLabel ?? "");
                     bar.Style = ProgressBarStyle.Marquee;
                     break;
                 case "password-try":
@@ -185,32 +186,32 @@ namespace ArcFlow.Cli
                     int index, total;
                     if (parts.Length == 2 && Int32.TryParse(parts[0], out index) && Int32.TryParse(parts[1], out total) && total > 0)
                     {
-                        statusLabel.Text = "正在尝试密码库（第 " + index + "/" + total + " 条）"
-                            + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : "：" + progress.FrameLabel);
+                        statusLabel.Text = UiText.Format("正在尝试密码库（第 {1}/{2} 条）", index, total)
+                            + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : UiText.T("：") + progress.FrameLabel);
                         bar.Style = ProgressBarStyle.Continuous;
                         bar.Maximum = total;
                         bar.Value = Math.Min(Math.Max(index - 1, 0), total);
                     }
                     break;
                 case "password-prompt":
-                    statusLabel.Text = "等待输入密码：" + (progress.FrameLabel ?? "");
+                    statusLabel.Text = UiText.T("等待输入密码：") + (progress.FrameLabel ?? "");
                     break;
                 case "fallback-list":
                 case "fallback-list-done":
-                    statusLabel.Text = "备用引擎检查压缩包：" + (progress.StepId ?? "")
-                        + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : "：" + progress.FrameLabel);
+                    statusLabel.Text = UiText.T("备用引擎检查压缩包：") + (progress.StepId ?? "")
+                        + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : UiText.T("：") + progress.FrameLabel);
                     bar.Style = ProgressBarStyle.Marquee;
                     break;
                 case "fallback-verify":
-                    statusLabel.Text = "备用引擎验证密码：" + (progress.StepId ?? "");
+                    statusLabel.Text = UiText.T("备用引擎验证密码：") + (progress.StepId ?? "");
                     break;
                 case "fallback-extract":
-                    statusLabel.Text = "正在用备用引擎解压：" + (progress.StepId ?? "")
-                        + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : "：" + progress.FrameLabel);
+                    statusLabel.Text = UiText.T("正在用备用引擎解压：") + (progress.StepId ?? "")
+                        + (string.IsNullOrEmpty(progress.FrameLabel) ? "" : UiText.T("：") + progress.FrameLabel);
                     bar.Style = ProgressBarStyle.Marquee;
                     break;
                 case "fallback-extract-done":
-                    statusLabel.Text = "备用引擎处理完成：" + (progress.StepId ?? "");
+                    statusLabel.Text = UiText.T("备用引擎处理完成：") + (progress.StepId ?? "");
                     break;
             }
         }
@@ -286,8 +287,8 @@ namespace ArcFlow.Cli
         {
             lock (promptGate)
                 return (bool)form.Invoke(new Func<bool>(() =>
-                    MessageBox.Show(form, "解压结果仍为压缩包。是否继续复制到以下位置？\n" + destination,
-                        "ArcFlow - 确认复制", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBox.Show(form, UiText.T("解压结果仍为压缩包。是否继续复制到以下位置？") + "\n" + destination,
+                        UiText.T("ArcFlow - 确认复制"), MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                         MessageBoxDefaultButton.Button2) == DialogResult.Yes));
         }
 
@@ -295,7 +296,7 @@ namespace ArcFlow.Cli
         {
             var message = request == null ? "" : (request.Message ?? "");
             if (message == "" && request != null) message = MojibakeService.BuildConfirmMessage(request.Plan);
-            return MessageBox.Show(form, message, "ArcFlow - 乱码文件名",
+            return MessageBox.Show(form, UiText.TranslateDetail(message), UiText.T("ArcFlow - 乱码文件名"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
         }
 
@@ -317,7 +318,7 @@ namespace ArcFlow.Cli
         {
             using (var dialog = new Form
             {
-                Text = title,
+                Text = UiText.T(title),
                 StartPosition = FormStartPosition.CenterScreen,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false,
@@ -330,7 +331,7 @@ namespace ArcFlow.Cli
                 var head = new Label
                 {
                     Left = 16, Top = 14, Width = 428, Height = 38, UseMnemonic = false,
-                    Text = description, AccessibleRole = AccessibleRole.StaticText
+                    Text = UiText.T(description), AccessibleRole = AccessibleRole.StaticText
                 };
                 var file = new Label
                 {
@@ -340,24 +341,24 @@ namespace ArcFlow.Cli
                 var errorLabel = new Label
                 {
                     Left = 16, Top = 78, Width = 428, Height = 20, UseMnemonic = false,
-                    ForeColor = Color.Firebrick, Text = error ?? "",
+                    ForeColor = Color.Firebrick, Text = UiText.T(error ?? ""),
                     AccessibleRole = AccessibleRole.StaticText
                 };
                 var input = new TextBox
                 {
                     Left = 16, Top = 104, Width = 428, MaxLength = 256,
-                    UseSystemPasswordChar = true, AccessibleName = "密码", AccessibleRole = AccessibleRole.Text
+                    UseSystemPasswordChar = true, AccessibleName = UiText.T("密码"), AccessibleRole = AccessibleRole.Text
                 };
                 var ok = new Button
                 {
-                    Text = "确定", Left = 268, Top = 154, Width = 80, Height = 28,
-                    DialogResult = DialogResult.OK, AccessibleName = "确定",
+                    Text = UiText.T("确定"), Left = 268, Top = 154, Width = 80, Height = 28,
+                    DialogResult = DialogResult.OK, AccessibleName = UiText.T("确定"),
                     AccessibleRole = AccessibleRole.PushButton, Enabled = false
                 };
                 var cancel = new Button
                 {
-                    Text = "取消", Left = 364, Top = 154, Width = 80, Height = 28,
-                    DialogResult = DialogResult.Cancel, AccessibleName = "取消",
+                    Text = UiText.T("取消"), Left = 364, Top = 154, Width = 80, Height = 28,
+                    DialogResult = DialogResult.Cancel, AccessibleName = UiText.T("取消"),
                     AccessibleRole = AccessibleRole.PushButton
                 };
                 input.TextChanged += (sender, args) => ok.Enabled = input.Text.Length > 0;

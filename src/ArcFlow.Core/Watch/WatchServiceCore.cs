@@ -733,7 +733,7 @@ namespace ArcFlow.Core.Watch
 
         internal void NotifyStartup()
         {
-            Emit("startup", "", English ? "Download watch started" : "下载监视已启动", true, "");
+            Emit("startup", "", NoticeText("下载监视已启动"), true, "");
             FlowTrace.SetMeta("下载监视已启动");
         }
 
@@ -915,53 +915,46 @@ namespace ArcFlow.Core.Watch
             return outcome;
         }
 
+        private string NoticeText(string text)
+        {
+            return English ? UiText.T(text, UiText.English) : text;
+        }
+
+        private string NoticeReason(string template, string reason)
+        {
+            const string hint = "（静默后台模式不弹出手动输入；可补充密码库/密码表，或关闭「静默解压」后重试）";
+            var detail = reason.EndsWith(hint, StringComparison.Ordinal)
+                ? NoticeText(reason.Substring(0, reason.Length - hint.Length)) + NoticeText(hint)
+                : NoticeText(reason);
+            return NoticeText(template).Replace("{1}", Summary(detail));
+        }
+
+        private string NoticeBody(string title, string name, string result, List<string> frames, bool showChain)
+        {
+            var body = NoticeText(title) + Summary(name, 96) + "\n" + result;
+            if (showChain && frames.Count > 1)
+                body += "\n" + NoticeText("链路：") + Summary(WatchStateStore.ChainArrowText(frames), 120);
+            return body;
+        }
+
         private string DoneMessage(WatchOutcome outcome, string name, List<string> frames, bool showChain)
         {
-            var english = English;
-            if (english)
-            {
-                var summary = outcome.Outcome == "done" ? "Result: Success"
-                    : outcome.Outcome == "failed" || outcome.Outcome == "deleteFailed"
-                        ? "Result: Failed (" + Summary(outcome.Reason == "" ? "未知原因" : outcome.Reason) + ")"
-                        : "Result: Incomplete (" + Summary(outcome.Reason == "" ? "原因未知" : outcome.Reason) + ")";
-                var body = "Extraction completed: " + Summary(name, 96) + "\n" + summary;
-                if (showChain && frames.Count > 1) body += "\nChain: " + Summary(WatchStateStore.ChainArrowText(frames), 120);
-                return body;
-            }
-            var zhSummary = outcome.Outcome == "done" ? "结果：成功"
+            var summary = outcome.Outcome == "done" ? NoticeText("结果：成功")
                 : outcome.Outcome == "failed" || outcome.Outcome == "deleteFailed"
-                    ? "结果：失败（" + Summary(outcome.Reason == "" ? "未知原因" : outcome.Reason) + "）"
-                    : "结果：未完成（" + Summary(outcome.Reason == "" ? "原因未知" : outcome.Reason) + "）";
-            var zhBody = "解压完成：" + Summary(name, 96) + "\n" + zhSummary;
-            if (showChain && frames.Count > 1) zhBody += "\n链路：" + Summary(WatchStateStore.ChainArrowText(frames), 120);
-            return zhBody;
+                    ? NoticeReason("结果：失败（{1}）", outcome.Reason == "" ? "未知原因" : outcome.Reason)
+                    : NoticeReason("结果：未完成（{1}）", outcome.Reason == "" ? "原因未知" : outcome.Reason);
+            return NoticeBody("解压完成：", name, summary, frames, showChain);
         }
 
         private string CopyMessage(string state, string reason, bool partialSkipped, string name, List<string> frames, bool showChain)
         {
-            var english = English;
             string summary;
-            if (english)
-            {
-                if (state == "cancelled") summary = "Result: Cancelled";
-                else if (state == "failed") summary = "Result: Failed (" + Summary(reason == "" ? "未知原因" : reason) + ")";
-                else if (state == "skipped") summary = "Result: Skipped (" + Summary(reason == "" ? "结果仍是压缩包" : reason) + ")";
-                else if (reason != "") summary = "Result: Failed (" + Summary(reason) + ")";
-                else if (partialSkipped) summary = "Result: Success (some results are still archives and were not copied)";
-                else summary = "Result: Success";
-                var body = "Copy completed: " + Summary(name, 96) + "\n" + summary;
-                if (showChain && frames.Count > 1) body += "\nChain: " + Summary(WatchStateStore.ChainArrowText(frames), 120);
-                return body;
-            }
-            if (state == "cancelled") summary = "结果：已取消";
-            else if (state == "failed") summary = "结果：失败（" + Summary(reason == "" ? "未知原因" : reason) + "）";
-            else if (state == "skipped") summary = "结果：已跳过（" + Summary(reason == "" ? "结果仍是压缩包" : reason) + "）";
-            else if (reason != "") summary = "结果：失败（" + Summary(reason) + "）";
-            else if (partialSkipped) summary = "结果：成功（部分结果仍是压缩包，未复制）";
-            else summary = "结果：成功";
-            var zhBody = "复制完成：" + Summary(name, 96) + "\n" + summary;
-            if (showChain && frames.Count > 1) zhBody += "\n链路：" + Summary(WatchStateStore.ChainArrowText(frames), 120);
-            return zhBody;
+            if (state == "cancelled") summary = NoticeText("结果：已取消");
+            else if (state == "failed") summary = NoticeReason("结果：失败（{1}）", reason == "" ? "未知原因" : reason);
+            else if (state == "skipped") summary = NoticeReason("结果：已跳过（{1}）", reason == "" ? "结果仍是压缩包" : reason);
+            else if (reason != "") summary = NoticeReason("结果：失败（{1}）", reason);
+            else summary = NoticeText(partialSkipped ? "结果：成功（部分结果仍是压缩包，未复制）" : "结果：成功");
+            return NoticeBody("复制完成：", name, summary, frames, showChain);
         }
 
         private void EmitDoneNotice(string first, string sig, string name, WatchOutcome outcome, List<string> frames,
@@ -980,10 +973,8 @@ namespace ArcFlow.Core.Watch
             var name = Path.GetFileName(first);
             var showChain = Config.GetBool("watchShowChain", false);
             var silent = Config.GetBool("watchSilent", true);
-            var english = English;
             var chain = showChain ? name : "";
             var started = false;
-            var copying = false;
             var copyAttempted = false;
             var doneEmitted = false;
             var copyEmitted = false;
@@ -1059,7 +1050,7 @@ namespace ArcFlow.Core.Watch
                         Store.Log("开始自动解压: " + first);
                         if (NotifyOnce(first, sig, "started"))
                         {
-                            var startMessage = english ? "Extraction started: " + Summary(name, 96) : "开始解压：" + Summary(name, 96);
+                            var startMessage = NoticeText("开始解压：") + Summary(name, 96);
                             Emit("start", first, startMessage, true, chain);
                         }
                     }
@@ -1079,7 +1070,6 @@ namespace ArcFlow.Core.Watch
                     }
                     if (p.EventName == "step-down-start" && p.StepId == "copy-outputs")
                     {
-                        copying = true;
                         copyAttempted = true;
                         progress("copying");
                     }
@@ -1141,8 +1131,7 @@ namespace ArcFlow.Core.Watch
             {
                 FlowTrace.SetStep("watch-dispatch", "跳过");
                 FlowTrace.SetMeta("跳过自动解压: " + Summary(first, 60));
-                var busyReason = english ? "Another extraction task is running; automatic extraction was cancelled and skipped"
-                    : "已有解压任务正在运行，已取消自动解压并跳过";
+                var busyReason = NoticeText("已有解压任务正在运行，已取消自动解压并跳过");
                 Store.Log("检测到已有解压任务正在运行，跳过自动解压: " + first);
                 Record(state, first, sig, now, "failed", "跳过", busyReason, "", "");
                 result.Skipped.Add(first);

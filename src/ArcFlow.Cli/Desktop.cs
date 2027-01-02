@@ -54,7 +54,7 @@ namespace ArcFlow.Cli
             var fm = Path.Combine(config.ResolvePath("zipDir"), "7zFM.exe");
             if (!File.Exists(fm))
             {
-                WriteStderr("ArcFlow: 找不到 7-Zip 文件管理器��" + fm + "\n");
+                WriteStderr("ArcFlow: " + UiText.T("找不到 7-Zip 文件管理器：") + fm + "\n");
                 return 1;
             }
             using (var process = Process.Start(new ProcessStartInfo(fm, PathUtil.QuoteArg(cli.Sources[0])) { UseShellExecute = false }))
@@ -65,7 +65,7 @@ namespace ArcFlow.Cli
         {
             using (var dialog = new FolderBrowserDialog())
             {
-                dialog.Description = "选择解压到的文件夹";
+                dialog.Description = UiText.T("选择解压到的文件夹");
                 dialog.ShowNewFolderButton = true;
                 dialog.SelectedPath = Path.GetDirectoryName(cli.Sources[0]) ?? "";
                 if (dialog.ShowDialog() != DialogResult.OK) return false;
@@ -76,19 +76,19 @@ namespace ArcFlow.Cli
 
         private static bool ChooseCodePage(CliArguments cli, ConfigService service)
         {
-            using (var dialog = new Form { Text = "ArcFlow · 文件名编码", StartPosition = FormStartPosition.CenterScreen,
+            using (var dialog = new Form { Text = UiText.T("ArcFlow · 文件名编码"), StartPosition = FormStartPosition.CenterScreen,
                 FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
                 ClientSize = new System.Drawing.Size(350, 126), AutoScaleMode = AutoScaleMode.Font })
             {
-                var label = new Label { Left = 12, Top = 12, AutoSize = true, Text = "选择或输入代码页编号（936 简中，932 日文）" };
-                var page = new ComboBox { Left = 12, Top = 40, Width = 320, AccessibleName = "代码页编号" };
+                var label = new Label { Left = 12, Top = 12, AutoSize = true, Text = UiText.T("选择或输入代码页编号（936 简中，932 日文）") };
+                var page = new ComboBox { Left = 12, Top = 40, Width = 320, AccessibleName = UiText.T("代码页编号") };
                 page.Items.AddRange(new object[] { "936", "950", "932", "949", "65001" });
                 var custom = service.Snapshot().GetList("codepage");
                 foreach (var value in custom)
                     if (CliArguments.ValidCodePage(value) && !page.Items.Contains(value)) page.Items.Add(value);
                 page.SelectedIndex = 0;
-                var ok = new Button { Left = 170, Top = 82, Text = "解压", DialogResult = DialogResult.OK };
-                var cancel = new Button { Left = 256, Top = 82, Text = "取消", DialogResult = DialogResult.Cancel };
+                var ok = new Button { Left = 170, Top = 82, Text = UiText.T("解压"), DialogResult = DialogResult.OK };
+                var cancel = new Button { Left = 256, Top = 82, Text = UiText.T("取消"), DialogResult = DialogResult.Cancel };
                 dialog.Controls.AddRange(new Control[] { label, page, ok, cancel });
                 dialog.AcceptButton = ok;
                 dialog.CancelButton = cancel;
@@ -105,7 +105,7 @@ namespace ArcFlow.Cli
                         cli.SetInteractive("code-page", value);
                         return true;
                     }
-                    MessageBox.Show("请输入有效的代码页编号。", "ArcFlow");
+                    MessageBox.Show(UiText.T("请输入有效的代码页编号。"), "ArcFlow");
                 }
                 return false;
             }
@@ -133,21 +133,21 @@ namespace ArcFlow.Cli
             if (!cli.Flag("notify", defaultNotify)) return;
             if (cli.Command == "t")
             {
-                ShowResultSummaryDialog("ArcFlow - 检查结果：" + TaskLogWriter.ResultText(status),
-                    string.Join(Environment.NewLine, logs.SelectMany(log => log.Steps)));
+                ShowResultSummaryDialog(UiText.T("ArcFlow - 检查结果：") + UiText.T(TaskLogWriter.ResultText(status)),
+                    string.Join(Environment.NewLine, logs.SelectMany(log => log.Steps).Select(UiText.T)));
                 return;
             }
-            var lines = new List<string> { "产物：" + logs.Sum(log => log.Outputs.Count) + " 项" };
+            var lines = new List<string> { UiText.Format("产物：{1} 项", logs.Sum(log => log.Outputs.Count)) };
             foreach (var log in logs.Take(10))
             {
-                lines.Add(log.Result + "  " + log.File);
-                if (log.PasswordUsed) lines.Add("密码：***");
-                if (log.Files > 0) lines.Add("文件大小：" + log.Size + " 字节");
+                lines.Add(UiText.T(log.Result) + "  " + log.File);
+                if (log.PasswordUsed) lines.Add(UiText.T("密码：") + "***");
+                if (log.Files > 0) lines.Add(UiText.Format("文件大小：{1} 字节", log.Size));
                 lines.AddRange(log.Outputs);
-                if (log.Result != "成功") lines.AddRange(log.Steps.Where(s => s.StartsWith("失败:") || s.StartsWith("跳过:")));
+                if (log.Result != "成功") lines.AddRange(log.Steps.Where(s => s.StartsWith("失败:") || s.StartsWith("跳过:")).Select(UiText.T));
             }
-            if (logs.Count > 10) lines.Add("其余任务请查看任务列表。");
-            ShowResultSummaryDialog("ArcFlow · " + TaskLogWriter.ResultText(status), string.Join(Environment.NewLine, lines));
+            if (logs.Count > 10) lines.Add(UiText.T("其余任务请查看任务列表。"));
+            ShowResultSummaryDialog("ArcFlow · " + UiText.T(TaskLogWriter.ResultText(status)), string.Join(Environment.NewLine, lines));
         }
 
         private static void ShowExtractionOutcome(CliArguments cli, ConfigSnapshot config, string status, IList<TaskLogEntry> logs)
@@ -159,42 +159,42 @@ namespace ArcFlow.Cli
             var resultNotify = cli.Flag("notify", config.GetBool("resultNotify", true));
             if (!ExtractionInteraction.ShouldShowResultSummary(resultNotify, status)) return;
             var text = BuildSummaryText(status, logs);
-            ShowResultSummaryDialog("ArcFlow - 解压结果通知", text);
+            ShowResultSummaryDialog(UiText.T("ArcFlow - 解压结果通知"), text);
         }
 
         private static string BuildSummaryText(string status, IList<TaskLogEntry> logs)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("最终结果：" + TaskLogWriter.ResultText(status));
-            sb.AppendLine("共 " + logs.Count + " 项，成功 " + logs.Count(log => log.Result == "成功") + " 项");
+            sb.AppendLine(UiText.T("最终结果：") + UiText.T(TaskLogWriter.ResultText(status)));
+            sb.AppendLine(UiText.Format("共 {1} 项，成功 {2} 项", logs.Count, logs.Count(log => log.Result == "成功")));
             foreach (var log in logs.Take(10))
             {
                 sb.AppendLine();
-                sb.AppendLine("原始文件：" + log.File);
-                sb.AppendLine("耗时：" + TaskLog.FormatDuration(log.TotalMs));
-                if (log.PasswordUsed) sb.AppendLine("密码：***");
-                foreach (var step in log.Steps.Where(s => s.StartsWith("复制到: "))) sb.AppendLine(step);
-                if (log.Size > 0) sb.AppendLine("文件大小：" + TaskLog.FormatSize(log.Size));
-                if (log.Steps.Count > 0) sb.AppendLine("最后阶段：" + log.Steps.Last());
+                sb.AppendLine(UiText.T("原始文件：") + log.File);
+                sb.AppendLine(UiText.T("耗时：") + UiText.Measure(TaskLog.FormatDuration(log.TotalMs)));
+                if (log.PasswordUsed) sb.AppendLine(UiText.T("密码：") + "***");
+                foreach (var step in log.Steps.Where(s => s.StartsWith("复制到: "))) sb.AppendLine(UiText.T(step));
+                if (log.Size > 0) sb.AppendLine(UiText.T("文件大小：") + UiText.Measure(TaskLog.FormatSize(log.Size)));
+                if (log.Steps.Count > 0) sb.AppendLine(UiText.T("最后阶段：") + UiText.TranslateDetail(log.Steps.Last()));
                 var empty = log.Steps.Any(s => s.Contains("压缩包为空或只包含空文件夹"));
                 var mojibakeSkippedCopy = log.Steps.Any(s => s.Contains("检测到乱码，已跳过自动复制"));
                 if (empty)
-                    sb.AppendLine("处理结果：处理成功（压缩包为空或只包含空文件夹）");
+                    sb.AppendLine(UiText.T("处理结果：处理成功（压缩包为空或只包含空文件夹）"));
                 else if (mojibakeSkippedCopy)
-                    sb.AppendLine("处理结果：处理成功，但复制未执行（检测到乱码，已调用日文乱码处理软件）");
+                    sb.AppendLine(UiText.T("处理结果：处理成功，但复制未执行（检测到乱码，已调用日文乱码处理软件）"));
                 else
-                    sb.AppendLine("处理结果：" + log.Result);
+                    sb.AppendLine(UiText.T("处理结果：") + UiText.T(log.Result));
                 var outputs = log.Outputs.Where(p => !string.IsNullOrEmpty(p)).Take(10).ToList();
                 if (outputs.Count > 0)
                 {
-                    sb.AppendLine("最终产物：");
+                    sb.AppendLine(UiText.T("最终产物："));
                     foreach (var path in outputs)
-                        sb.AppendLine("  " + path + (Directory.Exists(path) ? "（文件夹）" : ""));
+                        sb.AppendLine("  " + path + (Directory.Exists(path) ? UiText.T("（文件夹）") : ""));
                 }
                 else if (empty)
-                    sb.AppendLine("最终产物：无（压缩包为空或只包含空文件夹）");
+                    sb.AppendLine(UiText.T("最终产物：无（压缩包为空或只包含空文件夹）"));
                 else
-                    sb.AppendLine("最终产物：无");
+                    sb.AppendLine(UiText.T("最终产物：无"));
                 if (log.Result != "成功")
                 {
                     var reasons = log.Steps.Where(s => s.StartsWith("失败:", StringComparison.Ordinal)
@@ -203,12 +203,12 @@ namespace ArcFlow.Cli
                         reasons = log.Steps.Skip(Math.Max(0, log.Steps.Count - 3)).ToList();
                     if (reasons.Count > 0)
                     {
-                        sb.AppendLine(log.Result == "部分成功" ? "原因 / 跳过：" : "失败原因：");
-                        foreach (var reason in reasons.Take(8)) sb.AppendLine("  " + reason);
+                        sb.AppendLine(UiText.T(log.Result == "部分成功" ? "原因 / 跳过：" : "失败原因："));
+                        foreach (var reason in reasons.Take(8)) sb.AppendLine("  " + UiText.TranslateDetail(reason));
                     }
                 }
             }
-            if (logs.Count > 10) sb.AppendLine("其余任务请查看任务列表。");
+            if (logs.Count > 10) sb.AppendLine(UiText.T("其余任务请查看任务列表。"));
             return sb.ToString().TrimEnd();
         }
 
@@ -274,12 +274,12 @@ namespace ArcFlow.Cli
                     Height = 360,
                     Text = text ?? "",
                     BackColor = System.Drawing.SystemColors.Window,
-                    AccessibleName = "结果摘要", AccessibleRole = AccessibleRole.Text
+                    AccessibleName = UiText.T("结果摘要"), AccessibleRole = AccessibleRole.Text
                 };
                 var ok = new Button
                 {
-                    Text = "确定", Left = 544, Top = 392, Width = 80, Height = 28,
-                    DialogResult = DialogResult.OK, AccessibleName = "确定",
+                    Text = UiText.T("确定"), Left = 544, Top = 392, Width = 80, Height = 28,
+                    DialogResult = DialogResult.OK, AccessibleName = UiText.T("确定"),
                     AccessibleRole = AccessibleRole.PushButton
                 };
                 dialog.Controls.AddRange(new Control[] { box, ok });
@@ -302,6 +302,7 @@ namespace ArcFlow.Cli
                 WriteStderr("ArcFlow: 已自动修复密码库，原文件已备份为 " + Path.GetFileName(repair.BackupPath) + "。\n");
             }
             var config = service.Snapshot();
+            UiText.SetCurrent(config.Get("language"));
             var exe = WatchAutoStart.ResolveWatcherExe(AppDir);
             if (!config.GetBool("watchEnabled"))
             {
@@ -366,9 +367,6 @@ namespace ArcFlow.Cli
 
         private static int RunWatchTray(WatchServiceHost host, string appDir, string iniPath, ConfigSnapshot config)
         {
-            var language = config.Get("language") ?? "";
-            var english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
-            Func<string, string, string> T = (zh, en) => english ? en : zh;
             var balloonState = new WatchBalloonClickState();
             var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
             var notifyQueueDir = WatchNotifyQueue.QueueDirectory(host.Store.DataDir, exePath);
@@ -377,7 +375,7 @@ namespace ArcFlow.Cli
             var poll = new Timer { Interval = 350 };
             var ui = new Control();
             ui.CreateControl();
-            var watchUi = new WatchUi(ui, config, english, () => host.CurrentSource);
+            var watchUi = new WatchUi(ui, config, () => host.CurrentSource);
             host.InteractiveProgress = watchUi.Progress;
             host.PasswordPrompt = watchUi.PromptPassword;
             host.VaultUnlock = watchUi.UnlockVault;
@@ -386,7 +384,7 @@ namespace ArcFlow.Cli
             host.InteractiveEnd = watchUi.End;
             WatchPromptForm promptForm = null;
             var shuttingDown = false;
-            var notifyTitle = T("ArcFlow 下载监视", "ArcFlow Download Watch");
+            var notifyTitle = UiText.T("ArcFlow 下载监视");
             Action<string, bool> trayTip = (text, success) =>
             {
                 var notice = new WatchNotification { Kind = "tray", Message = text, Success = success };
@@ -415,7 +413,7 @@ namespace ArcFlow.Cli
                             ? notice.Items : (string.IsNullOrEmpty(notice.Source) ? new List<string>() : new List<string> { notice.Source });
                         if (promptForm == null || promptForm.IsDisposed)
                         {
-                            var form = new WatchPromptForm(english);
+                            var form = new WatchPromptForm();
                             form.OnExtract = paths =>
                             {
                                 if (shuttingDown) return;
@@ -465,22 +463,22 @@ namespace ArcFlow.Cli
             };
             try
             {
-                var openItem = new ToolStripMenuItem(T("打开 ArcFlow 设置", "Open ArcFlow Settings"));
+                var openItem = new ToolStripMenuItem(UiText.T("打开 ArcFlow 设置"));
                 openItem.Font = new System.Drawing.Font(openItem.Font, System.Drawing.FontStyle.Bold);
                 openItem.Click += (sender, args) => LaunchSettings("--standalone");
-                var pauseItem = new ToolStripMenuItem(T("暂停监视", "Pause monitoring"));
+                var pauseItem = new ToolStripMenuItem(UiText.T("暂停监视"));
                 Action updateTooltip = () =>
                 {
                     try
                     {
                         var baseText = host.Paused
-                            ? T("ArcFlow 下载监视（已暂停）", "ArcFlow Download Watch (paused)")
-                            : T("ArcFlow 下载监视", "ArcFlow Download Watch");
+                            ? UiText.T("ArcFlow 下载监视（已暂停）")
+                            : UiText.T("ArcFlow 下载监视");
                         var showChain = host.Store == null ? false : LoadWatchShowChain(iniPath);
                         if (showChain)
                         {
                             var progress = host.Store.ProgressInfo();
-                            var progressText = WatchStateStore.ProgressText(progress, english);
+                            var progressText = WatchStateStore.ProgressText(progress, UiText.IsEnglish);
                             if (progressText != "") baseText = WatchTraySummary(progressText, 120);
                         }
                         icon.Text = baseText.Length > 63 ? baseText.Substring(0, 62) + "…" : baseText;
@@ -492,9 +490,9 @@ namespace ArcFlow.Cli
                     host.SetPaused(!host.Paused);
                     pauseItem.Checked = host.Paused;
                     updateTooltip();
-                    trayTip(host.Paused ? T("已暂停扫描", "Scanning paused") : T("已继续扫描", "Scanning resumed"), true);
+                    trayTip(host.Paused ? UiText.T("已暂停扫描") : UiText.T("已继续扫描"), true);
                 };
-                var scanItem = new ToolStripMenuItem(T("立即扫描", "Scan now"));
+                var scanItem = new ToolStripMenuItem(UiText.T("立即扫描"));
                 scanItem.Click += (sender, args) =>
                 {
                     if (host.Paused)
@@ -503,10 +501,10 @@ namespace ArcFlow.Cli
                         pauseItem.Checked = false;
                     }
                     updateTooltip();
-                    trayTip(T("正在扫描监视文件夹…", "Scanning watched folders…"), true);
+                    trayTip(UiText.T("正在扫描监视文件夹…"), true);
                     host.RequestScan();
                 };
-                var copyItem = new ToolStripMenuItem(T("自动复制解压结果", "Auto-copy extracted results"));
+                var copyItem = new ToolStripMenuItem(UiText.T("自动复制解压结果"));
                 copyItem.Checked = host.AutoCopyEnabled;
                 copyItem.Click += (sender, args) =>
                 {
@@ -515,12 +513,12 @@ namespace ArcFlow.Cli
                     {
                         host.SetAutoCopy(iniPath, appDir, target);
                         copyItem.Checked = target;
-                        trayTip(target ? T("已开启自动复制解压结果", "Auto-copy extraction results enabled")
-                            : T("已关闭自动复制解压结果", "Auto-copy extraction results disabled"), true);
+                        trayTip(target ? UiText.T("已开启自动复制解压结果")
+                            : UiText.T("已关闭自动复制解压结果"), true);
                     }
                     catch (Exception ex)
                     {
-                        trayTip(T("切换自动复制失败：", "Failed to toggle auto-copy: ") + ex.Message, false);
+                        trayTip(UiText.T("切换自动复制失败：") + ex.Message, false);
                     }
                 };
                 menu.Opening += (sender, args) =>
@@ -528,7 +526,7 @@ namespace ArcFlow.Cli
                     pauseItem.Checked = host.Paused;
                     copyItem.Checked = host.AutoCopyEnabled;
                 };
-                var exitItem = new ToolStripMenuItem(T("退出下载监视", "Exit download watch"));
+                var exitItem = new ToolStripMenuItem(UiText.T("退出下载监视"));
                 exitItem.Click += (sender, args) =>
                 {
                     try { icon.Visible = false; } catch { }

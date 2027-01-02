@@ -4,6 +4,12 @@
 
 # ArcFlow 命令行说明（供 AI Agent 使用）
 
+### 接口能力矩阵
+
+- **已实现**：`info.commands` 含 `xhere`、`xc`、`xto`、`preview`、`o` 等，是否适合自动化另看 `headlessCommands`、`desktopCommands` 和 `options`。`buildTime` 是 EXE 最后写入时间（UTC ISO 8601），不是编译器时间戳。`x --parallel=0` 自动取 CPU 核数且最多 8；1 串行，2–64 限并发。先按分卷组去重，批次结束再检查回收条件。
+- **有限支持**：升级后需重新应用右键菜单；`--shell x "%1"` 和 `--shell preview "%1"` 是 Explorer 前台选区入口，不是无头接口。发送到和脚本可直接传多个已加引号的路径。`xto --result` 不支持；改用 `x --output=已有绝对目录 --result=新绝对路径.json`。`--open-folder=off` 只禁止打开目录，不会关闭密码框。
+- **不提供**：自动更新/回滚、原生 7zG 暂停、任意 `openAdd` 参数透传。**需后续**：跨进程续传、按并行子任务分别控制。外部工具可能自行显示窗口；无人值守须同时禁用乱码处理或确保所选工具适合无人值守。
+
 > 来源与许可：本仓库基于 [vvyoko/SmartZip](https://github.com/vvyoko/SmartZip) 二次开发，原始版权归 vvyoko 所有，按 MIT License 发布；本仓库的修改与新增部分版权归 HeathCHEN 及对应贡献者所有，详见仓库 LICENSE 与 README。
 
 本文件是 ArcFlow 的 **AI Agent 命令行参考**，对应版本 **1.0.0（build 174，SmartZip 4.16 移植基线）**。请使用与本文件同目录的 `ArcFlow.exe`（也可用 `ArcFlow.exe info` 查询实际路径、版本与 7-Zip 信息），并将示例里的路径替换为用户要处理的实际路径。
@@ -39,7 +45,7 @@
 # 推荐：用 --result 读取结构化结果并自动进入静默模式
 ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --result=C:\Temp\x-result.json "D:\Downloads\sample.zip"
 
-# 不用 --result 时，至少显式关闭界面行为（仍可能弹密码/复制确认等交互）
+# 不用 --result 时，显式关闭交互、打开目录和外部乱码处理
 ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --layout=archive-name "D:\Downloads\sample.zip"
 ```
 
@@ -76,7 +82,7 @@ ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --la
 | `--precheck=on\|off` | 默认 `on`（或 ini `extractPrecheck`） | 对 20 MB 以上的外层包解压前检查目标盘/临时盘剩余空间；空间不足时记录失败并保留原件。 |
 | `--notify=on\|off` | 默认 `on`（使用 `--result` 时静默） | `off` 进入静默模式（不弹进度/密码输入/密码库解锁/结果窗等）；`on` 保持交互行为（但不会解除 `--result` 的静默）。 |
 | `--open-folder=on\|off` | 默认 `off`（或 ini `openFolderAfter`） | 成功后是否用资源管理器打开结果文件夹；静默模式下不打开。 |
-| `--mojibake=on\|off` | 默认 `on`（或 ini `mojibakeFix`） | 是否自动修复疑似乱码文件名；交互模式无法判断时可能调用修复软件，静默/`off` 不打开外部程序。 |
+| `--mojibake=on\|off` | 默认 `on`（或 ini `mojibakeFix`） | 交互模式可确认改名；无法修复时可能调用 `mojibakeExe`，静默仅请求隐藏工具窗口。要禁止调用请传 `off`。 |
 | `--password=<密码>` | 无 | 本次解压优先尝试的密码（见公共选项）。 |
 
 目标名已被占用时，ArcFlow 自动使用编号路径（如 `sample.zip_1`）。`xhere` 会强制 `--output=source --layout=direct`，不要同时依赖其他输出布局选项。
@@ -104,6 +110,7 @@ ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --la
 | 选项 | 行为 |
 | --- | --- |
 | `--to=<绝对目录>` | 必需；复制目标目录，不存在时尝试创建，重名自动追加编号。缺少 `--to` 返回 `2`。 |
+| `--notify=on\|off` | 显示或关闭交互进度和结果。`--result` 优先静默。 |
 | `--result=<绝对.json路径>` | 输出结果 JSON 并静默运行。 |
 
 ### 2.5 检查选项：`t`

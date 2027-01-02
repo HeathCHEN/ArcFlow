@@ -335,17 +335,15 @@ namespace ArcFlow.Settings
                 Section("界面语言",
                     new StackPanel { Margin = new Thickness(0, 2, 0, 0), Children = { LanguageSwitchRow() } }),
                 Section("前置处理",
-                    Check("partSkip", "仅解压首个分卷",
-                        "自动跳过已识别出的第二卷及后续分卷（例如「资料.part2.rar」）。请将全部分卷置于同一文件夹，并从第一卷开始。"),
+                    SettingDescription("同组分卷自动归一到第一卷，一批只解压一次。请将全部分卷置于同一文件夹。"),
                     Check("extractPrecheck", "解压前检查磁盘空间",
                         "对 20 MB 以上的压缩包，解压前读取包内文件总大小，估算目标盘与临时盘的剩余空间；嵌套压缩包的后续层仍会占用空间，此项检查无法完整预估。空间不足时提示；同名项将自动编号。")),
                 Section("解压过程",
                     nestedAutoCheck,
                     Check("embeddedAuto", "自动识别压缩包格式（忽略扩展名）",
                         "开启后，右键「智能解压」、拖入和命令行 x 按文件内容识别 ZIP、RAR、7z，不依赖扩展名；扩展名改为 MP4、PDF、自定义后缀或没有扩展名的文件仍可解压。关闭后不再扫描文件内容，普通文件不会自动作为压缩包处理；已知压缩后缀、分卷及命令行 --as-ext 仍可用。"),
-                    SettingDescription("当前版本不支持监视期间临时改名，处理中的源文件保留原名。"),
                     Number("successPercent", "解压不完整判定阈值（%）", 100,
-                        "当 7-Zip 返回非零退出码且任务未取消时，若已解出总大小达到原包大小的该百分比，仍判定为成功；结果大小不小于原包时同样判定成功。"),
+                        "仅适用于可容错的 7-Zip 错误。解出总量须严格超过原包大小的该百分比，或不小于原包大小。取消、缺卷、密码错误和安全拒绝不适用。"),
                     Number("hideRunSize", "隐藏进度窗口的大小阈值（MB）", 3600,
                         "源压缩包小于该阈值时在后台静默解压；达到或超过时显示解压进度窗口。填 0 时对所有压缩包显示进度。"),
                     Number("parallel", "最大并行任务数", 64,
@@ -539,7 +537,7 @@ namespace ArcFlow.Settings
             pages.Add(new SettingsPage("流水线", "任务日志", "\uE7B8", Page("流水线", BuildPipelineTabs())));
 
             AddPage("关联", "资源管理器", "\uE71B",
-                MenuSection("context", "右键菜单", "选择要显示在资源管理器 ArcFlow 子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可从子菜单中移除对应命令。"),
+                MenuSection("context", "右键菜单", "选择资源管理器 ArcFlow 子菜单中的命令并应用。旧版升级后请重新应用以启用多选聚合。取消勾选并应用即可移除命令。"),
                 MenuSection("sendto", "发送到菜单", "选择要显示在资源管理器「发送到」子菜单中的命令，点击下方按钮应用。关闭某项再应用，即可移除对应快捷方式。"),
                 ClassicMenuSection());
             AddPage("自定义", "资源管理器", "\uE70F",

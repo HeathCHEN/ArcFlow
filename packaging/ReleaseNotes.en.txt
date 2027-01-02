@@ -4,10 +4,15 @@ Latest first. For the complete version history in Chinese, run ArcFlow in Simpli
 ==================================================
 ArcFlow 1.0.0
 ==================================================
-[First release]
-- ArcFlow 1.0.0 is the pure C# / .NET Framework 4.8 WPF migration of all SmartZip 4.15-4.16 updates: the runtime no longer depends on AutoHotkey and stays compatible with SmartZip 4.16 INI settings, CLI commands/options, task logs, download watch and preview behavior.
-- Consolidates every SmartZip 4.15.x and 4.16.0 fix and enhancement, including the global extraction mutex, final-output rename rules, cleared/migrated default rename rules, automatic 7-Zip warning dismissal, the in-progress suffix marker switch, bilingual UI, unified detection/headless commands, event-driven download watch and system notifications.
-- Baseline: SmartZip 4.16.0 (build 174).
+[New]
+- ArcFlow targets .NET Framework 4.8 and uses SmartZip 4.16 as a reference, without requiring AutoHotkey. Settings, preview, task dialogs and watch notifications share Chinese and English resources.
+- Reapply Explorer menus to enable selection grouping. Split volumes share a task; extraction concurrency defaults to the CPU count capped at eight.
+[Fixes]
+- Preview projects output rules and stages selected entries. Extraction supports conditional bsdtar and WinRAR fallback, external password files and copy cancellation.
+- Download Watch recognizes disguised archives, supports sign-in startup and opens the output location from completion notifications.
+[Changes]
+- Progress is stage-based with cooperative pause. Updates are manual; automatic installation and rollback are not provided.
+- The following 4.x entries are historical SmartZip notes, not ArcFlow feature guarantees.
 
 [4.15.58]
 [Add global extraction mutex]

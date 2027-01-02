@@ -37,7 +37,11 @@ try {
     $icon = Join-Path $appDir 'Resources\ico.ico'
     $coreDll = Join-Path $artifacts 'ArcFlow.Core.dll'
     $coreFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Core') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
-    & $csc /nologo /target:library /optimize+ /codepage:65001 "/out:$coreDll" /r:System.dll /r:System.Core.dll /r:Microsoft.VisualBasic.dll @coreFiles
+    $translations = @(
+        "/resource:$(Join-Path $appDir 'UI\LocalizationStrings.tsv'),LocalizationStrings.tsv",
+        "/resource:$(Join-Path $appDir 'UI\LocalizationExtra.tsv'),LocalizationExtra.tsv"
+    )
+    & $csc /nologo /target:library /optimize+ /codepage:65001 "/out:$coreDll" /r:System.dll /r:System.Core.dll /r:Microsoft.VisualBasic.dll @translations @coreFiles
     if ($LASTEXITCODE -ne 0) { throw 'ArcFlow.Core build failed' }
     $cliExe = Join-Path $artifacts 'ArcFlow.exe'
     $cliFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\ArcFlow.Cli') -Recurse -Filter '*.cs' -File | ForEach-Object FullName)
@@ -58,8 +62,6 @@ try {
         "/resource:$(Join-Path $appDir 'UI\SettingsControls.xaml'),SettingsControls.xaml",
         "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.txt'),ReleaseNotes.txt",
         "/resource:$(Join-Path $appDir 'Resources\ReleaseNotes.en.txt'),ReleaseNotes.en.txt",
-        "/resource:$(Join-Path $appDir 'UI\LocalizationStrings.tsv'),LocalizationStrings.tsv",
-        "/resource:$(Join-Path $appDir 'UI\LocalizationExtra.tsv'),LocalizationExtra.tsv",
         "/r:$(Join-Path $framework 'WPF\WindowsBase.dll')",
         "/r:$(Join-Path $framework 'WPF\PresentationCore.dll')",
         "/r:$(Join-Path $framework 'WPF\PresentationFramework.dll')",
@@ -160,7 +162,7 @@ try {
         $unpacked = Join-Path $stage 'verify'
         [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $unpacked)
         foreach ($file in 'ArcFlow.exe', 'ArcFlow.Core.dll', 'ArcFlow.Settings.exe', 'ArcFlow-default.ini.template',
-            'ArcFlow-Agent.md', 'README.md', 'LICENSE', '功能说明.md', '使用说明.txt', '更新说明.txt') {
+            'ArcFlow-Agent.md', 'README.md', 'ini.md', 'LICENSE', '功能说明.md', '使用说明.txt', '更新说明.txt', 'ReleaseNotes.en.txt') {
             if (!(Test-Path -LiteralPath (Join-Path $unpacked $file) -PathType Leaf)) { throw "Missing in ZIP: $file" }
         }
         if (Get-ChildItem -LiteralPath $unpacked -Force | Where-Object { $_.Name -match '\.(ini|log)$|^ArcFlow\.Tests\.exe$' }) {

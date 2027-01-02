@@ -682,12 +682,27 @@ namespace ArcFlow.Tests
 
                 Localization.SetCurrent("en");
                 Check("localization has known key", Localization.HasTranslation("任务列表"));
+                Eq("shared CLI password prompt", "ArcFlow - Enter archive password", ArcFlow.Core.UiText.T("ArcFlow - 输入压缩包密码"));
+                Eq("check aggregate translation", "Check complete: 2 passed, 0 failed, 1 missing volumes",
+                    Localization.T("检查完成：2 正常，0 失败，1 缺卷"));
+                Eq("watch notification keeps filename", @"Extraction started: D:\资料\成功.zip",
+                    Localization.T(@"开始解压：D:\资料\成功.zip"));
+                Eq("watch prompt count", "…and 7 more", Localization.Format("……另有 {1} 项", 7));
+                var labels = ArcFlow.Core.Shell.ShellMenuService.DefaultLabels;
+                for (int i = 0; i < labels.Length; i++)
+                {
+                    var label = Localization.TranslateMenuName(labels[i], i);
+                    Check("English default menu " + i, !string.IsNullOrEmpty(label) && !label.Any(c => c >= '一' && c <= '鿿'), label);
+                }
+                Eq("preserve custom shell label", "成功", Localization.TranslateMenuName("成功", 1));
                 Check("localization translates known key", Localization.T("任务列表") != "任务列表");
                 var detail = Localization.TranslateDetail("时间: 2026-01-01\n操作: 解压\n输出: 2 个文件 / 10 KB（10240 字节）\n1. 压缩包: .zip 偏移 0（从 0 起算）");
                 Check("localization translates multiline detail",
                     detail.Contains("Time: 2026-01-01") && detail.Contains("Action: ")
                     && detail.Contains("2 files / 10 KB (10240 bytes)")
                     && detail.Contains("1. Archive: .zip offset 0 (0-based)"), detail);
+                Localization.SetCurrent("zh-CN");
+                Eq("watch language reset", "暂停监视", ArcFlow.Core.UiText.T("暂停监视"));
             }
             finally
             {

@@ -137,7 +137,7 @@ namespace ArcFlow.Cli
                     uFlags = NifMessage | NifIcon | NifTip | NifState,
                     uCallbackMessage = WmTray,
                     hIcon = iconHandle,
-                    szTip = "ArcFlow 下载监视",
+                    szTip = "ArcFlow",
                     dwState = NisHidden,
                     dwStateMask = NisHidden,
                     szInfo = "",
@@ -163,6 +163,7 @@ namespace ArcFlow.Cli
                             // Each notification needs its own icon ID: a click can arrive after later completions.
                             var data = notifyData;
                             data.uID = ++nextId;
+                            data.szTip = Truncate(message.Title ?? "ArcFlow", 63);
                             if (!Shell_NotifyIconW(NimAdd, ref data)) continue;
                             messages.Add(data.uID, message);
                             ShowBalloon(ref data, message.Title, message.Body);
@@ -204,7 +205,7 @@ namespace ArcFlow.Cli
             try
             {
                 data.uFlags = NifInfo;
-                data.szInfoTitle = Truncate(title ?? "ArcFlow 下载监视", 63);
+                data.szInfoTitle = Truncate(title ?? "ArcFlow", 63);
                 data.szInfo = Truncate(body ?? "", 255);
                 data.uTimeoutOrVersion = 10000;
                 data.dwInfoFlags = NiifInfo;

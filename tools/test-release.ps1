@@ -20,6 +20,33 @@ $info = Get-Content -LiteralPath (Join-Path $root 'src\ArcFlow.Cli\AssemblyInfo.
 $version = [regex]::Match($info, 'AssemblyInformationalVersion\("([^"]+)"\)').Groups[1].Value
 $notes = & (Join-Path $PSScriptRoot 'get-release-notes.ps1') -Version $version
 Assert-ReleaseCondition ($notes -match '(?m)^- \S' -and $notes -notmatch '(?m)^\s*(?:\[\d+\.|={3,}|ArcFlow\s+\d+\.\d+\.\d+\s*$)') 'release notes contain only the current section'
+foreach ($suffix in '', '.en') {
+    $packaged = if ($suffix) { 'ReleaseNotes.en.txt' } else { '更新说明.txt' }
+    $resource = [IO.File]::ReadAllText((Join-Path $root "src\ArcFlow.App\Resources\ReleaseNotes$suffix.txt"))
+    Assert-ReleaseCondition ($resource -ceq [IO.File]::ReadAllText((Join-Path $root "packaging\$packaged"))) "$packaged matches embedded notes"
+    Assert-ReleaseCondition ($resource -match "(?m)^ArcFlow $([regex]::Escape($version))\r?$") "$packaged has current version"
+}
+$ini = [IO.File]::ReadAllText((Join-Path $root 'ini.md'))
+$defaults = [IO.File]::ReadAllText((Join-Path $root 'src\ArcFlow.Core\Config\ConfigBootstrapper.cs'))
+foreach ($entry in [regex]::Matches($defaults, 'new Entry\("(\w+)"')) {
+    $key = $entry.Groups[1].Value
+    if ($ini -notmatch "(?m)^\| (生效|有限支持|未消费|保留兼容) \| $key +\|") { throw "Undocumented setting: $key" }
+}
+Assert-ReleaseCondition ($ini -match '(?m)^\| 未消费 \| partSkip +\|' -and $ini -match '(?m)^\| 未消费 \| autoUpdate +\|') 'retired switches are identified'
+$keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($file in 'LocalizationStrings.tsv', 'LocalizationExtra.tsv') {
+    foreach ($line in [IO.File]::ReadLines((Join-Path $root "src\ArcFlow.App\UI\$file"))) {
+        if (!$line -or $line.StartsWith('#')) { continue }
+        $zh, $en = $line.Split("`t", 2)
+        if (!$keys.Add($zh) -or !$en -or ($en.Replace('.解压中', '') -match '[一-鿿]')) {
+            throw "Duplicate or untranslated entry in ${file}: $zh"
+        }
+        $sourceArgs = [regex]::Matches($zh, '\{\d+\}').Value | Sort-Object
+        $targetArgs = [regex]::Matches($en, '\{\d+\}').Value | Sort-Object
+        if (($sourceArgs -join ',') -ne ($targetArgs -join ',')) { throw "Placeholder mismatch: $zh" }
+    }
+}
+Assert-ReleaseCondition ($keys.Contains('暂停监视') -and $keys.Contains('ArcFlow - 输入压缩包密码')) 'shared tray and dialog translations'
 $parent = [IO.Path]::GetTempPath().TrimEnd('\')
 $id = [guid]::NewGuid().ToString('N')
 $sandbox = Join-Path $parent "af-tree-$id"
