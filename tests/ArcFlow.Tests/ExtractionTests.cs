@@ -86,6 +86,13 @@ namespace ArcFlow.Tests
             Check("folder layout detects existing directory before x", repeat.Execute().Cancelled && repeat.Attempts == 2);
             repeat.Request.WatchMode = true;
             Check("watch ignores existing output prompt", repeat.Execute().Success && repeat.Attempts == 3);
+            var silentRepeat = new ExtractionFixture { Listing = "----------\r\nPath = folder\\a.txt\r\nSize = 3\r\n" };
+            var silentOriginal = Path.Combine(silentRepeat.Request.OutputDir, "a.txt");
+            File.WriteAllText(silentOriginal, "keep");
+            silentRepeat.Request.ConfirmExisting = null;
+            Check("headless repeat auto-numbers without prompt", silentRepeat.Execute().Success
+                && File.ReadAllText(silentOriginal) == "keep"
+                && File.ReadAllText(Path.Combine(silentRepeat.Request.OutputDir, "a_1.txt")) == "new");
 
             var good = new ExtractionFixture();
             var result = good.Execute();

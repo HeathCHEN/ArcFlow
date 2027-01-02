@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -173,6 +174,12 @@ namespace ArcFlow.Cli
             var window = new InteractionWindow(UiText.T(count > 0 ? "ArcFlow - 确认再次解压" : "ArcFlow - 已有解压任务"), 560, owner);
             window.AddButton("取消", false, () => window.DialogResult = false).IsCancel = true;
             window.AddButton("继续解压", true, () => window.DialogResult = true);
+            window.PreviewKeyDown += (s, e) =>
+            {
+                if (e.Key != Key.Escape) return;
+                window.DialogResult = false;
+                e.Handled = true;
+            };
             if (showExisting != null)
                 window.AddButton("查看当前窗口", false, () => { showExisting(); window.DialogResult = false; });
             var stack = new StackPanel();

@@ -226,6 +226,7 @@ namespace ArcFlow.Tests
             RunCase(TestCliCheck, "sample.zip", "secret-aes.zip", "split");
             RunCase(TestCliOpen);
             RunCase(TestExtractSemanticsEngine, "mojibake.zip", "sample.zip", "secret-aes.zip");
+            TestEngineExtractionProgress();
             RunRepair("Cli");
             RunRepair("CliCoverage");
             RunCase(TestPasswordPromptHook, "secret-header.7z");

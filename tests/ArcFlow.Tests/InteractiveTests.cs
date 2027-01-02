@@ -72,6 +72,16 @@ namespace ArcFlow.Tests
                     return declined + accepted;
                 }, (path, show) => { throw new Exception("First claim should not prompt"); });
                 Check("repeat claims cancel or continue across extract verbs", repeated == 3 && prompts == 2);
+                var silent = ArcFlow.Cli.Program.WithExtractionClaims(normal, () =>
+                    ArcFlow.Cli.Program.WithExtractionClaims(notifyOff, () =>
+                        ArcFlow.Cli.Program.WithExtractionClaims(result, () => 7, (path, show) =>
+                        {
+                            throw new Exception("Result extraction must not prompt");
+                        }), (path, show) =>
+                        {
+                            throw new Exception("Notify off extraction must not prompt");
+                        }), (path, show) => { throw new Exception("First claim should not prompt"); });
+                Check("silent and result repeat claims never prompt", silent == 7);
 
                 Check("result summary shown when setting on", ExtractionInteraction.ShouldShowResultSummary(true, "ok"));
                 Check("result summary hides success when setting off", !ExtractionInteraction.ShouldShowResultSummary(false, "ok"));
@@ -85,6 +95,49 @@ namespace ArcFlow.Tests
                 Check("open folder rejected on failure", !ExtractionInteraction.ShouldOpenFolder(true, "failed", false));
                 Check("open folder rejected when disabled", !ExtractionInteraction.ShouldOpenFolder(false, "ok", true));
                 Check("open folder rejected without success", !ExtractionInteraction.ShouldOpenFolder(true, "ok", false));
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+
+        private static void TestEngineExtractionProgress()
+        {
+            var root = Path.GetDirectoryName(TempPath("7zprogress"));
+            try
+            {
+                var source = Path.Combine(FixtureDir, "fixtures", "sample.7z");
+                var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+                var events = new List<string>();
+                var transfers = new List<PipelineProgress>();
+                var gate = new object();
+                var request = new ExtractionRequest
+                {
+                    Config = new ConfigSnapshot(Path.Combine(root, "ArcFlow.ini"), root,
+                        "[set]\r\nwinrarFallback=0\r\nbsdtarFallback=0\r\n"),
+                    SourcePath = source, OutputDir = output, SevenZipExe = selectedEngine,
+                    EmbeddedAuto = false, FallbackMode = "none", MojibakeFix = false,
+                    ReportTransfers = true,
+                    Progress = p =>
+                    {
+                        lock (gate)
+                        {
+                            events.Add(p.EventName);
+                            if (p.EventName == "transfer") transfers.Add(p);
+                        }
+                    }
+                };
+                var result = ExtractionService.Extract(request);
+                List<PipelineProgress> samples;
+                lock (gate) samples = new List<PipelineProgress>(transfers);
+                var monotonic = true;
+                for (var i = 1; i < samples.Count; i++)
+                    if (samples[i].Percent < samples[i - 1].Percent) monotonic = false;
+                Check("real 7z extraction reports parsed progress",
+                    result.Success && File.Exists(Path.Combine(output, "a.txt"))
+                    && events.Contains("extract-start") && samples.Count > 0 && monotonic
+                    && samples.All(p => p.Percent >= 0 && p.Percent <= 100 && p.TotalBytes > 0 && p.FrameId > 0)
+                    && samples.Last().Percent == 100,
+                    "events=" + String.Join("|", events.Distinct().ToArray()) + " samples=" + samples.Count
+                    + " last=" + (samples.Count > 0 ? samples[samples.Count - 1].Percent.ToString() : "none"));
             }
             finally { try { Directory.Delete(root, true); } catch { } }
         }
@@ -104,6 +157,40 @@ namespace ArcFlow.Tests
                         && diagnostics.Contains("ERROR: 40% broken") && diagnostics.EndsWith("trailing")
                         && !diagnostics.Contains("文件.txt"), String.Join("|", events));
                 }
+            }
+            var splitText = "  0M Scan test\r  5%\r 40% 2 - 拆分\\文件.bin\r    \r100% - 完成.bin\r";
+            var splitEvents = new List<string>();
+            using (var reader = new StreamReader(new ChunkedStream(Encoding.UTF8.GetBytes(splitText), 1), Encoding.UTF8))
+            {
+                var diagnostics = SevenZipProgress.Read(reader, (p, file) => splitEvents.Add(p + ":" + file)).Result;
+                Check("7z progress survives one-character pipe chunks",
+                    splitEvents.SequenceEqual(new[] { "5:", "40:拆分\\文件.bin", "100:完成.bin" })
+                    && !diagnostics.Contains("文件.bin") && !diagnostics.Contains("5%"), String.Join("|", splitEvents));
+            }
+        }
+
+        private sealed class ChunkedStream : Stream
+        {
+            private readonly byte[] data;
+            private readonly int chunk;
+            private int position;
+            internal ChunkedStream(byte[] data, int chunk) { this.data = data; this.chunk = chunk; }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return data.Length; } }
+            public override long Position { get { return position; } set { throw new NotSupportedException(); } }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                var available = Math.Min(Math.Min(count, chunk), data.Length - position);
+                if (available <= 0) return 0;
+                Array.Copy(data, position, buffer, offset, available);
+                position += available;
+                return available;
             }
         }
 
@@ -147,6 +234,42 @@ namespace ArcFlow.Tests
                 first.Percent == 50 && first.TransferDetail == "current.bin" && first.Message.Contains("1.00 MB / 2.00 MB")
                 && first.Message.Contains("1.00 MB/s") && first.States[engine.Id] == "执行中"
                 && first.Station == UiText.T("7-Zip 解压"));
+            var staged = new ExtractionProgress(spec);
+            var stageFrame = new ExtractionFrameContext { ProgressLabel = "stage.zip" };
+            var stagedStream = PipelineProgress.Observe(staged.Apply);
+            stagedStream.Steps(stageFrame, new[] { "frame-setup", "embedded-extract", "output-rules", "layout-smart", "copy-outputs" });
+            stagedStream.Event("step-down-start", stageFrame, engine);
+            staged.Apply(PipelineProgress.Mark("list-start", stageFrame));
+            staged.Apply(PipelineProgress.Transfer(stageFrame, 30, 3, 10, "listing.bin", 1));
+            Check("transfer before extract-start is ignored", staged.Percent == -1);
+            staged.Apply(PipelineProgress.Mark("extract-start", stageFrame));
+            staged.Apply(PipelineProgress.Transfer(stageFrame, 10, 1, 10, "one.bin", 100));
+            staged.Apply(PipelineProgress.Transfer(stageFrame, 25, 2, 10, "two.bin", 200));
+            Check("extraction keeps 7-Zip station until its step finishes",
+                staged.Current == engine.Id && staged.States[engine.Id] == "执行中"
+                && staged.States["layout-smart"] == "待执行" && staged.States["output-rules"] == "待执行"
+                && staged.Station == UiText.T("7-Zip 解压") && staged.Percent == 25);
+            stagedStream.Event("step-down-done", stageFrame, engine);
+            Check("step completion resets transfer measurement", staged.Percent == -1 && staged.TransferDetail == ""
+                && staged.States[engine.Id] == "已完成");
+            var rules = new PipelineStepMarker("output-rules", 28);
+            stagedStream.Event("step-down-start", stageFrame, rules);
+            stagedStream.Event("step-down-done", stageFrame, rules);
+            var layout = new PipelineStepMarker("layout-smart", 30);
+            stagedStream.Event("step-down-start", stageFrame, layout);
+            staged.Apply(PipelineProgress.Transfer(stageFrame, 60, 6, 10, "moved.bin", 100));
+            Check("cross-volume layout reports measured transfer", staged.Current == "layout-smart"
+                && staged.States["layout-smart"] == "执行中" && staged.Percent == 60
+                && staged.Station == UiText.T("智能布局") && staged.Message == "60%  ·  6 字节 / 10 字节");
+            stagedStream.Event("step-down-done", stageFrame, layout);
+            var copyFrame = new ExtractionFrameContext { IsFinalize = true, ProgressLabel = "stage.zip" };
+            var copyStream = PipelineProgress.Observe(staged.Apply);
+            copyStream.Steps(copyFrame, new[] { "copy-outputs" });
+            copyStream.Event("step-down-start", copyFrame, new PipelineStepMarker("copy-outputs", 110));
+            staged.Apply(PipelineProgress.Transfer(copyFrame, 45, 45, 100, "copy.bin", 100));
+            Check("copy-outputs reports measured transfer in finalize frame", staged.Current == "copy-outputs"
+                && staged.Percent == 45 && staged.TransferDetail == "copy.bin"
+                && staged.States["copy-outputs"] == "执行中");
             frame.Stop = true;
             stream.Event("step-down-done", frame, engine);
             stream.Event("frame-stop", frame, engine);

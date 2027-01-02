@@ -78,8 +78,11 @@ namespace ArcFlow.Core.Execution
     internal static class SevenZipProgress
     {
         private static readonly Regex Row = new Regex(@"^\s*([0-9]{1,3})\s*[%％](?:\s+([0-9]+))?(?:\s+[-+T]\s+(.+))?\s*$", RegexOptions.CultureInvariant);
+        private static readonly Regex Scan = new Regex(@"^\s*\d+[KMG] Scans? ", RegexOptions.CultureInvariant);
 
-        // 7-Zip flushes the current row before emitting its erasing CR on the next update.
+        // Complete each row only on a CR/LF/BS terminator: pipe reads can split a row
+        // at any character boundary, and a prematurely parsed "44%" would lose its filename
+        // while treating the remainder as an engine diagnostic.
         internal static async Task<string> Read(TextReader reader, Action<int, string> report)
         {
             var diagnostics = new StringBuilder();
@@ -93,30 +96,35 @@ namespace ArcFlow.Core.Execution
                 for (var i = 0; i < count; i++)
                 {
                     var c = buffer[i];
-                    if (c != '\r' && c != '\n' && c != '\b') row.Append(c);
-                    var end = c == '\r' || c == '\n' || c == '\b';
-                    if (!end && i != count - 1) continue;
-                    var text = row.ToString();
-                    var match = Row.Match(text);
-                    int percent;
-                    if (match.Success && int.TryParse(match.Groups[1].Value, out percent) && percent <= 100)
-                    {
-                        var name = match.Groups[3].Value;
-                        if (name == "" && match.Groups[2].Success) name = "#" + match.Groups[2].Value;
-                        if (percent > last || (percent == last && name != "" && name != lastName))
-                        {
-                            last = percent;
-                            lastName = name;
-                            report(percent, name);
-                        }
-                    }
-                    else if (end && !String.IsNullOrWhiteSpace(text) && !Regex.IsMatch(text, @"^\s*\d+[KMG] Scan "))
-                        diagnostics.AppendLine(text);
-                    if (end) row.Clear();
+                    if (c != '\r' && c != '\n' && c != '\b') { row.Append(c); continue; }
+                    Handle(row.ToString(), true, report, diagnostics, ref last, ref lastName);
+                    row.Clear();
                 }
             }
-            if (row.Length != 0 && !Row.IsMatch(row.ToString())) diagnostics.Append(row);
+            if (row.Length != 0) Handle(row.ToString(), false, report, diagnostics, ref last, ref lastName);
             return diagnostics.ToString();
+        }
+
+        private static void Handle(string text, bool terminated, Action<int, string> report, StringBuilder diagnostics,
+            ref int last, ref string lastName)
+        {
+            var match = Row.Match(text);
+            int percent;
+            if (match.Success && int.TryParse(match.Groups[1].Value, out percent) && percent <= 100)
+            {
+                var name = match.Groups[3].Value;
+                if (name == "" && match.Groups[2].Success) name = "#" + match.Groups[2].Value;
+                if (percent > last || (percent == last && name != "" && name != lastName))
+                {
+                    last = percent;
+                    lastName = name;
+                    report(percent, name);
+                }
+                return;
+            }
+            if (String.IsNullOrWhiteSpace(text) || Scan.IsMatch(text)) return;
+            if (terminated) diagnostics.AppendLine(text);
+            else diagnostics.Append(text);
         }
     }
 
@@ -158,7 +166,22 @@ namespace ArcFlow.Core.Execution
 
         internal static SevenZipRunResult Extract(string exe, string args, Func<bool> cancel, Action<int, string> progress)
         {
-            return Execute(exe, args + " -bsp2 -sccUTF-8", true, null, cancel, true, progress);
+            var last = -1;
+            Action<int, string> report = null;
+            if (progress != null) report = (percent, file) =>
+            {
+                if (percent > last) last = percent;
+                progress(percent, file);
+            };
+            var result = Execute(exe, args + " -bsp2 -sccUTF-8", true, null, cancel, true, report);
+            // 7-Zip's console engine can stop reporting after its last intermediate row
+            // even when the final archive byte was written cleanly.
+            if (result.Started && !result.Cancelled && result.ExitCode == 0 && last >= 0 && last < 100)
+            {
+                try { progress(100, ""); }
+                catch { /* Completion reporting must not change the extraction result. */ }
+            }
+            return result;
         }
 
         private static SevenZipRunResult Execute(string exe, string args, bool hidden, JobObject job, Func<bool> cancel, bool capture,

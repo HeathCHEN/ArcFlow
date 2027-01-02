@@ -139,8 +139,19 @@ namespace ArcFlow.Cli
 
         private void SetFraction(double fraction)
         {
-            track.Visibility = fraction < 0 ? Visibility.Hidden : Visibility.Visible;
-            fill.Width = track.ActualWidth * Math.Max(0, fraction);
+            if (fraction < 0)
+            {
+                track.Visibility = Visibility.Hidden;
+                fill.Width = 0;
+                return;
+            }
+            if (track.Visibility != Visibility.Visible)
+            {
+                track.Visibility = Visibility.Visible;
+                // A newly visible element has no measured width until the next layout pass.
+                track.UpdateLayout();
+            }
+            fill.Width = track.ActualWidth * Math.Min(1, fraction);
         }
 
         private Brush StateColor(string state)
@@ -281,9 +292,11 @@ namespace ArcFlow.Cli
             }
             Render();
             elapsed.Text = "";
-            track.Visibility = results.All(r => r.Status == "ok") ? Visibility.Visible : Visibility.Hidden;
-            fill.Width = track.ActualWidth;
-            fill.Background = Paint(results.All(r => r.Status == "ok") ? "StatusOk" : "Validation");
+            var ok = results.All(r => r.Status == "ok");
+            track.Visibility = ok ? Visibility.Visible : Visibility.Hidden;
+            track.UpdateLayout();
+            fill.Width = ok ? track.ActualWidth : 0;
+            fill.Background = Paint(ok ? "StatusOk" : "Validation");
         }
 
         internal void Dismiss()

@@ -28,9 +28,71 @@ namespace ArcFlow.Cli
         [DllImport("user32.dll")]
         private static extern IntPtr GetLastActivePopup(IntPtr window);
 
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr window, uint command);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint attach, uint attachTo, bool value);
+
+        private delegate bool EnumWindowProc(IntPtr window, IntPtr parameter);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowProc callback, IntPtr parameter);
+
         internal static bool IsExtractionCommand(string command)
         {
             return command == "x" || command == "xc" || command == "xhere" || command == "xto";
+        }
+
+        private static IntPtr FindTopWindow(int pid)
+        {
+            var found = IntPtr.Zero;
+            EnumWindows((window, parameter) =>
+            {
+                uint owner;
+                GetWindowThreadProcessId(window, out owner);
+                if (owner != (uint)pid || !IsWindowVisible(window) || GetWindow(window, 4) != IntPtr.Zero) return true;
+                found = window;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        private static void ActivateWindow(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero) return;
+            var target = GetLastActivePopup(handle);
+            if (target == IntPtr.Zero) target = handle;
+            if (IsIconic(target)) ShowWindowAsync(target, 9);
+            var foreground = GetForegroundWindow();
+            uint ignored;
+            var foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out ignored);
+            var currentThread = GetCurrentThreadId();
+            var attached = false;
+            try
+            {
+                if (foregroundThread != 0 && foregroundThread != currentThread)
+                    attached = AttachThreadInput(currentThread, foregroundThread, true);
+                ShowWindowAsync(target, 5);
+                BringWindowToTop(target);
+                SetForegroundWindow(target);
+            }
+            finally
+            {
+                if (attached) AttachThreadInput(currentThread, foregroundThread, false);
+            }
         }
 
         private static Action FindOwner(string key, int pid)
@@ -43,14 +105,14 @@ namespace ArcFlow.Cli
                 using (marker)
                 {
                     IntPtr handle;
-                    try { handle = process.MainWindowHandle; }
+                    try
+                    {
+                        handle = FindTopWindow(process.Id);
+                        if (handle == IntPtr.Zero) handle = process.MainWindowHandle;
+                    }
                     catch (InvalidOperationException) { continue; }
                     if (handle == IntPtr.Zero) continue;
-                    return () =>
-                    {
-                        if (IsIconic(handle)) ShowWindowAsync(handle, 9);
-                        SetForegroundWindow(GetLastActivePopup(handle));
-                    };
+                    return () => ActivateWindow(handle);
                 }
             }
             return null;

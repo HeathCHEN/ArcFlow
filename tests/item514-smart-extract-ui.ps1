@@ -392,6 +392,11 @@ try {
         Send-Escape $confirm
         Click-Button (Wait-Window $proc 'ArcFlow - Extraction result') 'OK'
         Check 'English conflict Esc cancels' ((Wait-Exit $proc) -ne 0 -and !(Test-Path (Join-Path $app 'a_3.txt')))
+        $resultPath = Join-Path $app 'conflict-result.json'
+        $silent = Run-Silent $app ('x --notify=on --open-folder=off "--result=' + $resultPath + '" "' + $archive + '"')
+        $resultJson = if (Test-Path -LiteralPath $resultPath) { [IO.File]::ReadAllText($resultPath, [Text.Encoding]::UTF8) } else { '' }
+        Check 'Result conflict numbers automatically without prompt' ($silent.Exit -eq 0 -and
+            (Test-Path (Join-Path $app 'a_3.txt')) -and $resultJson -match '"status":"ok"')
 
         $app = New-App 'real-transfer' "appearance=light`r`nnesting=1`r`n" 0 1
         $source = Join-Path $tmp 'synthetic.bin'
