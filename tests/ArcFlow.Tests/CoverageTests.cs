@@ -658,7 +658,13 @@ namespace ArcFlow.Tests
                     ex.Message.Contains("--password") && !ex.Message.Contains("AnotherSecret!"));
             }
             expectErr("cli xto disallows --output", new[] { "xto", "--output=" + outDir, fileA }, "无效的命令参数");
-            expectErr("cli xto disallows --result", new[] { "xto", "--result=" + Path.Combine(outDir, "r.json"), fileA }, "无效的命令参数");
+            var xtoReport = Path.Combine(outDir, "r.json");
+            var xto = CliArguments.Parse(new[] { "xto", "--result=" + xtoReport, fileA });
+            xto.SetInteractive("output", outDir);
+            Check("cli xto retains report after directory selection",
+                xto.ResultPath == xtoReport && xto.Silent && xto.Get("output") == outDir);
+            expectErr("cli xto validates report before directory selection",
+                new[] { "xto", "--result=relative.json", fileA }, "--result 需要");
             expectErr("cli xhere disallows --folder", new[] { "xhere", "--folder=on", fileA }, "无效的命令参数");
             expectErr("cli xhere disallows --layout", new[] { "xhere", "--layout=direct", fileA }, "无效的命令参数");
             expectErr("cli xhere disallows --output", new[] { "xhere", "--output=" + outDir, fileA }, "无效的命令参数");

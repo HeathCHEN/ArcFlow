@@ -22,7 +22,7 @@ namespace ArcFlow.Cli
         {
             { "x", ExtractKeys }, { "xc", ExtractKeys },
             { "xhere", ExtractKeys.Replace(" folder ", " ").Replace("layout folder-name output ", "") },
-            { "xto", ExtractKeys.Replace("output result ", "") },
+            { "xto", ExtractKeys.Replace("output ", "") },
             { "a", "format level output name result password volume solid method threads delete-source encrypt-header exclude-ext exclude-name notify" },
             { "copy", "to result notify" }, { "t", "result notify password" },
             { "list", "result code-page password limit" },

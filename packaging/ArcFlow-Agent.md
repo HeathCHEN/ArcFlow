@@ -7,7 +7,7 @@
 ### 接口能力矩阵
 
 - **已实现**：`info.commands` 含 `xhere`、`xc`、`xto`、`preview`、`o` 等，是否适合自动化另看 `headlessCommands`、`desktopCommands` 和 `options`。`buildTime` 是 EXE 最后写入时间（UTC ISO 8601），不是编译器时间戳。`x --parallel=0` 自动取 CPU 核数且最多 8；1 串行，2–64 限并发。先按分卷组去重，批次结束再检查回收条件。
-- **有限支持**：升级后需重新应用右键菜单；`--shell x "%1"` 和 `--shell preview "%1"` 是 Explorer 前台选区入口，不是无头接口。发送到和脚本可直接传多个已加引号的路径。`xto --result` 不支持；改用 `x --output=已有绝对目录 --result=新绝对路径.json`。`--open-folder=off` 只禁止打开目录，不会关闭密码框。
+- **有限支持**：升级后需重新应用右键菜单；`--shell x "%1"` 和 `--shell preview "%1"` 是 Explorer 前台选区入口，不是无头接口。发送到和脚本可直接传多个已加引号的路径。`xto --result` 仍弹出目录选择框；无头改用 `x --output=已有绝对目录 --result=新绝对路径.json`。`--open-folder=off` 只禁止打开目录，不会关闭密码框。
 - **不提供**：自动更新/回滚、原生 7zG 暂停、任意 `openAdd` 参数透传。**需后续**：跨进程续传、按并行子任务分别控制。外部工具可能自行显示窗口；无人值守须同时禁用乱码处理或确保所选工具适合无人值守。
 
 > 来源与许可：本仓库基于 [vvyoko/SmartZip](https://github.com/vvyoko/SmartZip) 二次开发，原始版权归 vvyoko 所有，按 MIT License 发布；本仓库的修改与新增部分版权归 HeathCHEN 及对应贡献者所有，详见仓库 LICENSE 与 README。
@@ -55,7 +55,7 @@ ArcFlow.exe x --notify=off --open-folder=off --mojibake=off --output=source --la
 
 | 选项 | 适用命令 | 默认值 / 取值 | 行为 |
 | --- | --- | --- | --- |
-| `--result=<绝对.json路径>` | `x`、`xhere`、`xc`、`a`、`copy`、`t`、`list`、`detect`、`plan`、`info` | 无 | 写入 UTF-8 JSON 结果；路径必须是尚不存在的 `.json` 绝对路径且父目录已存在（否则退出码 `2`）。对 `x`/`xhere`/`xc`/`a`/`copy`/`t` 会自动进入静默模式（不弹进度/密码输入/密码库解锁/结果确认窗）；`--notify=on` 不会覆盖 `--result` 的静默效果。`list`/`detect`/`plan`/`info` 仍同时把 JSON 输出到 stdout；`xto` 不支持 `--result`。 |
+| `--result=<绝对.json路径>` | `x`、`xhere`、`xto`、`xc`、`a`、`copy`、`t`、`list`、`detect`、`plan`、`info` | 无 | 写入 UTF-8 JSON 结果；路径必须是尚不存在的 `.json` 绝对路径且父目录已存在（否则退出码 `2`）。对 `x`/`xhere`/`xc`/`a`/`copy`/`t` 会自动进入静默模式（不弹进度/密码输入/密码库解锁/结果确认窗）；`--notify=on` 不会覆盖 `--result` 的静默效果。`list`/`detect`/`plan`/`info` 仍同时把 JSON 输出到 stdout；`xto` 先交互选择目录，选定后静默执行，取消选择不写报告。 |
 | `--` | 所有命令 | — | 结束选项解析，后面的参数一律作为输入路径。 |
 | `--code-page=<编号>` | `x`、`xhere`、`xc`、`preview`、`list`、`detect` | 自动检测 | 指定文件名编码，有效代码页如简体中文 `936`、繁体 `950`、日文 `932`、韩文 `949`、UTF-8 `65001`。 |
 | `--password=<密码>` | `x`、`xhere`、`xc`、`t`、`list`、`detect` | 无（`a` 另有压缩密码） | 仅本次任务优先尝试的密码；不会写入任务参数存档/重试参数。解压/检查还会按现有设置继续尝试上次密码、密码库/外部密码库、密码字典。`detect` 仅在内存中使用，不写任务日志、不更新上次密码/密码库。 |
