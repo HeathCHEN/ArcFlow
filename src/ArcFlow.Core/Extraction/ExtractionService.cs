@@ -226,6 +226,11 @@ namespace ArcFlow.Core.Extraction
         internal bool ExistingConfirmed;
         public bool EmptySuccess;
         public int RawFileCount;
+        // True when this frame's archive is a polyglot carrier whose embedded archive was
+        // sliced from a non-zero offset (for example an MP4+ZIP download). Such a carrier
+        // placed as the outer task product must stay in the result instead of being
+        // recycled as a nested intermediate.
+        internal bool EmbeddedCarrier;
     }
 
     public sealed class ExtractionTaskContext
@@ -1446,6 +1451,7 @@ namespace ArcFlow.Core.Extraction
                         frame.Input = sliced;
                         frame.DetectedFormat = probe.Format;
                         offset = probe.Offset;
+                        frame.EmbeddedCarrier = true;
                     }
                 }
             }
@@ -2047,7 +2053,24 @@ namespace ArcFlow.Core.Extraction
             var watchNested = ctx.Request.WatchMode && ctx.Request.WatchInProgressMark;
             if ((!ctx.Request.DeleteIntermediate && !watchNested) || !frame.Placed || frame.Stop || ctx.Result.Errors.Count != 0) return;
             if (!frame.Group.SafeToRecycle) { ctx.Skip(frame.Archive, "无法确认分卷完整性，保留中间包"); return; }
+            if (IsRootEmbeddedCarrierProduct(ctx, frame))
+            {
+                ctx.AddStep("保留内嵌压缩包载体产物: " + frame.Archive);
+                return;
+            }
             ctx.Intermediate.AddRange(frame.Group.Members);
+        }
+
+        // A polyglot file placed directly as the outer task's single-file product (for example
+        // a downloaded "video.mp4" carrying an embedded ZIP) is a user-facing result, not a
+        // nested intermediate. Keep it in the output set; only archives produced inside
+        // nested expansion are recycled by delIntermediate.
+        private static bool IsRootEmbeddedCarrierProduct(ExtractionTaskContext ctx, ExtractionFrameContext frame)
+        {
+            if (frame == null || !frame.EmbeddedCarrier || frame.NestingDepth != 1) return false;
+            var group = frame.Group;
+            if (group == null || group.IsVolume || string.IsNullOrEmpty(group.First)) return false;
+            return ctx.Result.Outputs.Any(p => !string.IsNullOrEmpty(p) && OutputCommit.Same(p, group.First));
         }
 
         private static void NestedExpandDown(ExtractionTaskContext ctx, ExtractionFrameContext frame)

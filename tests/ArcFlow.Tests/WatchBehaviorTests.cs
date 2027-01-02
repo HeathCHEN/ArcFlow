@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Config;
@@ -1176,11 +1177,420 @@ namespace ArcFlow.Tests
                 "outputs=" + string.Join("|", guardState.Outputs.Values.Select(o => Path.GetFileName(o.Path)).ToArray()));
         }
 
+        private static void DeleteSandboxPath(string path)
+        {
+            try
+            {
+                if (File.Exists(path)) File.Delete(path);
+                else if (Directory.Exists(path)) Directory.Delete(path, true);
+            }
+            catch { }
+        }
+
+        private static byte[] EmbeddedZipWithFolder(string folder, params string[] names)
+        {
+            using (var stream = new MemoryStream())
+            {
+                using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
+                {
+                    foreach (var name in names)
+                    {
+                        var entry = zip.CreateEntry(folder + "/" + name);
+                        using (var writer = new StreamWriter(entry.Open()))
+                            writer.Write("content-" + name);
+                    }
+                }
+                return stream.ToArray();
+            }
+        }
+
+        private static void WatchSameNameFolderLayoutTests(string root)
+        {
+            var dummyExe = Path.Combine(root, "same-name-stub-7z.exe");
+            File.WriteAllText(dummyExe, "stub");
+            var config = new ConfigSnapshot("", root,
+                "[set]\r\nextractToSameNameFolder=0\r\nnesting=1\r\nnestingMuilt=1\r\ndelIntermediate=1\r\ndelSource=0\r\n");
+            var delete = new Action<string>(path =>
+            {
+                DeleteSandboxPath(path);
+            });
+            EngineRun simpleEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = C5817.mp4\nSize = 11\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "C5817.mp4"), "video-bytes");
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+
+            // 1. ExtractionService smart layout in watch mode: single-file archive into a
+            // target that already has a same-name folder and same-name file must produce the
+            // numbered file without touching the old folder or old file.
+            var watchOut = WatchFolder(root, "same-name-layout-out");
+            var oldFolder = Path.Combine(watchOut, "C5817");
+            Directory.CreateDirectory(Path.Combine(oldFolder, "sub"));
+            File.WriteAllText(Path.Combine(oldFolder, "old.txt"), "old");
+            File.WriteAllText(Path.Combine(oldFolder, "sub", "old2.txt"), "old2");
+            var oldFile = Path.Combine(watchOut, "C5817.mp4");
+            File.WriteAllText(oldFile, "existing-video");
+            var layoutDir = WatchFolder(root, "same-name-layout-src");
+            var layoutSource = Path.Combine(layoutDir, "C5817_0103_012250.zip");
+            File.WriteAllBytes(layoutSource, MinimalZipBytes());
+            var watchResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = layoutSource, OutputDir = watchOut, SevenZipExe = dummyExe,
+                    Layout = "smart", Nesting = true, NestingMuilt = true, DeleteIntermediate = true,
+                    WatchMode = true, WatchInProgressMark = true, DelSource = false
+                }
+            }, true, delete, simpleEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            var numbered = Path.Combine(watchOut, "C5817_1.mp4");
+            Check("watch smart layout single-file zip numbers conflict and keeps old folder/file",
+                watchResult.Success && File.Exists(numbered) && File.ReadAllText(numbered) == "video-bytes"
+                && File.Exists(oldFile) && File.ReadAllText(oldFile) == "existing-video"
+                && File.ReadAllText(Path.Combine(oldFolder, "old.txt")) == "old"
+                && File.ReadAllText(Path.Combine(oldFolder, "sub", "old2.txt")) == "old2"
+                && watchResult.LocalOutputs.Count == 1 && OutputCommit.Same(watchResult.LocalOutputs[0], numbered)
+                && !watchResult.Outputs.Any(p => OutputCommit.Same(p, oldFolder) || OutputCommit.Same(p, oldFile))
+                && !File.Exists(layoutSource + ".解压中") && File.Exists(layoutSource),
+                "outputs=" + string.Join("|", watchResult.Outputs.Select(Path.GetFileName).ToArray())
+                + " errors=" + string.Join("|", watchResult.Errors.Select(e => e.Message).ToArray()));
+
+            // Same semantics for CLI/right-click requests (no watch marking).
+            var cliOut = WatchFolder(root, "same-name-cli-out");
+            var cliOldFolder = Path.Combine(cliOut, "C5817");
+            Directory.CreateDirectory(cliOldFolder);
+            File.WriteAllText(Path.Combine(cliOldFolder, "old.txt"), "old");
+            var cliOldFile = Path.Combine(cliOut, "C5817.mp4");
+            File.WriteAllText(cliOldFile, "existing-video");
+            var cliSource = Path.Combine(layoutDir, "C5817_0103_012251.zip");
+            File.WriteAllBytes(cliSource, MinimalZipBytes());
+            var cliResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = config, SourcePath = cliSource, OutputDir = cliOut, SevenZipExe = dummyExe,
+                    Layout = "smart", Nesting = true, NestingMuilt = true, DeleteIntermediate = true,
+                    WatchMode = false, WatchInProgressMark = false, DelSource = false
+                }
+            }, true, delete, simpleEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            Check("cli smart layout single-file zip numbers conflict without watch marking",
+                cliResult.Success && File.Exists(Path.Combine(cliOut, "C5817_1.mp4"))
+                && File.ReadAllText(Path.Combine(cliOut, "C5817_1.mp4")) == "video-bytes"
+                && File.ReadAllText(cliOldFile) == "existing-video"
+                && File.ReadAllText(Path.Combine(cliOldFolder, "old.txt")) == "old"
+                && File.Exists(cliSource) && !File.Exists(cliSource + ".解压中")
+                && !cliResult.Outputs.Any(p => OutputCommit.Same(p, cliOldFolder) || OutputCommit.Same(p, cliOldFile)),
+                "outputs=" + string.Join("|", cliResult.Outputs.Select(Path.GetFileName).ToArray()));
+
+            // 2. Watch service records/notifications/state must point at the real numbered file
+            // and must not register the pre-existing same-name folder or file as this task's output.
+            var wDir = WatchFolder(root, "same-name-watch");
+            var wData = WatchFolder(root, "same-name-watch-data");
+            var wOldFolder = Path.Combine(wDir, "C5817");
+            Directory.CreateDirectory(Path.Combine(wOldFolder, "sub"));
+            File.WriteAllText(Path.Combine(wOldFolder, "old.txt"), "old");
+            var wOldFile = Path.Combine(wDir, "C5817.mp4");
+            File.WriteAllText(wOldFile, "existing-video");
+            var wSource = Path.Combine(wDir, "C5817_0103_012250.zip");
+            File.WriteAllBytes(wSource, MinimalZipBytes());
+            var wConfig = new ConfigSnapshot("", root, WatchIni(wDir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=1\r\nwatchNotifyExtractDone=1\r\n"
+                + "targetDir=" + wDir + "\r\nextractToSameNameFolder=0\r\nnesting=1\r\nnestingMuilt=1\r\n"
+                + "delIntermediate=1\r\ndelSource=0"));
+            var wLock = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            var wNotice = new List<WatchNotification>();
+            var wCore = new WatchServiceCore(wConfig, wData, dummyExe, request =>
+                ExtractionService.ExtractBatch(new[] { request }, true, delete, simpleEngine, wLock).Single());
+            wCore.Notification += wNotice.Add;
+            var wNow = new DateTime(2026, 1, 2, 0, 0, 0);
+            wCore.ScanOnce(wNow);
+            var wScan = wCore.ScanOnce(wNow.AddSeconds(4));
+            var wOutput = Path.Combine(wDir, "C5817_1.mp4");
+            var wRecord = WatchStateStore.ParseRecordLine(File.ReadAllLines(wCore.Store.RecordsPath, Encoding.UTF8)
+                .FirstOrDefault(l => l.StartsWith("record\t", StringComparison.Ordinal)));
+            var wState = wCore.LoadState();
+            var wDone = wNotice.FirstOrDefault(n => n.Kind == "done");
+            var wClick = WatchNotificationClick.Resolve(wDone);
+            Check("watch records/notifies real numbered product and ignores old same-name folder",
+                wScan.Processed.Contains(wSource)
+                && File.Exists(wOutput) && File.ReadAllText(wOutput) == "video-bytes"
+                && File.ReadAllText(wOldFile) == "existing-video"
+                && File.ReadAllText(Path.Combine(wOldFolder, "old.txt")) == "old"
+                && wRecord != null && OutputCommit.Same(wRecord.Output, wOutput)
+                && wDone != null && wDone.Success && OutputCommit.Same(wDone.OutputPath, wOutput)
+                && wClick.OpensLocation && OutputCommit.Same(wClick.SelectFile, wOutput)
+                && wState.Outputs.ContainsKey(WatchStateStore.PathKey(wOutput))
+                && !wState.Outputs.ContainsKey(WatchStateStore.PathKey(wOldFolder))
+                && !wState.Outputs.ContainsKey(WatchStateStore.PathKey(wOldFile))
+                && !wState.Outputs.Keys.Any(k => k.StartsWith(WatchStateStore.PathKey(wOldFolder) + "\\", StringComparison.OrdinalIgnoreCase)),
+                "record=" + (wRecord == null ? "null" : wRecord.Output)
+                + " outputs=" + string.Join("|", wState.Outputs.Values.Select(o => Path.GetFileName(o.Path)).ToArray()));
+
+            // 3. Polyglot MP4+ZIP single-file product keeps its user-facing carrier file while
+            // the embedded archive still expands and its own same-name folder is numbered safely.
+            var polyDir = WatchFolder(root, "same-name-poly");
+            var polyData = WatchFolder(root, "same-name-poly-data");
+            var polyOldFolder = Path.Combine(polyDir, "C5817");
+            Directory.CreateDirectory(polyOldFolder);
+            File.WriteAllText(Path.Combine(polyOldFolder, "old.txt"), "old");
+            var polyOldFile = Path.Combine(polyDir, "C5817.mp4");
+            File.WriteAllText(polyOldFile, "existing-video");
+            var embedded = EmbeddedZipWithFolder("C5817", "game1.txt", "game2.txt");
+            var polyglot = new byte[4096 + embedded.Length];
+            Encoding.ASCII.GetBytes("ftypisom").CopyTo(polyglot, 0);
+            Buffer.BlockCopy(embedded, 0, polyglot, 4096, embedded.Length);
+            var polySource = Path.Combine(polyDir, "C5817_0103_012250.zip");
+            File.WriteAllBytes(polySource, MinimalZipBytes());
+            EngineRun polyEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult
+                    {
+                        Started = true, ExitCode = 0,
+                        Output = args.Contains("C5817_0103_012250.zip")
+                            ? "Path = C5817.mp4\nSize = " + polyglot.Length + "\n"
+                            : "Path = C5817/game1.txt\nPath = C5817/game2.txt\n"
+                    };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    Directory.CreateDirectory(dir);
+                    if (args.Contains("C5817_0103_012250.zip"))
+                        File.WriteAllBytes(Path.Combine(dir, "C5817.mp4"), polyglot);
+                    else
+                    {
+                        Directory.CreateDirectory(Path.Combine(dir, "C5817"));
+                        File.WriteAllText(Path.Combine(dir, "C5817", "game1.txt"), "content-game1.txt");
+                        File.WriteAllText(Path.Combine(dir, "C5817", "game2.txt"), "content-game2.txt");
+                    }
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var pConfig = new ConfigSnapshot("", root, WatchIni(polyDir,
+                "watchAuto=1\r\nwatchSilent=1\r\nwatchNotifyEnabled=1\r\nwatchNotifyExtractDone=1\r\n"
+                + "targetDir=" + polyDir + "\r\nextractToSameNameFolder=0\r\nnesting=1\r\nnestingMuilt=1\r\n"
+                + "embeddedAuto=1\r\ndelIntermediate=1\r\ndelSource=0"));
+            var pLock = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            var pRecycled = new List<string>();
+            Action<string> pDelete = path =>
+            {
+                pRecycled.Add(Path.GetFullPath(path));
+                DeleteSandboxPath(path);
+            };
+            var pNotices = new List<WatchNotification>();
+            var pCore = new WatchServiceCore(pConfig, polyData, dummyExe, request =>
+                ExtractionService.ExtractBatch(new[] { request }, true, pDelete, polyEngine, pLock).Single());
+            pCore.Notification += pNotices.Add;
+            pCore.ScanOnce(wNow);
+            var pScan = pCore.ScanOnce(wNow.AddSeconds(4));
+            var pCarrier = Path.Combine(polyDir, "C5817_1.mp4");
+            var pFolder = Path.Combine(polyDir, "C5817_1");
+            var pRecord = WatchStateStore.ParseRecordLine(File.ReadAllLines(pCore.Store.RecordsPath, Encoding.UTF8)
+                .FirstOrDefault(l => l.StartsWith("record\t", StringComparison.Ordinal)));
+            var pState = pCore.LoadState();
+            var pDone = pNotices.FirstOrDefault(n => n.Kind == "done");
+            var pClick = WatchNotificationClick.Resolve(pDone);
+            Check("watch polyglot keeps carrier product, numbers extracted folder, ignores old folder",
+                pScan.Processed.Contains(polySource)
+                && File.Exists(pCarrier) && File.ReadAllBytes(pCarrier).SequenceEqual(polyglot)
+                && File.Exists(Path.Combine(pFolder, "game1.txt")) && File.Exists(Path.Combine(pFolder, "game2.txt"))
+                && File.ReadAllText(polyOldFile) == "existing-video"
+                && File.ReadAllText(Path.Combine(polyOldFolder, "old.txt")) == "old"
+                && pRecord != null && OutputCommit.Same(pRecord.Output, pCarrier)
+                && pDone != null && pDone.Success && OutputCommit.Same(pDone.OutputPath, pCarrier)
+                && pClick.OpensLocation && OutputCommit.Same(pClick.SelectFile, pCarrier)
+                && !pRecycled.Any(p => OutputCommit.Same(p, pCarrier) || p.EndsWith("C5817_1.mp4", StringComparison.OrdinalIgnoreCase))
+                && pState.Outputs.ContainsKey(WatchStateStore.PathKey(pCarrier))
+                && pState.Outputs.ContainsKey(WatchStateStore.PathKey(pFolder))
+                && !pState.Outputs.ContainsKey(WatchStateStore.PathKey(polyOldFolder))
+                && !pState.Outputs.ContainsKey(WatchStateStore.PathKey(polyOldFile))
+                && !pState.Outputs.Keys.Any(k => k.StartsWith(WatchStateStore.PathKey(polyOldFolder) + "\\", StringComparison.OrdinalIgnoreCase)),
+                "record=" + (pRecord == null ? "null" : pRecord.Output)
+                + " recycled=" + string.Join("|", pRecycled.Select(Path.GetFileName).ToArray())
+                + " outputs=" + string.Join("|", pState.Outputs.Values.Select(o => Path.GetFileName(o.Path)).ToArray()));
+        }
+
         private static void WatchBehaviorEngineTests()
         {
             WatchEngineNestedPending();
             WatchEngineCopyNotificationOrder();
             WatchEngineMarkedSingleStreamLoop();
+            WatchEngineSameNameFolderLayout();
+        }
+
+        private static WatchServiceCore WatchSameNameLoopCore(string root, string z7, string watchDir,
+            string dataDir, List<string> recycled, string password)
+        {
+            var appDir = Directory.CreateDirectory(Path.Combine(root, "same-name-app-" + Guid.NewGuid().ToString("N"))).FullName;
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
+            File.WriteAllText(iniPath,
+                "[set]\r\nzipDir=" + Path.GetDirectoryName(z7) + "\r\n"
+                + "watchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\nwatchSilent=1\r\n"
+                + "watchInterval=2\r\nwatchStable=3\r\nwatchInProgressMark=1\r\n"
+                + "extractToSameNameFolder=0\r\nextractPrecheck=0\r\n"
+                + "nesting=1\r\nnestingMuilt=1\r\nembeddedAuto=1\r\nmojibakeFix=0\r\n"
+                + "winrarFallback=0\r\nbsdtarFallback=0\r\nautoUpdate=0\r\nresultNotify=0\r\nopenFolderAfter=0\r\ncopyTo=0\r\n"
+                + "delSource=1\r\ndelWhenHasPass=0\r\ndelIntermediate=1\r\n"
+                + "targetDir=" + watchDir + "\r\n"
+                + "[watchDirs]\r\n1=" + watchDir + "\r\n"
+                + "[password]\r\n1=" + password + "\r\n",
+                new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            Action<string> delete = path =>
+            {
+                lock (recycled) recycled.Add(Path.GetFullPath(path));
+                try
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                    else if (Directory.Exists(path)) Directory.Delete(path, true);
+                }
+                catch { }
+            };
+            var core = new WatchServiceCore(config, dataDir, z7, request =>
+                ExtractionService.ExtractBatch(new[] { request }, true, delete, SevenZipRunner.RunEngine, lockName).Single());
+            core.RecycleAction = delete;
+            return core;
+        }
+
+        private static void WatchEngineSameNameFolderLayout()
+        {
+            var z7 = selectedEngine;
+            var tmpRoot = Path.GetDirectoryName(TempPath("watch-same-name-engine"));
+            var t0 = new DateTime(2026, 1, 2, 0, 0, 0);
+            try
+            {
+                // A. Encrypted single-file MP4 zip into a folder that already contains a
+                // same-name directory and a same-name file: output is the numbered MP4 and
+                // the old folder/file stay untouched and unregistered.
+                var stageA = WatchFolder(tmpRoot, "same-name-a-stage");
+                File.WriteAllText(Path.Combine(stageA, "C5817.mp4"), "video-content-a");
+                if (RunTool(z7, "a -tzip -pTestPass123 -mem=ZipCrypto a.zip C5817.mp4", stageA).ExitCode != 0)
+                    throw new InvalidOperationException("failed to build encrypted single-file zip");
+                var wDirA = WatchFolder(tmpRoot, "same-name-a-watch");
+                var dataA = Path.Combine(tmpRoot, "same-name-a-data");
+                var oldDirA = Path.Combine(wDirA, "C5817");
+                Directory.CreateDirectory(oldDirA);
+                File.WriteAllText(Path.Combine(oldDirA, "old.txt"), "old");
+                var oldFileA = Path.Combine(wDirA, "C5817.mp4");
+                File.WriteAllText(oldFileA, "old-video");
+                var srcA = Path.Combine(wDirA, "C5817_0103_012250.zip");
+                File.Copy(Path.Combine(stageA, "a.zip"), srcA);
+                var recycledA = new List<string>();
+                var coreA = WatchSameNameLoopCore(tmpRoot, z7, wDirA, dataA, recycledA, "TestPass123");
+                coreA.ScanOnce(t0);
+                var scanA = coreA.ScanOnce(t0.AddSeconds(5));
+                var outA = Path.Combine(wDirA, "C5817_1.mp4");
+                var recA = WatchStateStore.ParseRecordLine(File.ReadAllLines(coreA.Store.RecordsPath, Encoding.UTF8)
+                    .FirstOrDefault(l => l.StartsWith("record\t", StringComparison.Ordinal)));
+                var stateA = coreA.LoadState();
+                Check("watch engine smart layout encrypted single-file zip numbers conflict and keeps old folder/file",
+                    scanA.Processed.Contains(srcA)
+                    && File.Exists(outA) && File.ReadAllText(outA) == "video-content-a"
+                    && !File.Exists(srcA) && recycledA.Any(p => OutputCommit.Same(p, srcA))
+                    && File.Exists(oldFileA) && File.ReadAllText(oldFileA) == "old-video"
+                    && File.ReadAllText(Path.Combine(oldDirA, "old.txt")) == "old"
+                    && !Directory.Exists(Path.Combine(wDirA, "C5817_1"))
+                    && !Directory.GetFiles(wDirA, "*.解压中").Any()
+                    && recA != null && OutputCommit.Same(recA.Output, outA)
+                    && stateA.Outputs.ContainsKey(WatchStateStore.PathKey(outA))
+                    && !stateA.Outputs.ContainsKey(WatchStateStore.PathKey(oldDirA))
+                    && !stateA.Outputs.ContainsKey(WatchStateStore.PathKey(oldFileA))
+                    && !stateA.Outputs.Keys.Any(k => k.StartsWith(WatchStateStore.PathKey(oldDirA) + "\\", StringComparison.OrdinalIgnoreCase)),
+                    "files=" + string.Join("|", Directory.GetFileSystemEntries(wDirA).Select(Path.GetFileName).ToArray())
+                    + " record=" + (recA == null ? "null" : recA.Output)
+                    + " recycled=" + string.Join("|", recycledA.Select(Path.GetFileName).ToArray())
+                    + " errors=" + string.Join("|", scanA.Results.SelectMany(r => r.Errors).Select(e => e.Message).ToArray()));
+
+                // B. Polyglot MP4+ZIP chain (outer encrypted zip -> C5177.mp4 with an
+                // embedded zip containing C5177.zip -> root folder C5177): the user-facing
+                // carrier C5177_1.mp4 stays, the embedded archive extracts to C5177_1, the
+                // nested intermediate is recycled, and the old C5177 folder/file are untouched.
+                var stageB = WatchFolder(tmpRoot, "same-name-b-stage");
+                var innerStage = WatchFolder(stageB, "C5177");
+                File.WriteAllText(Path.Combine(innerStage, "game1.txt"), "g1");
+                File.WriteAllText(Path.Combine(innerStage, "game2.txt"), "g2");
+                if (RunTool(z7, "a -tzip inner.zip C5177", stageB).ExitCode != 0)
+                    throw new InvalidOperationException("failed to build inner game zip");
+                var midStage = WatchFolder(tmpRoot, "same-name-b-mid");
+                File.Copy(Path.Combine(stageB, "inner.zip"), Path.Combine(midStage, "C5177.zip"));
+                if (RunTool(z7, "a -tzip mid.zip C5177.zip", midStage).ExitCode != 0)
+                    throw new InvalidOperationException("failed to build middle zip");
+                var midBytes = File.ReadAllBytes(Path.Combine(midStage, "mid.zip"));
+                var polyglot = new byte[4096 + midBytes.Length];
+                Encoding.ASCII.GetBytes("ftypisom").CopyTo(polyglot, 0);
+                Buffer.BlockCopy(midBytes, 0, polyglot, 4096, midBytes.Length);
+                File.WriteAllBytes(Path.Combine(stageB, "C5177.mp4"), polyglot);
+                if (RunTool(z7, "a -tzip -pTestPass123 -mem=ZipCrypto outer.zip C5177.mp4", stageB).ExitCode != 0)
+                    throw new InvalidOperationException("failed to build encrypted outer polyglot zip");
+                var wDirB = WatchFolder(tmpRoot, "same-name-b-watch");
+                var dataB = Path.Combine(tmpRoot, "same-name-b-data");
+                var oldDirB = Path.Combine(wDirB, "C5177");
+                Directory.CreateDirectory(oldDirB);
+                File.WriteAllText(Path.Combine(oldDirB, "old.txt"), "old");
+                var oldFileB = Path.Combine(wDirB, "C5177.mp4");
+                File.WriteAllText(oldFileB, "old-video");
+                var srcB = Path.Combine(wDirB, "C5177_0103_012551.zip");
+                File.Copy(Path.Combine(stageB, "outer.zip"), srcB);
+                var recycledB = new List<string>();
+                var noticesB = new List<WatchNotification>();
+                var coreB = WatchSameNameLoopCore(tmpRoot, z7, wDirB, dataB, recycledB, "TestPass123");
+                coreB.Notification += noticesB.Add;
+                coreB.ScanOnce(t0);
+                var scanB = coreB.ScanOnce(t0.AddSeconds(5));
+                var carrierB = Path.Combine(wDirB, "C5177_1.mp4");
+                var folderB = Path.Combine(wDirB, "C5177_1");
+                var recB = WatchStateStore.ParseRecordLine(File.ReadAllLines(coreB.Store.RecordsPath, Encoding.UTF8)
+                    .FirstOrDefault(l => l.StartsWith("record\t", StringComparison.Ordinal)));
+                var stateB = coreB.LoadState();
+                var doneB = noticesB.FirstOrDefault(n => n.Kind == "done");
+                var clickB = WatchNotificationClick.Resolve(doneB);
+                Check("watch engine polyglot keeps carrier product and numbers embedded folder",
+                    scanB.Processed.Contains(srcB)
+                    && File.Exists(carrierB) && File.ReadAllBytes(carrierB).SequenceEqual(polyglot)
+                    && File.Exists(Path.Combine(folderB, "game1.txt")) && File.Exists(Path.Combine(folderB, "game2.txt"))
+                    && !File.Exists(Path.Combine(wDirB, "C5177.zip"))
+                    && !File.Exists(srcB)
+                    && recycledB.Any(p => OutputCommit.Same(p, srcB))
+                    && recycledB.Any(p => p.EndsWith("C5177.zip", StringComparison.OrdinalIgnoreCase))
+                    && !recycledB.Any(p => OutputCommit.Same(p, carrierB) || p.EndsWith("C5177_1.mp4", StringComparison.OrdinalIgnoreCase))
+                    && File.Exists(oldFileB) && File.ReadAllText(oldFileB) == "old-video"
+                    && File.ReadAllText(Path.Combine(oldDirB, "old.txt")) == "old"
+                    && recB != null && OutputCommit.Same(recB.Output, carrierB)
+                    && doneB != null && doneB.Success && OutputCommit.Same(doneB.OutputPath, carrierB)
+                    && clickB.OpensLocation && OutputCommit.Same(clickB.SelectFile, carrierB)
+                    && stateB.Outputs.ContainsKey(WatchStateStore.PathKey(carrierB))
+                    && stateB.Outputs.ContainsKey(WatchStateStore.PathKey(folderB))
+                    && !stateB.Outputs.ContainsKey(WatchStateStore.PathKey(oldDirB))
+                    && !stateB.Outputs.ContainsKey(WatchStateStore.PathKey(oldFileB))
+                    && !stateB.Outputs.Keys.Any(k => k.StartsWith(WatchStateStore.PathKey(oldDirB) + "\\", StringComparison.OrdinalIgnoreCase)),
+                    "files=" + string.Join("|", Directory.GetFileSystemEntries(wDirB).Select(Path.GetFileName).ToArray())
+                    + " record=" + (recB == null ? "null" : recB.Output)
+                    + " recycled=" + string.Join("|", recycledB.Select(Path.GetFileName).ToArray())
+                    + " outputs=" + string.Join("|", stateB.Outputs.Values.Select(o => Path.GetFileName(o.Path)).ToArray())
+                    + " errors=" + string.Join("|", scanB.Results.SelectMany(r => r.Errors).Select(e => e.Message).ToArray()));
+                var extraB = coreB.ScanOnce(t0.AddSeconds(9));
+                var extraB2 = coreB.ScanOnce(t0.AddSeconds(13));
+                Check("watch engine polyglot product is not redispatched",
+                    extraB.Processed.Count + extraB.Failed.Count == 0
+                    && extraB2.Processed.Count + extraB2.Failed.Count == 0
+                    && File.Exists(carrierB) && File.Exists(Path.Combine(folderB, "game1.txt")),
+                    "files=" + string.Join("|", Directory.GetFileSystemEntries(wDirB).Select(Path.GetFileName).ToArray()));
+            }
+            finally
+            {
+                try { Directory.Delete(tmpRoot, true); } catch { }
+            }
         }
 
         private static string BuildWatchNestedChain(string root, string z7, int levels, string stageName)
