@@ -2359,6 +2359,50 @@ namespace ArcFlow.Tests
             Eq("shell menu verbs aligned", ShellMenuService.Keys.Length, ShellMenuService.Verbs.Length);
         }
 
+        private static void TestTaskPipeline()
+        {
+            var entry = TaskLog.Parse(@"[2027-01-01 00:00:00] C:\a.zip
+  结果: 失败
+  任务: 3F3BA47D-7F9A-4CA7-989B-7B94F00E0332 x
+  批次: 3F3BA47D-7F9A-4CA7-989B-7B94F00E0333
+  输入: C:\a.zip
+  输入: C:\b.zip
+  密码: secret-value
+  输出: 42 个文件 / 1073741824 字节
+  阶段: 1 0 0 300 ok group 嵌套解压
+  阶段: 2 1 1 80 fail step 读取压缩包
+  阶段: 3 0 320 0 skipped step 复制结果
+  阶段: 4 0 321 2 cancel step 提交产物
+  - 密码候选: 3 个
+  - 密码匹配: 7-Zip
+  - 复制到: C:\copy
+  - 复制: C:\copy
+  - 改名: old -> new
+  - 失败: bad archive");
+            for (int i = 0; i < 42; i++)
+            {
+                entry.Outputs.Add(@"C:\out\" + i);
+                entry.Steps.Add("移动: " + entry.Outputs[i]);
+            }
+            var raw = TaskLog.ToText(null, entry, null, true);
+            var flow = new Settings.TaskPipeline(TaskLog.Parse(raw), 2);
+            Check("pipeline count, size, source and first output",
+                flow.Input.Contains("另有 1 项") && flow.Output == @"C:\out\0（另有 41 项）"
+                && flow.Summary.Contains("批次共 2 个任务") && flow.Summary.Contains("产物：42 项")
+                && flow.Summary.Contains("1.00 GB") && flow.Summary.Contains("移动 42 项")
+                && flow.Summary.Contains("复制 1 项") && flow.Summary.Contains("重命名 1 项"));
+            Check("pipeline hierarchy, notes, failure, skip and cancel",
+                flow.Stations.Count == 4 && flow.Stations[1].Depth == 1 && flow.Stations[1].Notes.Count == 2
+                && flow.Stations[1].Stage.Status == "fail" && flow.Reason.Contains("bad archive")
+                && TaskLog.StageStatusText(flow.Stations[2].Stage) == "跳过" && flow.Stations[3].Stage.Status == "cancel");
+            Check("pipeline password masked", flow.Summary.Contains("***") && !raw.Contains("secret-value"));
+            var old = TaskLog.Parse("[2020-02-02 00:00:00] C:\\old.zip\n  结果: 跳过\n  - 跳过: unavailable\n  - 密码: secret-value");
+            var masked = TaskLog.ToText(null, old, null, true);
+            var legacy = new Settings.TaskPipeline(TaskLog.Parse(masked), 1);
+            Check("pipeline untimed legacy notes", legacy.Stations.All(s => s.Stage == null)
+                && legacy.Reason.Contains("unavailable") && !masked.Contains("secret-value"));
+        }
+
         private static void TestTaskLog()
         {
             var fixture = Path.Combine(FixtureDir, "fixtures", "tasklog-smartzip416.log");
@@ -2372,6 +2416,11 @@ namespace ArcFlow.Tests
             Check("tasklog parse options/paths", entry.Options.Count == 4 && entry.Options[0].StartsWith("--output=") && entry.Sources.Count == 1 && entry.Outputs.Count == 1 && entry.Outputs[0].EndsWith("out\\a.txt"));
             Check("tasklog parse steps", entry.Steps.Count == 7 && entry.Steps[0] == "压缩包: .zip 偏移 0（从 0 起算）" && entry.Steps[1] == "7-Zip 探测: …\\sample.zip" && entry.Steps[2] == "[0] 解压 <--> …\\sample.zip" && entry.Steps[3] == "输出: 1 个文件 / 14 字节", "steps=" + string.Join("|", entry.Steps.ToArray()));
             Eq("tasklog toText roundtrip", block.Replace("\r\n", "\n"), TaskLog.ToText(null, entry).Replace("\r\n", "\n"));
+            var originalFlow = new Settings.TaskPipeline(entry, 1);
+            Check("pipeline legacy move pair counted once and extracted size retained",
+                originalFlow.Summary.Contains("移动 1 项") && originalFlow.Summary.Contains("解压大小 14 字节")
+                && originalFlow.Stations[3].Stage.DurMs == 58);
+            TestTaskPipeline();
 
             Eq("tasklog action name", "解压", TaskLog.ActionName(entry));
             Eq("tasklog timing status", "ok", TaskLog.EntryTimingStatus(entry));

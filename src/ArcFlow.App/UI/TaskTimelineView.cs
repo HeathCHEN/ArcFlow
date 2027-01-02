@@ -269,7 +269,7 @@ namespace ArcFlow.Settings
                 axisEnd.Text = "";
             }
             hint.Text = ordered.Count > shown
-                ? "另有 " + (ordered.Count - shown).ToString(CultureInfo.InvariantCulture) + " 项未显示，可切到「文字详情」查看"
+                ? Localization.Format("另有 {1} 项未显示，可切到「原始日志」查看", ordered.Count - shown)
                 : "";
             hint.Visibility = ordered.Count > shown ? Visibility.Visible : Visibility.Collapsed;
             hint.VerticalAlignment = VerticalAlignment.Bottom;
@@ -505,6 +505,7 @@ namespace ArcFlow.Settings
                 case "ok": return "成功";
                 case "fail": return "失败";
                 case "cancel": return "已取消";
+                case "skip": case "skipped": return "跳过";
                 case "run": return stage.Kind == "wait" ? "等待输入" : "进行中";
                 default: return "未测量";
             }

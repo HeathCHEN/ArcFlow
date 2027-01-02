@@ -9079,6 +9079,31 @@ exit code：0 成功；1 有任务失败/跳过/取消（detect 有 partial/fail
 
 
 任务文字详情	Task text details
+任务流水线	Task pipeline
+显示流水线	Show pipeline
+显示瀑布图	Show timeline
+显示原始日志	Show raw log
+原始日志	Raw log
+查看实际工序、处理结果和产物汇总	View recorded operations, result and output summary
+另有 {1} 项未显示，可切到「原始日志」查看	{1} more items not shown; see Raw log
+操作记录	Operation notes
+批次共 {1} 个任务	Batch of {1} tasks
+本任务 {1}	This task: {1}
+另有 {1} 条，见原始日志	{1} more in Raw log
+密码匹配: 第 {1} / {2} 个（{3}）	Password matched: {1} of {2} ({3})
+自动还原乱码文件名: {1} 项	Repaired {1} filename(s)
+已自动关闭日文乱码处理软件	Closed the filename repair tool automatically
+（另有 {1} 项）	 (+{1} more)
+产物	Output
+{1} 个文件 / {2}	{1} file(s) / {2}
+解压大小 {1}	Extracted size {1}
+移动 {1} 项	Moved: {1}
+复制 {1} 项	Copied: {1}
+重命名 {1} 项	Renamed: {1}
+空间预检通过：{1}	Space check passed: {1}
+密码匹配	Password matched
+调用日文乱码处理软件	Opening filename repair tool
+检查失败	Check failed
 
 
 

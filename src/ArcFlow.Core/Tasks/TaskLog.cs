@@ -132,6 +132,7 @@ namespace ArcFlow.Core.Tasks
                 case "ok": return "成功";
                 case "fail": return "失败";
                 case "cancel": return "已取消";
+                case "skip": case "skipped": return "跳过";
                 case "run": return stage.Kind == "wait" ? "等待输入" : "进行中";
                 default: return "未测量";
             }
@@ -236,7 +237,7 @@ namespace ArcFlow.Core.Tasks
                         entry.EndUnknown = true;
                     else if (entry.Id != "" && (fm = Regex.Match(line, "^  总耗时: (\\d+)$")).Success)
                         entry.TotalMs = ParseLong(fm.Groups[1].Value);
-                    else if (entry.Id != "" && (fm = Regex.Match(line, "^  阶段: (\\d+) (\\d+) (\\d+) (\\d+) (ok|fail|cancel|run|unknown) ([a-z]+) (.+)$")).Success)
+                    else if (entry.Id != "" && (fm = Regex.Match(line, "^  阶段: (\\d+) (\\d+) (\\d+) (\\d+) (ok|fail|cancel|skip|skipped|run|unknown) ([a-z]+) (.+)$")).Success)
                     {
                         entry.Stages.Add(new TaskStage
                         {
@@ -453,7 +454,11 @@ namespace ArcFlow.Core.Tasks
             if (entry.Files != 0)
                 text += "  输出: " + entry.Files + " 个文件 / " + entry.Size + " 字节\n";
             foreach (var step in entry.Steps)
-                text += FormatTaskStep(paths, entry, step) + "\n";
+            {
+                // Legacy logs can carry password fields as unstructured steps.
+                var value = redact ? Regex.Replace(step ?? "", @"(?im)(密码(?:条目)?\s*[:：]|--password=)[^\r\n]*", "$1 ***") : step;
+                text += FormatTaskStep(paths, entry, value) + "\n";
+            }
             return text.TrimEnd('\r', '\n');
         }
 

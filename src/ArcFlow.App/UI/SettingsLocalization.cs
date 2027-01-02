@@ -44,8 +44,7 @@ namespace ArcFlow.Settings
                         Localization.ApplyTree(page.Content);
                 if (searchPopup != null && searchPopup.Child is DependencyObject)
                     Localization.ApplyTree(searchPopup.Child as DependencyObject);
-                if (taskDetailText != null)
-                    taskDetailText.Text = Localization.TranslateDetail(taskDetailOriginal);
+                pipelineView.RefreshLanguage();
                 if (watchLogView != null)
                     watchLogView.RefreshLocalization();
                 RefreshLanguageControls();

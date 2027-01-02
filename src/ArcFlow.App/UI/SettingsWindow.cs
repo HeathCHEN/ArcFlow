@@ -96,12 +96,12 @@ namespace ArcFlow.Settings
         private readonly RichTextBox logDetail = new RichTextBox();
         private readonly Run taskDetailText = new Run();
         private readonly TaskTimelineView timelineView = new TaskTimelineView();
+        private readonly TaskPipelineView pipelineView = new TaskPipelineView();
         private readonly TextBlock taskTotal = Text("", 13, FontWeights.SemiBold);
-        private ToggleButton waterfallTab;
-        private ToggleButton textTab;
-        private bool detailTextMode;
+        private enum DetailMode { Pipeline, Timeline, Log }
+        private readonly List<ToggleButton> detailTabs = new List<ToggleButton>();
+        private DetailMode detailMode;
         private bool detailSwitchUpdating;
-        private bool detailUserChoice;
         private readonly Grid logPane = new Grid();
         private readonly StackPanel extractFlowList = new StackPanel();
         private readonly StackPanel previewFlowList = new StackPanel();
@@ -866,7 +866,7 @@ namespace ArcFlow.Settings
             AutomationProperties.SetName(logDetail, "任务文字详情");
             AutomationProperties.SetName(timelineView, "任务耗时瀑布图");
             timelineView.Margin = new Thickness(0, 0, 0, 2);
-            timelineView.StageActivated += stage => ShowDetailMode(true, true);
+            timelineView.StageActivated += stage => ShowDetailMode(DetailMode.Pipeline);
             showPassword = Button("显示密码", ShowTaskPassword,
                 "输入密码库解锁密码后显示此任务使用的密码");
             showPassword.Visibility = Visibility.Collapsed;
@@ -904,21 +904,17 @@ namespace ArcFlow.Settings
             logDetail.Document = new FlowDocument(details);
 
             var views = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+            views.Children.Add(pipelineView);
             views.Children.Add(timelineView);
             views.Children.Add(logDetail);
 
-            var header = new Grid { Margin = new Thickness(2, 0, 2, 0) };
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var header = new WrapPanel { Margin = new Thickness(2, 0, 2, 0) };
             header.Children.Add(DetailViewSwitch());
             taskTotal.Margin = new Thickness(10, 0, 10, 0);
             taskTotal.VerticalAlignment = VerticalAlignment.Center;
             taskTotal.TextTrimming = TextTrimming.CharacterEllipsis;
             taskTotal.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            Grid.SetColumn(taskTotal, 1);
             header.Children.Add(taskTotal);
-            Grid.SetColumn(actions, 2);
             header.Children.Add(actions);
 
             var detailContent = new Grid();
@@ -932,7 +928,7 @@ namespace ArcFlow.Settings
             detailCard.Margin = new Thickness(0, 10, 0, 0);
             Grid.SetRow(detailCard, 2);
             logPane.Children.Add(detailCard);
-            ShowDetailMode(false);
+            ShowDetailMode(DetailMode.Pipeline);
             SelectLog();
             return logPane;
         }
@@ -1471,19 +1467,17 @@ namespace ArcFlow.Settings
             frame.SetResourceReference(Border.BackgroundProperty, "ControlFill");
             AutomationProperties.SetName(frame, "任务明细视图");
             var grid = new Grid();
-            waterfallTab = DetailViewTab("瀑布图");
-            textTab = DetailViewTab("文字详情");
-            waterfallTab.IsChecked = true;
-            waterfallTab.Checked += (sender, args) => { if (!detailSwitchUpdating) ShowDetailMode(false, true); };
-            textTab.Checked += (sender, args) => { if (!detailSwitchUpdating) ShowDetailMode(true, true); };
-            waterfallTab.Unchecked += (sender, args) => { if (!detailSwitchUpdating) ShowDetailMode(detailTextMode, true); };
-            textTab.Unchecked += (sender, args) => { if (!detailSwitchUpdating) ShowDetailMode(detailTextMode, true); };
-            Grid.SetColumn(waterfallTab, 0);
-            grid.Children.Add(waterfallTab);
-            Grid.SetColumn(textTab, 1);
-            grid.Children.Add(textTab);
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            foreach (var label in new[] { "流水线", "瀑布图", "原始日志" })
+            {
+                var tab = DetailViewTab(label);
+                var mode = (DetailMode)detailTabs.Count;
+                tab.Checked += (sender, args) => { if (!detailSwitchUpdating) ShowDetailMode(mode); };
+                tab.Unchecked += (sender, args) => { if (!detailSwitchUpdating) ShowDetailMode(detailMode); };
+                Grid.SetColumn(tab, detailTabs.Count);
+                detailTabs.Add(tab);
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.Children.Add(tab);
+            }
             frame.Child = grid;
             return frame;
         }
@@ -1497,32 +1491,26 @@ namespace ArcFlow.Settings
             };
             button.Style = (Style)Application.Current.FindResource("AppearanceSegment");
             AutomationProperties.SetName(button, "显示" + label);
-            button.ToolTip = label == "瀑布图"
+            button.ToolTip = label == "流水线" ? "查看实际工序、处理结果和产物汇总" : label == "瀑布图"
                 ? "按真实时间轴显示各步骤的耗时位置、长度和状态"
                 : "查看原有的任务文字明细和完整步骤";
             return button;
         }
 
-        private void ShowDetailMode(bool text, bool userInitiated = false)
+        private void ShowDetailMode(DetailMode mode)
         {
-            if (userInitiated)
-                detailUserChoice = true;
-            detailTextMode = text;
-            if (waterfallTab != null && textTab != null)
+            detailMode = mode;
+            detailSwitchUpdating = true;
+            try
             {
-                detailSwitchUpdating = true;
-                try
-                {
-                    waterfallTab.IsChecked = !text;
-                    textTab.IsChecked = text;
-                }
-                finally
-                {
-                    detailSwitchUpdating = false;
-                }
+                for (int i = 0; i < detailTabs.Count; i++) detailTabs[i].IsChecked = i == (int)mode;
             }
-            timelineView.Visibility = text ? Visibility.Collapsed : Visibility.Visible;
-            logDetail.Visibility = text ? Visibility.Visible : Visibility.Collapsed;
+            finally { detailSwitchUpdating = false; }
+            pipelineView.Visibility = mode == DetailMode.Pipeline ? Visibility.Visible : Visibility.Collapsed;
+            timelineView.Visibility = mode == DetailMode.Timeline ? Visibility.Visible : Visibility.Collapsed;
+            logDetail.Visibility = mode == DetailMode.Log ? Visibility.Visible : Visibility.Collapsed;
+            if (mode == DetailMode.Log && taskDetailText.Text != taskDetailOriginal)
+                taskDetailText.Text = taskDetailOriginal;
         }
 
         private void AddPage(string title, string group, string glyph, params FrameworkElement[] content)
@@ -2408,9 +2396,8 @@ namespace ArcFlow.Settings
                     if (row != null && data[1] == logGeneration && data[2] == row.Key)
                     {
                         taskDetailOriginal = data[3];
-                        string localizedDetail = Localization.TranslateDetail(taskDetailOriginal);
-                        if (taskDetailText.Text != localizedDetail)
-                            taskDetailText.Text = localizedDetail;
+                        if (detailMode == DetailMode.Log && taskDetailText.Text != taskDetailOriginal)
+                            taskDetailText.Text = taskDetailOriginal;
                         taskHasPassword = data.Length > 4 && data[4] == "1";
                         showPassword.Visibility = taskHasPassword ? Visibility.Visible : Visibility.Collapsed;
                         taskOutputs = data.Skip(5).ToArray();
@@ -2640,6 +2627,9 @@ namespace ArcFlow.Settings
             bool measured = data[4] == "1";
             bool hasTiming = data[5] == "1";
             bool endUnknown = data.Length > 8 && data[8] == "1";
+            int batchCount;
+            int.TryParse(data.Length > 6 ? data[6] : "", out batchCount);
+            pipelineView.Show(taskDetailOriginal, batchCount);
             var stages = new List<TaskStage>();
             for (int i = 9; i + 6 < data.Length; i += 7)
             {
@@ -2661,11 +2651,8 @@ namespace ArcFlow.Settings
             if (!hasTiming)
             {
                 timelineView.Show(new List<TaskStage>(), 0, false,
-                    "无分步计时数据（旧任务）；已显示原文字详情");
+                    "无分步计时数据（旧任务）");
                 taskTotal.Text = "无分步计时数据（旧任务）";
-                // 旧任务没有新结构：默认切到原文字详情；用户手动选过视图就不再改动。
-                if (!detailUserChoice && !detailTextMode)
-                    ShowDetailMode(true);
                 return;
             }
             timelineView.Show(stages, total, measured);
@@ -2675,8 +2662,6 @@ namespace ArcFlow.Settings
                 taskTotal.Text = "总耗时 ≥ " + TaskTimelineView.FormatDuration(total);
             else
                 taskTotal.Text = "总耗时 " + TaskTimelineView.FormatDuration(total);
-            if (!detailUserChoice && detailTextMode)
-                ShowDetailMode(false);
         }
 
         private void UpdateTaskEmpty()
@@ -2690,7 +2675,7 @@ namespace ArcFlow.Settings
             if (updatingLogs)
                 return;
             var row = logTable.SelectedItem as LogRow;
-            detailRow.Height = row == null ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            detailRow.Height = row == null ? new GridLength(0) : new GridLength(1.65, GridUnitType.Star);
             detailCard.Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
             retryTask.IsEnabled = row != null && row.CanRetry;
             retryTask.ToolTip = Localization.T(retryTask.IsEnabled ? "使用记录的参数和当前设置重新运行全部输入"
@@ -2708,8 +2693,8 @@ namespace ArcFlow.Settings
                 taskDetailText.Text = "";
                 timelineView.Clear();
                 taskTotal.Text = "";
-                ShowDetailMode(false);
-                detailUserChoice = false;
+                pipelineView.Show("", 0);
+                ShowDetailMode(DetailMode.Pipeline);
                 logDetail.ScrollToHome();
                 taskOutputs = new string[0];
                 taskHasPassword = false;
