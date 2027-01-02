@@ -94,10 +94,12 @@ namespace ArcFlow.Cli
             try { cli = CliArguments.Parse(args); }
             catch (ArgumentException ex)
             {
-                // Invalid commands must not bootstrap or migrate the configuration.
+                // A usage error should not wait for the settings lock or trigger migration.
                 try
                 {
-                    var language = IniDocument.Load(PathUtil.ConfigPath(AppDir)).Get("set", "language");
+                    var path = PathUtil.ConfigPath(AppDir);
+                    if (!File.Exists(path)) return Invalid(ex.Message);
+                    var language = IniDocument.FromText(path, File.ReadAllText(path)).Get("set", "language");
                     return Invalid(UiText.T(ex.Message, language));
                 }
                 catch (IOException) { return Invalid(ex.Message); }
