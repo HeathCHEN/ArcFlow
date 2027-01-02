@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using ArcFlow.Core.Archives;
 using ArcFlow.Core.Execution;
 using ArcFlow.Core.Flow;
 using ArcFlow.Core.Passwords;
 using ArcFlow.Core.Pipeline;
 using ArcFlow.Core.Util;
+using ArcFlow.Core.Watch;
 
 namespace ArcFlow.Core.Extraction
 {
@@ -103,6 +105,26 @@ namespace ArcFlow.Core.Extraction
     public static partial class ExtractionService
     {
         internal const string LockName = @"Local\ArcFlow.Extraction";
+
+        /// <summary>共享解压锁是否正被其它任务/进程持有（监听扫描据此避开正在发布产物的窗口）。</summary>
+        internal static bool IsExtractionBusy(string lockName = LockName)
+        {
+            if (string.IsNullOrEmpty(lockName)) return false;
+            try
+            {
+                using (var mutex = new Mutex(false, lockName))
+                {
+                    bool held;
+                    try { held = mutex.WaitOne(0); }
+                    catch (AbandonedMutexException) { held = true; }
+                    if (!held) return true;
+                    try { mutex.ReleaseMutex(); } catch { }
+                    return false;
+                }
+            }
+            catch { return false; }
+        }
+
         internal static void Recycle(string path)
         {
             if (Directory.Exists(path))
@@ -149,98 +171,120 @@ namespace ArcFlow.Core.Extraction
             if (requests == null || recycle == null || run == null) throw new ArgumentNullException();
             var batch = requests.Select(Start).ToList();
             if (batch.Count == 0) return new List<ExtractionResult>();
+            var finalized = false;
             try
             {
                 using (var gate = new ExtractionLock(lockName))
                 {
-                    Func<bool> cancel = () => batch.Any(c => c.IsCancelled());
-                    if (!gate.Enter(batch.Any(c => c.Request.NonBlocking), cancel))
+                    try
                     {
-                        foreach (var ctx in batch)
+                        Func<bool> cancel = () => batch.Any(c => c.IsCancelled());
+                        if (!gate.Enter(batch.Any(c => c.Request.NonBlocking), cancel))
                         {
-                            ctx.Result.Busy = true;
-                            ctx.Skip(ctx.Request.SourcePath, "其他解压任务正在运行");
-                        }
-                    }
-                    else
-                    {
-                        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var ctx in batch.ToArray())
-                        {
-                            OutputCommit.Check(cancel);
-                            ctx.Run = run;
-                            ctx.Recycle = recycle;
-                            ctx.AllowRecycle = allowRecycle;
-                            try
+                            foreach (var ctx in batch)
                             {
-                                var path = Path.GetFullPath(ctx.Request.SourcePath);
-                                if (seen.Contains(path)) { batch.Remove(ctx); continue; }
-                                var group = ctx.Root = new SourceGroup(path);
-                                if (!seen.Add(group.First)) { batch.Remove(ctx); continue; }
-                                foreach (var m in group.Members) seen.Add(m.Path);
-                                if (group.Failure != null) { ctx.AddFailure(path, group.Failure); continue; }
-                                ctx.Result.Sources = group.Members.Select(m => m.Path).ToList();
-                                ctx.Request.OutputDir = Path.GetFullPath(ctx.Request.OutputDir);
-                                if (!Directory.Exists(ctx.Request.OutputDir)) throw new DirectoryNotFoundException(ctx.Request.OutputDir);
-                                OutputCommit.CheckPath(ctx.Request.OutputDir);
-                                ctx.PrepareRules();
+                                ctx.Result.Busy = true;
+                                ctx.Skip(ctx.Request.SourcePath, "其他解压任务正在运行");
                             }
-                            catch (Exception ex) { ctx.AddFailure(ctx.Request.SourcePath, ex.Message); }
-                        }
-                        var limit = parallel <= 0 ? Math.Min(Environment.ProcessorCount, 8) : Math.Min(parallel, 64);
-                        Action<ExtractionTaskContext> execute = ctx =>
-                        {
-                            OutputCommit.Check(cancel);
-                            if (ctx.Result.Errors.Count != 0) return;
-                            ctx.Result.StartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
-                            try { ExecuteGroup(ctx); }
-                            finally { ctx.Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp(); }
-                        };
-                        if (limit == 1 || batch.Count == 1)
-                        {
-                            foreach (var ctx in batch) execute(ctx);
                         }
                         else
                         {
-                            // Keep the cross-process lock and the all-or-nothing recycle barrier around the whole batch.
-                            try
+                            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var ctx in batch.ToArray())
                             {
-                                using (Tasks.TaskPause.Participants(-1))
-                                    System.Threading.Tasks.Parallel.ForEach(batch,
-                                        new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = limit },
-                                        ctx => { using (Tasks.TaskPause.Participants(1)) execute(ctx); });
+                                OutputCommit.Check(cancel);
+                                ctx.Run = run;
+                                ctx.Recycle = recycle;
+                                ctx.AllowRecycle = allowRecycle;
+                                try
+                                {
+                                    var path = Path.GetFullPath(ctx.Request.SourcePath);
+                                    if (seen.Contains(path)) { batch.Remove(ctx); continue; }
+                                    var group = ctx.Root = new SourceGroup(path);
+                                    if (!seen.Add(group.First)) { batch.Remove(ctx); continue; }
+                                    foreach (var m in group.Members) seen.Add(m.Path);
+                                    if (group.Failure != null) { ctx.AddFailure(path, group.Failure); continue; }
+                                    ctx.Result.Sources = group.Members.Select(m => m.Path).ToList();
+                                    ctx.Request.OutputDir = Path.GetFullPath(ctx.Request.OutputDir);
+                                    if (!Directory.Exists(ctx.Request.OutputDir)) throw new DirectoryNotFoundException(ctx.Request.OutputDir);
+                                    OutputCommit.CheckPath(ctx.Request.OutputDir);
+                                    ctx.PrepareRules();
+                                }
+                                catch (Exception ex) { ctx.AddFailure(ctx.Request.SourcePath, ex.Message); }
                             }
-                            catch (AggregateException ex)
+                            var limit = parallel <= 0 ? Math.Min(Environment.ProcessorCount, 8) : Math.Min(parallel, 64);
+                            Action<ExtractionTaskContext> execute = ctx =>
                             {
-                                if (ex.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
-                                    throw new OperationCanceledException();
-                                throw;
+                                OutputCommit.Check(cancel);
+                                if (ctx.Result.Errors.Count != 0) return;
+                                ctx.Result.StartQpc = System.Diagnostics.Stopwatch.GetTimestamp();
+                                try { ExecuteGroup(ctx); }
+                                finally { ctx.Result.EndQpc = System.Diagnostics.Stopwatch.GetTimestamp(); }
+                            };
+                            if (limit == 1 || batch.Count == 1)
+                            {
+                                foreach (var ctx in batch) execute(ctx);
                             }
+                            else
+                            {
+                                // Keep the cross-process lock and the all-or-nothing recycle barrier around the whole batch.
+                                try
+                                {
+                                    using (Tasks.TaskPause.Participants(-1))
+                                        System.Threading.Tasks.Parallel.ForEach(batch,
+                                            new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = limit },
+                                            ctx => { using (Tasks.TaskPause.Participants(1)) execute(ctx); });
+                                }
+                                catch (AggregateException ex)
+                                {
+                                    if (ex.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
+                                        throw new OperationCanceledException();
+                                    throw;
+                                }
+                            }
+                            OutputCommit.Check(cancel);
+                            FinalizeBatch(batch, allowRecycle, cancel);
                         }
-                        OutputCommit.Check(cancel);
-                        FinalizeBatch(batch, allowRecycle, cancel);
                     }
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                foreach (var ctx in batch)
-                {
-                    ctx.Cancelled = true;
-                    ctx.Skip(ctx.Request.SourcePath, "批次已取消，停止后续操作");
+                    catch (OperationCanceledException)
+                    {
+                        foreach (var ctx in batch)
+                        {
+                            ctx.Cancelled = true;
+                            ctx.Skip(ctx.Request.SourcePath, "批次已取消，停止后续操作");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        foreach (var ctx in batch) ctx.AddFailure(ctx.Request.SourcePath, ex.Message);
+                    }
+                    // 输出登记必须在共享解压锁内完成：避免新产物已落盘、台账尚未登记时监听扫描到它们。
+                    FinalizeResults(batch);
+                    finalized = true;
                 }
             }
             catch (Exception ex)
             {
+                if (finalized) throw;
                 foreach (var ctx in batch) ctx.AddFailure(ctx.Request.SourcePath, ex.Message);
             }
+            if (!finalized) FinalizeResults(batch);
+            return batch.Select(c => c.Result).ToList();
+        }
+
+        private static void FinalizeResults(List<ExtractionTaskContext> batch)
+        {
             foreach (var ctx in batch)
             {
                 try { ExtractionService.RestoreWatchActiveMark(ctx); } catch { }
                 try { ExtractionService.CleanupWatchNestedPaths(ctx); } catch { }
             }
             foreach (var ctx in batch) ctx.Finish();
-            return batch.Select(c => c.Result).ToList();
+            foreach (var ctx in batch)
+            {
+                if (ctx.Request.WatchMode) continue;
+                try { WatchOutputLedger.RecordResult(ctx.Request.Config, ctx.Result); } catch { }
+            }
         }
 
         private static IEnumerable<FlowStepSpec> FlowStepSpecs(Pipeline<ExtractionTaskContext, ExtractionFrameContext> pipeline)

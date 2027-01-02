@@ -104,6 +104,7 @@ namespace ArcFlow.Core.Watch
                 StringComparison.OrdinalIgnoreCase);
             this.legacyControl = legacyControl;
             core = new WatchServiceCore(config, dataDir, sevenZipExe, extract);
+            if (this.claimGlobalOwnership) core.SharedExtractionLock = ExtractionService.LockName;
             core.StopRequested = IsStopping;
             core.Paused = () => Paused;
             store = core.Store;

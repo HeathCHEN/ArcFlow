@@ -29,6 +29,8 @@ namespace ArcFlow.Core.Watch
     {
         public Dictionary<string, WatchStateItem> Items = new Dictionary<string, WatchStateItem>(StringComparer.Ordinal);
         public Dictionary<string, WatchStateOutput> Outputs = new Dictionary<string, WatchStateOutput>(StringComparer.Ordinal);
+        // 本次扫描主动移除的输出（恢复路径标记等），回写时不得再从磁盘旧快照合并回来。
+        public HashSet<string> RemovedOutputs = new HashSet<string>(StringComparer.Ordinal);
     }
 
     public sealed class WatchProgressInfo
@@ -44,6 +46,15 @@ namespace ArcFlow.Core.Watch
 
     public sealed partial class WatchStateStore
     {
+        public const string OutputTreeSig = "tree";
+        public const string OutputIndexedSig = "indexed";
+
+        public static string PathStamp(string path)
+        {
+            var info = new FileInfo(path);
+            return info.Length + "|" + info.LastWriteTimeUtc.Ticks + "|" + info.CreationTimeUtc.Ticks;
+        }
+
         public static int ClampWatchSeconds(string value)
         {
             int v;
@@ -106,14 +117,10 @@ namespace ArcFlow.Core.Watch
             return text;
         }
 
-        public WatchStateFile LoadWatchState()
+        private static WatchStateFile ParseWatchState(string text)
         {
             var state = new WatchStateFile();
-            var path = StatePath;
-            string text;
-            try { text = ConfigFileLock.WithLock(path, () => File.ReadAllText(path, new UTF8Encoding(false))); }
-            catch (FileNotFoundException) { return state; }
-            catch (DirectoryNotFoundException) { return state; }
+            if (string.IsNullOrEmpty(text)) return state;
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
             foreach (var line in SplitLines(text))
             {
@@ -132,16 +139,17 @@ namespace ArcFlow.Core.Watch
                 {
                     var outputPath = NormalizePath(CacheCodec.Decode(fields[1]));
                     if (outputPath == "") continue;
-                    state.Outputs[PathKey(outputPath)] = new WatchStateOutput { Path = outputPath, Time = fields[2], Sig = fields.Length > 3 ? fields[3] : "" };
+                    state.Outputs[PathKey(outputPath)] = new WatchStateOutput
+                    {
+                        Path = outputPath, Time = fields[2], Sig = fields.Length > 3 ? fields[3] : ""
+                    };
                 }
             }
             return state;
         }
 
-        public void SaveWatchState(WatchStateFile state)
+        private static string SerializeWatchState(WatchStateFile state)
         {
-            if (state == null) return;
-            if (EnsureDir() == "") throw new IOException("无法保存监视状态");
             // 历史记录可裁剪，仍有效的去重及产物依据不可截断。
             var text = new StringBuilder("version\t1\n");
             foreach (var item in state.Items.Values)
@@ -151,8 +159,92 @@ namespace ArcFlow.Core.Watch
             foreach (var output in state.Outputs.Values)
                 text.Append("output\t").Append(CacheCodec.Encode(NormalizePath(output.Path))).Append('\t')
                     .Append(output.Time).Append('\t').Append(output.Sig).Append('\n');
+            return text.ToString();
+        }
+
+        private static string ReadStateTextUnlocked(string path)
+        {
+            try { return File.ReadAllText(path, new UTF8Encoding(false)); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
+        private WatchStateFile ReadStateUnlocked()
+        {
+            var text = ReadStateTextUnlocked(StatePath);
+            return text == null ? new WatchStateFile() : ParseWatchState(text);
+        }
+
+        public WatchStateFile LoadWatchState()
+        {
+            var path = StatePath;
+            string text;
+            try { text = ConfigFileLock.WithLock(path, () => ReadStateTextUnlocked(path)); }
+            catch (FileNotFoundException) { return new WatchStateFile(); }
+            catch (DirectoryNotFoundException) { return new WatchStateFile(); }
+            return text == null ? new WatchStateFile() : ParseWatchState(text);
+        }
+
+        public void SaveWatchState(WatchStateFile state)
+        {
+            if (state == null) return;
+            if (EnsureDir() == "") throw new IOException("无法保存监视状态");
             // 状态文件写失败必须报告给扫描器，不能把内存中尚未落盘的签名当作已提交。
-            ConfigFileLock.WithLock(StatePath, () => FileIo.WriteTextAtomic(StatePath, text.ToString()));
+            ConfigFileLock.WithLock(StatePath, () =>
+            {
+                // 保留其它进程（手动/右键/CLI/设置任务解压）在本快照载入后登记的输出台账，
+                // 避免监听器回写时把它们覆盖掉。
+                var disk = ReadStateUnlocked();
+                foreach (var kv in disk.Outputs)
+                {
+                    if (state.Outputs.ContainsKey(kv.Key) || kv.Value == null
+                        || state.RemovedOutputs.Contains(kv.Key)) continue;
+                    var path = NormalizePath(kv.Value.Path);
+                    if (path == "" || DefinitelyMissing(path)) continue;
+                    state.Outputs[kv.Key] = kv.Value;
+                }
+                FileIo.WriteTextAtomic(StatePath, SerializeWatchState(state));
+                state.RemovedOutputs.Clear();
+            });
+        }
+
+        /// <summary>跨进程合并输出台账（读改写在同一文件锁内完成），返回新增/更新的条目数。</summary>
+        public int MergeOutputs(IEnumerable<WatchStateOutput> outputs)
+        {
+            if (outputs == null) return 0;
+            var list = new List<WatchStateOutput>();
+            foreach (var output in outputs)
+            {
+                if (output == null) continue;
+                var normalized = NormalizePath(output.Path);
+                if (normalized == "" || (!File.Exists(normalized) && !Directory.Exists(normalized))) continue;
+                list.Add(new WatchStateOutput
+                {
+                    Path = normalized,
+                    Time = string.IsNullOrEmpty(output.Time) ? DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") : output.Time,
+                    Sig = output.Sig ?? ""
+                });
+            }
+            if (list.Count == 0 || EnsureDir() == "") return 0;
+            var changed = 0;
+            ConfigFileLock.WithLock(StatePath, () =>
+            {
+                var state = ReadStateUnlocked();
+                foreach (var output in list)
+                {
+                    var key = PathKey(output.Path);
+                    WatchStateOutput existing;
+                    if (state.Outputs.TryGetValue(key, out existing) && existing != null)
+                    {
+                        if (existing.Sig == OutputTreeSig) continue;
+                        if (existing.Sig == output.Sig && output.Sig != OutputTreeSig) continue;
+                    }
+                    state.Outputs[key] = output;
+                    changed++;
+                }
+                if (changed > 0) WatchWriteTextAtomic(StatePath, SerializeWatchState(state));
+            });
+            return changed;
         }
 
         private static bool DefinitelyMissing(string path)
@@ -220,6 +312,7 @@ namespace ArcFlow.Core.Watch
                 if (path != "" && !DefinitelyMissing(path)) continue;
                 if (path != "" && PathUnavailable(path, dirs)) continue;
                 state.Outputs.Remove(kv.Key);
+                state.RemovedOutputs.Add(kv.Key);
                 removed++;
             }
             return removed;

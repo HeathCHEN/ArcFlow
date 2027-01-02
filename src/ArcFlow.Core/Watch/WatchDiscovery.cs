@@ -42,11 +42,30 @@ namespace ArcFlow.Core.Watch
             return (int)Math.Max(0, Math.Min(maximum, Math.Ceiling((due.Values.Min() - DateTime.UtcNow).TotalMilliseconds)));
         }
 
-        private void Schedule(string path, DateTime when)
+        private void ScheduleDirectory(string dir, DateTime when)
         {
-            var dir = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(dir)) return;
+            dir = WatchStateStore.NormalizePath(dir);
+            if (dir == "") return;
             DateTime old;
             if (!due.TryGetValue(dir, out old) || when < old) due[dir] = when;
+        }
+
+        private void Schedule(string path, DateTime when)
+        {
+            ScheduleDirectory(Path.GetDirectoryName(path), when);
+        }
+
+        private bool ExtractionBusy()
+        {
+            return ExtractionService.IsExtractionBusy(SharedExtractionLock);
+        }
+
+        private void ResumeAfterBusy()
+        {
+            scanResumeFull = true;
+            var retry = DateTime.UtcNow.AddMilliseconds(500);
+            foreach (var dir in WatchDirs) ScheduleDirectory(dir, retry);
         }
 
         private void ScanError(string path, Exception ex)
@@ -95,7 +114,8 @@ namespace ArcFlow.Core.Watch
             return false;
         }
 
-        private IEnumerable<string[]> WalkDirectories(IEnumerable<string> roots, bool recursive, bool outputs)
+        private IEnumerable<string[]> WalkDirectories(IEnumerable<string> roots, bool recursive, bool outputs,
+            WatchStateFile state = null)
         {
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var dirs = new Stack<string>(roots.Reverse());
@@ -105,6 +125,7 @@ namespace ArcFlow.Core.Watch
                 var dir = dirs.Pop();
                 if (!visited.Add(dir)) continue;
                 if (WatchStateStore.IsArcFlowStagingPath(dir)) continue;
+                if (!outputs && IsTreeOutput(state, dir)) continue;
                 string[] files;
                 try
                 {
@@ -119,7 +140,8 @@ namespace ArcFlow.Core.Watch
                     try
                     {
                         foreach (var sub in Directory.GetDirectories(dir))
-                            if (!WatchStateStore.IsArcFlowStagingName(Path.GetFileName(sub))) dirs.Push(sub);
+                            if (!WatchStateStore.IsArcFlowStagingName(Path.GetFileName(sub))
+                                && (outputs || !IsTreeOutput(state, sub))) dirs.Push(sub);
                     }
                     catch (Exception ex) { ScanError(dir, ex); }
                 }
@@ -143,8 +165,7 @@ namespace ArcFlow.Core.Watch
 
         private static string Stamp(string path)
         {
-            var f = new FileInfo(path);
-            return f.Length + "|" + f.LastWriteTimeUtc.Ticks + "|" + f.CreationTimeUtc.Ticks;
+            return WatchStateStore.PathStamp(path);
         }
 
         private static string GroupSignature(IEnumerable<string> members)
@@ -214,8 +235,21 @@ namespace ArcFlow.Core.Watch
                 case "vhd": case "vhdx": case "vmdk": case "vdi": case "esd": case "swm":
                 case "db": case "sqlite": case "sqlite3": case "db3": case "mdb": case "accdb":
                 case "resource": case "resources": case "assets": case "cache": case "pdb":
+                // 游戏资源包（如 VaM 的 .var 实际是 ZIP 容器，但属于游戏内容而非下载压缩包）；
+                // 监听自动解压不会把它们逐个当新下载解开，仍可由用户右键/CLI 手动解压。
+                case "var":
                     return true;
             }
+            return false;
+        }
+
+        private bool WatchContentExcludedExt(string ext)
+        {
+            if (ContentExcludedExt(ext)) return true;
+            var extra = Config == null ? "" : (Config.Get("set", "watchContentExcludeExt", "") ?? "");
+            if (extra == "") return false;
+            foreach (var token in extra.Split(new[] { ',', ';', '|', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                if (string.Equals(token.Trim().TrimStart('.'), ext ?? "", StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
 
@@ -308,7 +342,7 @@ namespace ArcFlow.Core.Watch
             if (!knownName)
             {
                 if (!ContentRecognitionEnabled()) return false;
-                if (ContentExcludedExt(ext))
+                if (WatchContentExcludedExt(ext))
                 {
                     // 普通 .exe 仍排除；只有 PE + 尾部归档的自解压可执行文件走内容识别。
                     if (!SfxWatchExt(ext) || ArchiveDetect.SfxCandidate(path) == null) return false;
@@ -320,7 +354,7 @@ namespace ArcFlow.Core.Watch
             return true;
         }
 
-        private void RememberOutput(WatchStateFile state, string path, string time)
+        private void RememberOutput(WatchStateFile state, string path, string time, bool tree = false)
         {
             if (string.IsNullOrEmpty(path)) return;
             if (!File.Exists(path) && !Directory.Exists(path)) return;
@@ -341,8 +375,13 @@ namespace ArcFlow.Core.Watch
             {
                 if (Directory.Exists(path))
                 {
+                    if (tree)
+                    {
+                        output.Sig = WatchStateStore.OutputTreeSig;
+                        return;
+                    }
                     // Descendants get individual identities. Files added later are new downloads.
-                    output.Sig = "indexed";
+                    output.Sig = WatchStateStore.OutputIndexedSig;
                     foreach (var file in WalkDirectories(new[] { path }, true, true).SelectMany(files => files))
                         if (Candidate(file)) RememberOutput(state, file, time);
                 }
@@ -367,6 +406,8 @@ namespace ArcFlow.Core.Watch
             WatchStateOutput output;
             if (state.Outputs.TryGetValue(key, out output))
             {
+                if (output.Sig == WatchStateStore.OutputTreeSig) return true;
+                if (output.Sig == WatchStateStore.OutputIndexedSig) return true;
                 var current = Stamp(path);
                 if (output.Sig == "") { output.Sig = current; unsaved = state; }
                 if (output.Sig == current) return true;
@@ -376,10 +417,26 @@ namespace ArcFlow.Core.Watch
             // 旧记录只有根目录。首次发现其下成员时补齐签名。
             for (var parent = Path.GetDirectoryName(key); !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
             {
-                if (!state.Outputs.TryGetValue(parent, out output) || (output.Sig != "" && output.Sig != "tree")) continue;
+                if (!state.Outputs.TryGetValue(parent, out output) || output == null) continue;
+                if (output.Sig == WatchStateStore.OutputTreeSig) return true;
+                if (output.Sig != "") continue;
                 RememberOutput(state, path, output.Time);
                 return true;
             }
+            return false;
+        }
+
+        // tree 输出根目录（手动/右键/CLI 解压产物）整棵跳过，连后代新出现的文件也不再当下载。
+        private static bool IsTreeOutput(WatchStateFile state, string path)
+        {
+            if (state == null) return false;
+            var key = WatchStateStore.PathKey(path);
+            WatchStateOutput output;
+            if (state.Outputs.TryGetValue(key, out output) && output != null)
+                return output.Sig == WatchStateStore.OutputTreeSig;
+            for (var parent = Path.GetDirectoryName(key); !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+                if (state.Outputs.TryGetValue(parent, out output) && output != null
+                    && output.Sig == WatchStateStore.OutputTreeSig) return true;
             return false;
         }
 
@@ -389,7 +446,11 @@ namespace ArcFlow.Core.Watch
             if (state != null)
             {
                 if (state.Items.Remove(key)) changed = true;
-                if (state.Outputs.Remove(key)) changed = true;
+                if (state.Outputs.Remove(key))
+                {
+                    state.RemovedOutputs.Add(key);
+                    changed = true;
+                }
             }
             seen.Remove(key);
             contentCache.Remove(key);
@@ -443,9 +504,14 @@ namespace ArcFlow.Core.Watch
             var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var scannedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ready = new List<PromptItem>();
-            foreach (var files in WalkDirectories(roots, full && Config.GetBool("watchRecursive", true), false))
+            foreach (var files in WalkDirectories(roots, full && Config.GetBool("watchRecursive", true), false, state))
             {
                 if (Interrupted) break;
+                if (ExtractionBusy())
+                {
+                    ResumeAfterBusy();
+                    break;
+                }
                 var candidates = new List<string>();
                 foreach (var file in files)
                 {
@@ -456,7 +522,7 @@ namespace ArcFlow.Core.Watch
                         else
                         {
                             scannedFiles.Add(WatchStateStore.PathKey(file));
-                            if (Candidate(file) && !IsOutput(state, file)) candidates.Add(file);
+                            if (!IsOutput(state, file) && Candidate(file)) candidates.Add(file);
                         }
                     }
                     catch (Exception ex) { ScanError(file, ex); }
@@ -471,6 +537,11 @@ namespace ArcFlow.Core.Watch
                 foreach (var group in groups)
                 {
                     if (Interrupted) return;
+                    if (ExtractionBusy())
+                    {
+                        ResumeAfterBusy();
+                        break;
+                    }
                     try
                     {
                         if (!active.Add(WatchStateStore.PathKey(group.First))) continue;
@@ -543,6 +614,11 @@ namespace ArcFlow.Core.Watch
         private void Inspect(WatchStateFile state, WatchScanResult result, DateTime now, VolumeSet group, string first, string selected,
             List<PromptItem> ready)
         {
+            if (ExtractionBusy())
+            {
+                ResumeAfterBusy();
+                return;
+            }
             var key = WatchStateStore.PathKey(first);
             var members = new HashSet<string>(group.Volumes, StringComparer.OrdinalIgnoreCase);
             if (group.FirstExists) members.Add(first);

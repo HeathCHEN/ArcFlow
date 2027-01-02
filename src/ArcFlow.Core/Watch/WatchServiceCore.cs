@@ -101,6 +101,9 @@ namespace ArcFlow.Core.Watch
         private List<string> extensions;
         private PendingVolumesStore pending;
         private bool pendingChanged;
+        private bool scanResumeFull;
+        // 生产全局监听由 WatchServiceHost 启用共享解压锁检查；测试/隔离实例默认不跨进程互扰。
+        internal string SharedExtractionLock = "";
         private WatchStateFile unsaved;
         private readonly Dictionary<string, NoteState> noted = new Dictionary<string, NoteState>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> promptPending = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -567,6 +570,11 @@ namespace ArcFlow.Core.Watch
             foreach (var entry in snapshot)
             {
                 if (Interrupted) break;
+                if (ExtractionBusy())
+                {
+                    ResumeAfterBusy();
+                    break;
+                }
                 if (!pending.Entries.Contains(entry)) continue;
                 var seed = PendingSeedPath(entry);
                 if (seed == "")
@@ -639,6 +647,12 @@ namespace ArcFlow.Core.Watch
                 var first = !string.IsNullOrEmpty(report.First) ? WatchVolumes.PendingPath(report.First) : "";
                 if (first == "" || !File.Exists(first)) continue;
                 var firstKey = WatchStateStore.PathKey(first);
+                if (IsTreeOutput(state, first))
+                {
+                    RemovePendingEntry(entry);
+                    changed = true;
+                    continue;
+                }
                 if (handled != null && handled.Contains(firstKey)) continue;
                 if (result.Processed.Contains(first) || result.Failed.Contains(first) || result.Cancelled.Contains(first)
                     || result.Pending.Contains(first) || result.Prompted.Contains(first) || result.Skipped.Contains(first)) continue;
@@ -674,6 +688,19 @@ namespace ArcFlow.Core.Watch
         {
             var result = new WatchScanResult();
             if (!Enabled || Interrupted) return result;
+            if (ExtractionBusy())
+            {
+                FlowTrace.EnsureStarted(Config);
+                FlowTrace.SetStep("watch-stable", "等待");
+                FlowTrace.SetMeta("等待其他解压任务完成");
+                ResumeAfterBusy();
+                return result;
+            }
+            if (scanResumeFull)
+            {
+                changed = null;
+                scanResumeFull = false;
+            }
             scanErrorHits.Clear();
             FlowTrace.EnsureStarted(Config);
             FlowTrace.SetStep("watch-notify-flush", "执行中");
@@ -1460,6 +1487,11 @@ namespace ArcFlow.Core.Watch
                 promptInfo.TryGetValue(key, out info);
                 promptInfo.Remove(key);
                 if (!File.Exists(reply.Key)) continue;
+                if (ExtractionBusy())
+                {
+                    ResumeAfterBusy();
+                    continue;
+                }
                 var volume = info != null ? info.Volume : null;
                 var currentSig = !string.IsNullOrEmpty(pendingSig) ? pendingSig : (info != null ? info.Sig : "");
                 ExtractOne(state, reply.Key, currentSig, now, result, volume, false);

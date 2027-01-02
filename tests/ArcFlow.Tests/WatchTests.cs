@@ -40,6 +40,7 @@ namespace ArcFlow.Tests
             WatchHostConfigBackoff(root);
             TestWatchAutoStartAndOwnership(root);
             WatchContentRecognitionTests(root);
+            WatchVarAndOutputLedgerTests(root);
             WatchInProgressRecoveryTests(root);
             WatchInteractiveHooksTests(root);
             WatchFailureSemanticsTests(root);

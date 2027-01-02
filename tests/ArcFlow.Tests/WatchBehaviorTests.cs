@@ -153,6 +153,205 @@ namespace ArcFlow.Tests
                 string.Join("|", result.Recovered.ToArray()));
         }
 
+        private static void WatchVarAndOutputLedgerTests(string root)
+        {
+            var sample = File.ReadAllBytes(WatchFixture("sample.zip"));
+            var now = DateTime.Now;
+
+            // 1) Synthetic .var (valid ZIP content) in a watched tree must be treated like a
+            //    game resource pack, not a downloaded archive: no extract, no recycle, no output,
+            //    no record and no notification, across rescans and a watcher restart.
+            var varDir = WatchFolder(root, "var-watch");
+            var varData = WatchFolder(root, "var-data");
+            var varOut = WatchFolder(root, "var-out");
+            var varTop = Path.Combine(varDir, "klphgz.Standing_Pose(All).1.var");
+            File.WriteAllBytes(varTop, sample);
+            var varNestedDir = WatchFolder(varDir, "110g-vam-v5");
+            var varNested = Path.Combine(varNestedDir, "AddonPackages", "foo.1.var");
+            Directory.CreateDirectory(Path.GetDirectoryName(varNested));
+            File.WriteAllBytes(varNested, sample);
+            var varConfig = new ConfigSnapshot("", root,
+                WatchIni(varDir, "watchAuto=1\r\ndelSource=1\r\ntargetDir=" + varOut + "\r\nwatchStable=3"));
+            var varExtracts = new List<string>();
+            var varNotices = new List<WatchNotification>();
+            var varCore = new WatchServiceCore(varConfig, varData, "",
+                r => { varExtracts.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            varCore.Notification += varNotices.Add;
+            varCore.ScanOnce(now);
+            varCore.ScanOnce(now.AddSeconds(4));
+            varCore.ScanOnce(now.AddSeconds(8));
+            var varRestarted = new WatchServiceCore(varConfig, varData, "",
+                r => { varExtracts.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            varRestarted.ScanOnce(now.AddSeconds(12));
+            var varRecords = File.Exists(varCore.Store.RecordsPath) ? File.ReadAllText(varCore.Store.RecordsPath, Encoding.UTF8) : "";
+            var varLog = File.Exists(varCore.Store.LogPath) ? File.ReadAllText(varCore.Store.LogPath, Encoding.UTF8) : "";
+            Check("watch ignores synthetic .var zip content without extract/recycle/records/notifications",
+                varExtracts.Count == 0
+                && File.Exists(varTop) && File.Exists(varNested)
+                && !Directory.Exists(Path.Combine(varDir, "Custom"))
+                && Directory.GetDirectories(varNestedDir).Length == 1 // only AddonPackages, no generated Custom*
+                && varCore.LoadState().Items.Count == 0
+                && varRecords.IndexOf("record\t", StringComparison.Ordinal) < 0
+                && varNotices.Count == 0
+                && varLog.IndexOf("开始自动解压", StringComparison.Ordinal) < 0,
+                "extracts=" + string.Join("|", varExtracts.ToArray()) + " records=" + varRecords
+                + " notices=" + varNotices.Count + " log=" + varLog);
+
+            // A normal downloaded zip in the same folder is still auto-extracted.
+            var normalZip = WatchZip(varDir, "normal-download.zip");
+            varCore.ScanOnce(now.AddSeconds(13));
+            varCore.ScanOnce(now.AddSeconds(17));
+            Check("watch still auto-extracts normal downloaded zip beside ignored .var",
+                varExtracts.Any(p => string.Equals(p, normalZip, StringComparison.OrdinalIgnoreCase)),
+                string.Join("|", varExtracts.ToArray()));
+
+            // 2) Manual/non-watch extraction (right-click / CLI / settings retry all flow through
+            //    ExtractionService) registers its output root into the shared watch-state outputs
+            //    as a tree root; watcher rescans/restarts skip .var and zip inside, including later files.
+            var manualWatch = WatchFolder(root, "ledger-manual-watch");
+            var sourceDir = WatchFolder(root, "ledger-manual-src");
+            var sourceZip = Path.Combine(sourceDir, "110g-vam-v5.zip");
+            File.WriteAllBytes(sourceZip, MinimalZipBytes());
+            var manualConfig = new ConfigSnapshot("", root, WatchIni(manualWatch, "watchAuto=1\r\nwatchStable=3"));
+            var manualRootName = "110g-vam-v5";
+            var manualExe = Path.Combine(root, "7z-manual-stub.exe");
+            File.WriteAllText(manualExe, "stub");
+            EngineRun manualEngine = (exe, args, cancel) =>
+            {
+                if (args.StartsWith("l ", StringComparison.Ordinal))
+                    return new SevenZipRunResult { Started = true, ExitCode = 0, Output = "Path = 110g-vam-v5/a.var\n" };
+                if (args.StartsWith("x ", StringComparison.Ordinal))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(args, "-o\"([^\"]+)\"");
+                    var dir = m.Groups[1].Value;
+                    var addon = Path.Combine(dir, manualRootName, "AddonPackages");
+                    Directory.CreateDirectory(addon);
+                    File.WriteAllBytes(Path.Combine(addon, "a.var"), sample);
+                    File.WriteAllBytes(Path.Combine(addon, "b.zip"), sample);
+                    return new SevenZipRunResult { Started = true, ExitCode = 0 };
+                }
+                return new SevenZipRunResult { Started = true, ExitCode = 0 };
+            };
+            var manualResult = ExtractionService.ExtractBatch(new[]
+            {
+                new ExtractionRequest
+                {
+                    Config = manualConfig, SourcePath = sourceZip, OutputDir = manualWatch,
+                    SevenZipExe = manualExe, Layout = "smart", DelSource = false
+                }
+            }, true, path => { }, manualEngine, @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N")).Single();
+            var manualOutput = Path.Combine(manualWatch, manualRootName);
+            var sharedData = WatchOutputLedger.DefaultDataDir();
+            var sharedState = new WatchStateStore(sharedData).LoadWatchState();
+            WatchStateOutput sharedEntry;
+            var sharedRegistered = manualResult.Success && Directory.Exists(manualOutput)
+                && sharedState.Outputs.TryGetValue(WatchStateStore.PathKey(manualOutput), out sharedEntry)
+                && sharedEntry.Sig == WatchStateStore.OutputTreeSig;
+            Check("manual extraction registers shared watch output tree root",
+                sharedRegistered,
+                "success=" + manualResult.Success + " errors=" + string.Join("|", manualResult.Errors.Select(e => e.Message))
+                + " outputs=" + string.Join("|", manualResult.Outputs.ToArray())
+                + " registered=" + string.Join("|", sharedState.Outputs.Values.Select(o => Path.GetFileName(o.Path) + ":" + o.Sig).ToArray()));
+
+            var ledgerExtracts = new List<string>();
+            var ledgerNotices = new List<WatchNotification>();
+            var ledgerCore = new WatchServiceCore(manualConfig, sharedData, "",
+                r => { ledgerExtracts.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            ledgerCore.Notification += ledgerNotices.Add;
+            ledgerCore.ScanOnce(now);
+            ledgerCore.ScanOnce(now.AddSeconds(4));
+            ledgerCore.ScanOnce(now.AddSeconds(8));
+            // Files added inside a registered output tree later are still part of that output.
+            File.WriteAllBytes(Path.Combine(manualOutput, "AddonPackages", "added-later.zip"), sample);
+            File.WriteAllBytes(Path.Combine(manualOutput, "AddonPackages", "added-later.2.var"), sample);
+            ledgerCore.ScanOnce(now.AddSeconds(12));
+            var ledgerRestarted = new WatchServiceCore(manualConfig, sharedData, "",
+                r => { ledgerExtracts.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            ledgerRestarted.ScanOnce(now.AddSeconds(16));
+            var ledgerRecords = File.Exists(ledgerCore.Store.RecordsPath)
+                ? File.ReadAllText(ledgerCore.Store.RecordsPath, Encoding.UTF8) : "";
+            Check("watch skips .var/zip under shared output root across rescans and restart",
+                ledgerExtracts.Count == 0
+                && ledgerNotices.Count == 0
+                && ledgerRecords.IndexOf("record\t", StringComparison.Ordinal) < 0
+                && File.Exists(Path.Combine(manualOutput, "AddonPackages", "a.var"))
+                && File.Exists(Path.Combine(manualOutput, "AddonPackages", "b.zip")),
+                "extracts=" + string.Join("|", ledgerExtracts.ToArray())
+                + " notices=" + ledgerNotices.Count + " records=" + ledgerRecords);
+
+            // Reject watch roots/ancestors as outputs.
+            var guardData = WatchFolder(root, "ledger-guard-data");
+            var guardConfig = new ConfigSnapshot("", root, WatchIni(WatchFolder(root, "ledger-guard-watch"), "watchAuto=1"));
+            var guardWatch = Path.Combine(root, "ledger-guard-watch");
+            var added = WatchOutputLedger.Record(guardConfig, new[] { guardWatch, root }, guardData);
+            var guardState = new WatchStateStore(guardData).LoadWatchState();
+            Check("shared output ledger rejects watch root and ancestors",
+                added == 0 && !guardState.Outputs.ContainsKey(WatchStateStore.PathKey(guardWatch))
+                && !guardState.Outputs.ContainsKey(WatchStateStore.PathKey(root)),
+                "added=" + added + " outputs=" + guardState.Outputs.Count);
+
+            // Failure / cancellation leftovers (Outputs or WatchOwnedPaths) are registered too.
+            var partialDir = WatchFolder(root, "ledger-partial-watch");
+            var partialArtifact = WatchFolder(partialDir, "partial-out");
+            File.WriteAllBytes(Path.Combine(partialArtifact, "left.var"), sample);
+            var partialConfig = new ConfigSnapshot("", root, WatchIni(partialDir, "watchAuto=1"));
+            var partialResult = new ExtractionResult { Status = "failed" };
+            partialResult.Errors.Add(new ExtractionIssue { Message = "fixture failure" });
+            partialResult.Outputs.Add(partialArtifact);
+            var ownedFile = Path.Combine(partialDir, "restored-sibling.zip");
+            File.WriteAllBytes(ownedFile, sample);
+            partialResult.WatchOwnedPaths.Add(ownedFile);
+            var registerData = WatchFolder(root, "ledger-partial-data");
+            var partialAdded = WatchOutputLedger.RecordResult(partialConfig, partialResult, registerData);
+            var partialState = new WatchStateStore(registerData).LoadWatchState();
+            Check("shared output ledger registers failed/partial and task-owned artifacts",
+                partialAdded == 2
+                && partialState.Outputs.ContainsKey(WatchStateStore.PathKey(partialArtifact))
+                && partialState.Outputs[WatchStateStore.PathKey(partialArtifact)].Sig == WatchStateStore.OutputTreeSig
+                && partialState.Outputs.ContainsKey(WatchStateStore.PathKey(ownedFile)),
+                "added=" + partialAdded + " outputs=" + string.Join("|", partialState.Outputs.Keys.ToArray()));
+
+            // 3) While the shared extraction lock is held by another task/process, watcher skips
+            //    scanning and never treats in-flight outputs/downloads as ready; it resumes after release.
+            var busyDir = WatchFolder(root, "busy-lock-watch");
+            var busyData = WatchFolder(root, "busy-lock-data");
+            var busyZip = WatchZip(busyDir, "busy-lock.zip");
+            var lockName = @"Local\ArcFlow.Tests." + Guid.NewGuid().ToString("N");
+            var ready = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            var holder = new Thread(() =>
+            {
+                using (var mutex = new Mutex(false, lockName))
+                {
+                    mutex.WaitOne();
+                    ready.Set();
+                    release.Wait();
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
+            }) { IsBackground = true };
+            holder.Start();
+            Check("shared extraction lock fixture ready", ready.Wait(5000));
+            var busyExtracts = new List<string>();
+            var busyCore = new WatchServiceCore(new ConfigSnapshot("", root, WatchIni(busyDir, "watchAuto=1\r\nwatchStable=3")),
+                busyData, "", r => { busyExtracts.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            busyCore.SharedExtractionLock = lockName;
+            var busyScan1 = busyCore.ScanOnce(now);
+            var busyScan2 = busyCore.ScanOnce(now.AddSeconds(4));
+            Check("watch skips scan while shared extraction lock is held",
+                busyExtracts.Count == 0 && busyScan1.Processed.Count == 0 && busyScan2.Processed.Count == 0
+                && !File.Exists(busyCore.Store.RecordsPath)
+                && busyCore.NextDelay(1000) <= 600 && ExtractionService.IsExtractionBusy(lockName),
+                "extracts=" + busyExtracts.Count + " delay=" + busyCore.NextDelay(1000));
+            release.Set();
+            holder.Join(5000);
+            Check("shared extraction lock released", !ExtractionService.IsExtractionBusy(lockName));
+            busyCore.ScanOnce(now.AddSeconds(10));
+            busyCore.ScanOnce(now.AddSeconds(14));
+            Check("watch resumes and processes after shared extraction lock released",
+                busyExtracts.Count == 1 && string.Equals(busyExtracts[0], busyZip, StringComparison.OrdinalIgnoreCase),
+                string.Join("|", busyExtracts.ToArray()));
+        }
+
         private static void WatchInteractiveHooksTests(string root)
         {
             var dir = WatchFolder(root, "interactive");
@@ -1755,6 +1954,7 @@ namespace ArcFlow.Tests
             WatchEngineMarkedSingleStreamLoop();
             WatchEngineSameNameFolderLayout();
             WatchEngineTaskLogEncrypted();
+            WatchManualExtractionLedgerEngineTests();
         }
 
         private static WatchServiceCore WatchTaskLogEngineCore(string root, string z7, string watchDir,
@@ -2021,6 +2221,145 @@ namespace ArcFlow.Tests
             {
                 try { Directory.Delete(tmpRoot, true); } catch { }
             }
+        }
+
+        private static void WatchManualExtractionLedgerEngineTests()
+        {
+            var z7 = selectedEngine;
+            var tmpRoot = Path.GetDirectoryName(TempPath("watch-ledger-engine"));
+            var fx = Path.Combine(FixtureDir, "fixtures");
+            var sampleBytes = File.ReadAllBytes(Path.Combine(fx, "sample.zip"));
+            var appDir = WatchFolder(tmpRoot, "ledger-app");
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.exe"),
+                Path.Combine(appDir, "ArcFlow.exe"), true);
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArcFlow.Core.dll"),
+                Path.Combine(appDir, "ArcFlow.Core.dll"), true);
+            var exe = Path.Combine(appDir, "ArcFlow.exe");
+            var engineDir = Path.GetDirectoryName(z7);
+
+            // Build a 110g-style archive: one top-level folder holding .var (ZIP containers) and a zip.
+            var stage = WatchFolder(tmpRoot, "ledger-stage");
+            var sourceZip = Path.Combine(stage, "110g-vam-v5.zip");
+            using (var zip = ZipFile.Open(sourceZip, ZipArchiveMode.Create))
+            {
+                using (var s = zip.CreateEntry("110g-vam-v5/AddonPackages/klphgz.Standing_Pose(All).1.var").Open())
+                    s.Write(sampleBytes, 0, sampleBytes.Length);
+                using (var s = zip.CreateEntry("110g-vam-v5/AddonPackages/nested.zip").Open())
+                    s.Write(sampleBytes, 0, sampleBytes.Length);
+                using (var s = zip.CreateEntry("110g-vam-v5/readme.txt").Open())
+                {
+                    var text = Encoding.UTF8.GetBytes("vam");
+                    s.Write(text, 0, text.Length);
+                }
+            }
+
+            var watchDir = WatchFolder(tmpRoot, "ledger-watch");
+            var iniPath = Path.Combine(appDir, "ArcFlow.ini");
+            var iniText = TestSettings + engineDir + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\n"
+                + "watchStable=3\r\nembeddedAuto=1\r\nextractToSameNameFolder=0\r\n"
+                + "[watchDirs]\r\n1=" + watchDir + "\r\n";
+            File.WriteAllText(iniPath, iniText, new UTF8Encoding(false));
+            var config = ConfigService.Open(iniPath, new ConfigOptions(appDir, false, 174, false)).Snapshot();
+
+            // Manual CLI extraction (same path as settings retry; --shell x routes here too)
+            // writes its output root into the shared watch-state ledger.
+            var cli = RunProcess(exe, appDir, "x", "--output=" + watchDir, "--notify=off",
+                "--open-folder=off", sourceZip);
+            var outputRoot = Path.Combine(watchDir, "110g-vam-v5");
+            var sharedData = WatchOutputLedger.DefaultDataDir();
+            var sharedState = new WatchStateStore(sharedData).LoadWatchState();
+            WatchStateOutput entry;
+            Check("cli manual extraction registers shared watch tree output",
+                cli.Exit == 0 && Directory.Exists(outputRoot)
+                && sharedState.Outputs.TryGetValue(WatchStateStore.PathKey(outputRoot), out entry)
+                && entry.Sig == WatchStateStore.OutputTreeSig
+                && File.Exists(Path.Combine(outputRoot, "AddonPackages", "klphgz.Standing_Pose(All).1.var"))
+                && File.Exists(Path.Combine(outputRoot, "AddonPackages", "nested.zip")),
+                "exit=" + cli.Exit + " err=" + cli.Err + " out=" + cli.Out
+                + " outputs=" + string.Join("|", sharedState.Outputs.Values.Select(o => Path.GetFileName(o.Path) + ":" + o.Sig).ToArray()));
+
+            var extracted = new List<string>();
+            var now = DateTime.Now;
+            var watcher = new WatchServiceCore(config, sharedData, z7,
+                r => { extracted.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            var notices = new List<WatchNotification>();
+            watcher.Notification += notices.Add;
+            watcher.ScanOnce(now);
+            watcher.ScanOnce(now.AddSeconds(4));
+            watcher.ScanOnce(now.AddSeconds(8));
+            var restarted = new WatchServiceCore(config, sharedData, z7,
+                r => { extracted.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            restarted.ScanOnce(now.AddSeconds(12));
+            var records = File.Exists(watcher.Store.RecordsPath)
+                ? File.ReadAllText(watcher.Store.RecordsPath, Encoding.UTF8) : "";
+            Check("watcher skips cli extraction .var/zip outputs across rescans and restart",
+                extracted.Count == 0 && notices.Count == 0
+                && records.IndexOf("record\t", StringComparison.Ordinal) < 0
+                && File.Exists(Path.Combine(outputRoot, "AddonPackages", "klphgz.Standing_Pose(All).1.var"))
+                && File.Exists(Path.Combine(outputRoot, "AddonPackages", "nested.zip")),
+                "extracts=" + string.Join("|", extracted.ToArray()) + " records=" + records);
+
+            // --shell x (Explorer right-click entry) must go through the same ledger.
+            var shellWatch = WatchFolder(tmpRoot, "shell-watch");
+            var shellIni = Path.Combine(appDir, "ArcFlow.ini");
+            var shellConfigText = TestSettings + engineDir + "\r\nwatchEnabled=1\r\nwatchAuto=1\r\nwatchRecursive=1\r\n"
+                + "watchStable=3\r\nembeddedAuto=1\r\nextractToSameNameFolder=0\r\n"
+                + "[watchDirs]\r\n1=" + shellWatch + "\r\n";
+            File.WriteAllText(shellIni, shellConfigText, new UTF8Encoding(false));
+            var shellSource = Path.Combine(shellWatch, "shell-src.zip");
+            File.Copy(sourceZip, shellSource, true);
+            var shellRun = RunProcess(exe, appDir, "--shell", "x", shellSource);
+            var shellOutput = Path.Combine(shellWatch, "110g-vam-v5");
+            // Remove the source download so this case isolates the extracted output tree.
+            try { File.Delete(shellSource); } catch { }
+            var shellConfig = ConfigService.Open(shellIni, new ConfigOptions(appDir, false, 174, false)).Snapshot();
+            var shellState = new WatchStateStore(sharedData).LoadWatchState();
+            WatchStateOutput shellEntry;
+            var shellExtracts = new List<string>();
+            var shellWatcher = new WatchServiceCore(shellConfig, sharedData, z7,
+                r => { shellExtracts.Add(r.SourcePath); return new ExtractionResult { Success = true, Status = "ok" }; });
+            shellWatcher.ScanOnce(now);
+            shellWatcher.ScanOnce(now.AddSeconds(4));
+            Check("shell right-click extraction registers output and watcher skips it",
+                shellRun.Exit == 0 && Directory.Exists(shellOutput)
+                && shellState.Outputs.TryGetValue(WatchStateStore.PathKey(shellOutput), out shellEntry)
+                && shellEntry.Sig == WatchStateStore.OutputTreeSig
+                && shellExtracts.Count == 0
+                && File.Exists(Path.Combine(shellOutput, "AddonPackages", "klphgz.Standing_Pose(All).1.var")),
+                "exit=" + shellRun.Exit + " err=" + shellRun.Err
+                + " extracts=" + string.Join("|", shellExtracts.ToArray())
+                + " outputs=" + string.Join("|", shellState.Outputs.Values.Select(o => Path.GetFileName(o.Path) + ":" + o.Sig).ToArray()));
+
+            // Real-engine watcher: synthetic .var (valid ZIP content) is ignored and never recycled;
+            // a normal downloaded zip beside it is still auto-extracted.
+            var engineWatch = WatchFolder(tmpRoot, "real-var-watch");
+            var engineData = Path.Combine(tmpRoot, "real-var-data");
+            var engineVar = Path.Combine(engineWatch, "klphgz.Standing_Pose(All).1.var");
+            File.Copy(Path.Combine(fx, "sample.zip"), engineVar, true);
+            var varBytes = File.ReadAllBytes(engineVar);
+            var normalZip = Path.Combine(engineWatch, "normal.zip");
+            File.Copy(Path.Combine(fx, "sample.zip"), normalZip, true);
+            var realCore = WatchEngineLoopCore(tmpRoot, z7, engineWatch, engineData, true);
+            var t0 = new DateTime(2026, 1, 3, 4, 0, 0);
+            realCore.ScanOnce(t0);
+            var realScan = realCore.ScanOnce(t0.AddSeconds(5));
+            var realVarNow = File.Exists(engineVar) ? File.ReadAllBytes(engineVar) : new byte[0];
+            var realLog = File.Exists(realCore.Store.LogPath) ? File.ReadAllText(realCore.Store.LogPath, Encoding.UTF8) : "";
+            var realRecords = File.Exists(realCore.Store.RecordsPath)
+                ? File.ReadAllText(realCore.Store.RecordsPath, Encoding.UTF8) : "";
+            Check("real engine watcher ignores synthetic .var and still extracts normal zip",
+                realScan.Processed.Any(p => string.Equals(p, normalZip, StringComparison.OrdinalIgnoreCase))
+                && !realScan.Processed.Any(p => p.EndsWith(".var", StringComparison.OrdinalIgnoreCase))
+                && File.Exists(engineVar) && realVarNow.SequenceEqual(varBytes)
+                && !realLog.Contains("开始自动解压: " + engineVar)
+                && realRecords.IndexOf(".var", StringComparison.Ordinal) < 0
+                && !File.Exists(Path.Combine(engineWatch, "a.txt.var"))
+                && File.Exists(Path.Combine(engineWatch, "a.txt")),
+                "processed=" + string.Join("|", realScan.Processed.ToArray())
+                + " failed=" + string.Join("|", realScan.Failed.ToArray())
+                + " files=" + string.Join("|", Directory.GetFileSystemEntries(engineWatch).Select(Path.GetFileName).ToArray())
+                + " log=" + realLog);
+            try { Directory.Delete(tmpRoot, true); } catch { }
         }
 
         private static string BuildWatchNestedChain(string root, string z7, int levels, string stageName)
