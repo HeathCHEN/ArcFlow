@@ -159,11 +159,28 @@ namespace ArcFlow.Tests
             var lane1Left = points[4].X > points[7].X && points[4].Y > points[3].Y;
             var lane2Right = points[8].X < points[11].X && points[8].Y > points[7].Y;
             var bend = path.PointAt(path.LaneLength + Math.PI * path.BendRadius / 2);
+            var minBendLeft = path.Left - path.BendRadius - 6;
+            var maxBendRight = path.Right + path.BendRadius + 6;
+            var stationTopRow0 = path.LaneY(0) - 38;
+            var labelBottomRow0 = path.LaneY(0) + 26;
+            var stationTopRow1 = path.LaneY(1) - 38;
+            var labelBottomRow1 = path.LaneY(1) + 26;
+            var stationTopRow2 = path.LaneY(2) - 38;
+            var labelBottomRow2 = path.LaneY(2) + 26;
             Check("conveyor slots follow S-shaped lanes and rounded U-turns",
                 rows == 3 && monotonic && lane0Right && lane1Left && lane2Right
                 && bend.X > path.Right && bend.Y > path.LaneY(0) && bend.Y < path.LaneY(1),
                 "rows=" + rows + " mono=" + monotonic + " lanes=" + lane0Right + "/" + lane1Left + "/" + lane2Right
                 + " bend=" + bend.X + "," + bend.Y + " right=" + path.Right + " y0=" + path.LaneY(0) + " y1=" + path.LaneY(1));
+            Check("conveyor geometry has no overlap or clipping across all three lanes",
+                minBendLeft >= 0 && maxBendRight <= path.Width
+                && stationTopRow0 >= 0 && labelBottomRow2 <= ConveyorPath.SceneHeight
+                && stationTopRow1 > labelBottomRow0 && stationTopRow2 > labelBottomRow1
+                && (path.Left - 38) >= 0 && (path.Right + 10 + 28) <= path.Width,
+                "leftBend=" + minBendLeft + " rightBend=" + maxBendRight + " width=" + path.Width
+                + " r0=" + stationTopRow0 + ".." + labelBottomRow0
+                + " r1=" + stationTopRow1 + ".." + labelBottomRow1
+                + " r2=" + stationTopRow2 + ".." + labelBottomRow2 + " sceneH=" + ConveyorPath.SceneHeight);
 
             var root = Path.GetDirectoryName(TempPath("conveyor"));
             try

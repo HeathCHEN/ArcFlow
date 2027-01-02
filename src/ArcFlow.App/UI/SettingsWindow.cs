@@ -156,13 +156,13 @@ namespace ArcFlow.Settings
             ExitCommand = "close";
             WindowStyle = WindowStyle.None;
             WindowChrome.SetWindowChrome(this, new WindowChrome {
-                CaptionHeight = 46, GlassFrameThickness = new Thickness(1),
+                CaptionHeight = 48, GlassFrameThickness = new Thickness(1),
                 ResizeBorderThickness = SystemParameters.WindowResizeBorderThickness,
                 UseAeroCaptionButtons = false, CornerRadius = new CornerRadius(8)
             });
 
             var shell = new Grid();
-            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(194) });
+            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(208) });
             shell.ColumnDefinitions.Add(new ColumnDefinition());
             shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             shell.RowDefinitions.Add(new RowDefinition());
@@ -177,9 +177,9 @@ namespace ArcFlow.Settings
             var content = new DockPanel();
             status.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             statusCard = Card(status);
-            statusCard.Padding = new Thickness(10, 7, 10, 7);
-            statusCard.Margin = new Thickness(20, 3, 21, 6);
-            statusCard.MaxWidth = 1040;
+            statusCard.Padding = new Thickness(12, 8, 12, 8);
+            statusCard.Margin = new Thickness(20, 4, 20, 8);
+            statusCard.MaxWidth = 1000;
             statusCard.Visibility = Visibility.Collapsed;
             statusTimer.Tick += (sender, args) => SetStatus("");
             watchPollTimer.Tick += (sender, args) => Send("watch-poll");
@@ -193,7 +193,8 @@ namespace ArcFlow.Settings
             rightPane.Children.Add(body);
 
             var pin = new ToggleButton {
-                Content = "窗口置顶", HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 21, 12),
+                Content = "窗口置顶", MinWidth = 96, Height = 32, HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
                 Style = (Style)Application.Current.FindResource("PinButton")
             };
             // At fractional DPI layout rounding can make the button 1px narrower than its template,
@@ -201,8 +202,14 @@ namespace ArcFlow.Settings
             if (Math.Abs(dpi.DpiScaleX - 1) > 0.01 || Math.Abs(dpi.DpiScaleY - 1) > 0.01)
                 pin.UseLayoutRounding = false;
             pin.SetBinding(ToggleButton.IsCheckedProperty, new Binding("Topmost") { Source = this, Mode = BindingMode.TwoWay });
-            Grid.SetRow(pin, 1);
-            rightPane.Children.Add(pin);
+            var footerBar = new Border {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(20, 8, 20, 10),
+                Child = pin
+            };
+            footerBar.SetResourceReference(Border.BorderBrushProperty, "Line");
+            Grid.SetRow(footerBar, 1);
+            rightPane.Children.Add(footerBar);
             shell.Children.Add(rightPane);
 
             compactMode = new CheckBox { Style = (Style)Application.Current.FindResource("ToggleSwitch") };
@@ -809,7 +816,7 @@ namespace ArcFlow.Settings
                 Button("清空历史", () => Send("clear-log")),
                 Button("打开日志文件", () => Send("open", "log")));
             foreach (Button button in toolbar.Children)
-                button.VerticalAlignment = VerticalAlignment.Top;
+                button.VerticalAlignment = VerticalAlignment.Center;
             toolbar.Children.Insert(0, LabeledTool(limitLabel, limit, limitDescription));
             toolbar.Children.Insert(1, LabeledTool("搜索", search));
             var toolbarPanel = new StackPanel();
@@ -924,8 +931,8 @@ namespace ArcFlow.Settings
             Grid.SetRow(views, 1);
             detailContent.Children.Add(views);
             detailCard = Card(detailContent, "Surface");
-            detailCard.Padding = new Thickness(6, 5, 6, 2);
-            detailCard.Margin = new Thickness(0, 10, 0, 0);
+            detailCard.Padding = new Thickness(12, 8, 12, 8);
+            detailCard.Margin = new Thickness(0, 12, 0, 0);
             Grid.SetRow(detailCard, 2);
             logPane.Children.Add(detailCard);
             ShowDetailMode(DetailMode.Pipeline);
@@ -1528,17 +1535,17 @@ namespace ArcFlow.Settings
         private FrameworkElement WatchRecordsSection()
         {
             watchLogView = new WatchLogView(null, () => SendAfterSaving("watch-restart"), () => SendAfterSaving("watch-clear"), () => SendAfterSaving("watch-prune"), ShowChainVisible);
-            var section = new StackPanel { Margin = new Thickness(0, 0, 0, 13) };
-            var heading = Text("监视记录", 16, FontWeights.Medium);
-            heading.Margin = new Thickness(0, 0, 0, 7);
+            var section = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+            var heading = Text("监视记录", 15, FontWeights.SemiBold);
+            heading.Margin = new Thickness(0, 0, 0, 8);
             heading.Tag = "section";
             AutomationProperties.SetName(heading, "监视记录");
             section.Children.Add(heading);
             var hint = Hint("记录保存在数据目录的 watch-records.txt，随新记录自动刷新。可选中查看详情、复制路径、打开所在目录或产物、搜索、清空、重启监视、重试未完成项或清理失效标记；旧版只有 watch.log 时也会兼容显示。");
-            hint.Margin = new Thickness(0, -2, 0, 7);
+            hint.Margin = new Thickness(0, 0, 0, 8);
             section.Children.Add(hint);
             var card = Card(watchLogView, "Surface");
-            card.Padding = new Thickness(10, 8, 10, 8);
+            card.Padding = new Thickness(12, 10, 12, 10);
             section.Children.Add(card);
             AutomationProperties.SetName(section, "监视记录区");
             return section;
@@ -1546,7 +1553,7 @@ namespace ArcFlow.Settings
 
         private static FrameworkElement ScrollablePage(string title, params FrameworkElement[] content)
         {
-            var sections = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+            var sections = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
             foreach (var section in content)
                 sections.Children.Add(section);
             var scroll = new ScrollViewer {
@@ -1559,10 +1566,10 @@ namespace ArcFlow.Settings
 
         private static FrameworkElement Page(string title, FrameworkElement content)
         {
-            var page = new DockPanel { Margin = new Thickness(20, 3, 21, 12), MaxWidth = 1040 };
-            var header = Text(title, 28);
+            var page = new DockPanel { Margin = new Thickness(20, 4, 20, 16), MaxWidth = 1000 };
+            var header = Text(title, 28, FontWeights.SemiBold);
             header.FontFamily = PageTitleFont;
-            header.Margin = new Thickness(0, 0, 0, 13);
+            header.Margin = new Thickness(0, 0, 0, 16);
             DockPanel.SetDock(header, Dock.Top);
             page.Children.Add(header);
             page.Children.Add(content);
@@ -1571,9 +1578,9 @@ namespace ArcFlow.Settings
 
         private static FrameworkElement Section(string title, params FrameworkElement[] content)
         {
-            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 13) };
-            var heading = Text(title, 16, FontWeights.Medium);
-            heading.Margin = new Thickness(0, 0, 0, 7);
+            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+            var heading = Text(title, 15, FontWeights.SemiBold);
+            heading.Margin = new Thickness(0, 0, 0, 8);
             heading.Tag = "section";
             AutomationProperties.SetName(heading, title);
             stack.Children.Add(heading);
@@ -1588,7 +1595,7 @@ namespace ArcFlow.Settings
             foreach (var element in content)
             {
                 var row = new Border {
-                    Padding = new Thickness(13, 6, 13, 6),
+                    Padding = new Thickness(16, 10, 16, 10),
                     Child = element
                 };
                 row.SetResourceReference(Border.BorderBrushProperty, "Line");
@@ -1869,7 +1876,7 @@ namespace ArcFlow.Settings
             line.Children.Add(toggle);
             Grid.SetColumn(arrowHit, 2);
             line.Children.Add(arrowHit);
-            var mainBorder = new Border { Padding = new Thickness(13, 6, 13, 6), Child = line };
+            var mainBorder = new Border { Padding = new Thickness(16, 10, 16, 10), Child = line };
             cardContent.Children.Add(mainBorder);
             var subHost = new Grid { ClipToBounds = true, Height = 0, Visibility = Visibility.Collapsed };
             var divider = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = SettingRows(subRows) };
@@ -1962,9 +1969,9 @@ namespace ArcFlow.Settings
 
         private static FrameworkElement SectionCards(string title, params FrameworkElement[] cards)
         {
-            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 13) };
-            var heading = Text(title, 16, FontWeights.Medium);
-            heading.Margin = new Thickness(0, 0, 0, 7);
+            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+            var heading = Text(title, 15, FontWeights.SemiBold);
+            heading.Margin = new Thickness(0, 0, 0, 8);
             heading.Tag = "section";
             AutomationProperties.SetName(heading, title);
             stack.Children.Add(heading);
@@ -2026,10 +2033,12 @@ namespace ArcFlow.Settings
             AutomationProperties.SetName(input, label);
             AutomationProperties.SetHelpText(input, description);
             var layout = new Grid();
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star), MaxWidth = 264 });
             layout.ColumnDefinitions.Add(new ColumnDefinition());
-            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.82, GridUnitType.Star), MaxWidth = 240 });
+            input.MaxWidth = 240;
+            input.HorizontalAlignment = HorizontalAlignment.Left;
             var caption = SettingLabel(label, description);
-            caption.Margin = new Thickness(0, 0, 13, 0);
+            caption.Margin = new Thickness(0, 0, 16, 0);
             layout.Children.Add(caption);
             Grid.SetColumn(input, 1);
             layout.Children.Add(input);
@@ -2135,13 +2144,14 @@ namespace ArcFlow.Settings
         private FrameworkElement LabeledTool(string label, Control field, string description = null)
         {
             var row = new StackPanel {
-                Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 0, 8, 6)
+                Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 6)
             };
             var text = description == null ? Text(label) : SettingTitle(label, description);
-            text.Margin = new Thickness(0, 0, 6, 0);
+            text.Margin = new Thickness(0, 0, 8, 0);
             text.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(text);
+            field.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(field);
             return row;
         }

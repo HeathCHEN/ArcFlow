@@ -123,7 +123,9 @@ namespace ArcFlow.Settings
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             foreach (var button in buttons)
             {
-                button.Margin = new Thickness(6, 0, 0, 0);
+                button.MinWidth = 88;
+                button.Height = 32;
+                button.Margin = new Thickness(8, 0, 0, 0);
                 row.Children.Add(button);
             }
             return row;
@@ -135,9 +137,19 @@ namespace ArcFlow.Settings
             window.SizeToContent = SizeToContent.Height;
             confirm.IsDefault = true;
             var actions = ToolActions(new Button { Content = "取消", IsCancel = true }, confirm);
-            actions.Margin = new Thickness(0, 14, 0, 0);
-            body.Children.Add(actions);
-            frame.Body.Content = body;
+            var footer = new Border {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(20, 12, 20, 12),
+                Child = actions
+            };
+            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
+            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
+            var shell = new DockPanel();
+            DockPanel.SetDock(footer, Dock.Bottom);
+            shell.Children.Add(footer);
+            body.Margin = new Thickness(20, 16, 20, 16);
+            shell.Children.Add(body);
+            frame.Body.Content = shell;
             Localization.Attach(window);
             window.Loaded += (sender, args) => Keyboard.Focus(first);
         }
@@ -146,9 +158,9 @@ namespace ArcFlow.Settings
         {
             title = Localization.T(title);
             description = Localization.T(description);
-            var frame = SettingsBackdrop.Create(owner, title, 440, false, false, false);
+            var frame = SettingsBackdrop.Create(owner, title, 460, false, false, false);
             var window = frame.Window;
-            var body = new StackPanel { Margin = new Thickness(18) };
+            var body = new StackPanel();
             var help = ToolText(description);
             help.Foreground = ToolBrush("Muted");
             help.Margin = new Thickness(0, 0, 0, 12);
@@ -183,10 +195,10 @@ namespace ArcFlow.Settings
                 new CodePageChoice { Name = "UTF-8 Unicode", Code = "65001" }
             };
             var custom = saved.ToList();
-            var frame = SettingsBackdrop.Create(null, title, 435, false, false, false);
+            var frame = SettingsBackdrop.Create(null, title, 460, false, false, false);
             var window = frame.Window;
             window.Topmost = true;
-            var body = new StackPanel { Margin = new Thickness(18) };
+            var body = new StackPanel();
             var choices = new ComboBox { DisplayMemberPath = "Name", Margin = new Thickness(0, 6, 0, 12) };
             TextSearch.SetTextPath(choices, "Name");
             AutomationProperties.SetName(choices, "常用代码页");
@@ -339,7 +351,7 @@ namespace ArcFlow.Settings
                 Window.Height = 625;
                 Window.MinWidth = 555;
                 Window.MinHeight = 465;
-                var layout = new DockPanel { Margin = new Thickness(18) };
+                var layout = new DockPanel { Margin = new Thickness(20, 14, 20, 16) };
                 var header = new StackPanel();
                 var title = ToolText("解压前预览", 24);
                 title.FontWeight = FontWeights.SemiBold;

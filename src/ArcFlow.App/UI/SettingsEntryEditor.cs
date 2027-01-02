@@ -26,27 +26,34 @@ namespace ArcFlow.Settings
                 Owner = this, Title = titleText,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, SizeToContent = SizeToContent.Height,
-                Width = 440, FontFamily = FontFamily, FontSize = FontSize
+                Width = 460, FontFamily = FontFamily, FontSize = FontSize
             };
             SettingsTheme.Attach(dialog);
             var frame = SettingsBackdrop.Configure(dialog, titleText, false, false);
-            var content = new StackPanel();
+            var content = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
             var messageText = Text(Localization.T(message), 13);
             messageText.TextWrapping = TextWrapping.Wrap;
             content.Children.Add(messageText);
-            var cancel = new Button { Content = Localization.T(cancelLabel), IsCancel = true, Margin = new Thickness(6, 0, 0, 0) };
+            var cancel = new Button { Content = Localization.T(cancelLabel), IsCancel = true, MinWidth = 92, Height = 32, Margin = new Thickness(8, 0, 0, 0) };
             AutomationProperties.SetName(cancel, Localization.T(cancelLabel));
             var confirm = Button(Localization.T(confirmLabel), () => { dialog.DialogResult = true; });
+            confirm.MinWidth = 92;
+            confirm.Height = 32;
+            confirm.Margin = new Thickness(8, 0, 0, 0);
             AutomationProperties.SetName(confirm, Localization.T(confirmLabel));
             confirm.IsDefault = true;
             confirm.Style = (Style)Application.Current.FindResource("PrimaryButton");
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0) };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             actions.Children.Add(cancel);
             actions.Children.Add(confirm);
-            content.Children.Add(actions);
-            content.Margin = new Thickness(18, 16, 18, 14);
-            frame.Body.Content = content;
+            var footer = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 12, 20, 12), Child = actions };
+            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
+            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
+            var shell = new DockPanel();
+            DockPanel.SetDock(footer, Dock.Bottom);
+            shell.Children.Add(footer);
+            shell.Children.Add(content);
+            frame.Body.Content = shell;
             dialog.Loaded += (sender, args) => cancel.Focus();
             return dialog.ShowDialog() == true;
         }
@@ -57,14 +64,14 @@ namespace ArcFlow.Settings
                 Owner = this, Title = title,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, SizeToContent = SizeToContent.Height,
-                Width = 440, FontFamily = FontFamily, FontSize = FontSize
+                Width = 460, FontFamily = FontFamily, FontSize = FontSize
             };
             // 对话框是独立窗口，需要单独挂一份当前外观调色板；标题栏在 Configure 里构建，
             // 所以必须先挂调色板，标题文字才能取到当前主题的颜色。
             SettingsTheme.Attach(dialog);
             var frame = SettingsBackdrop.Configure(dialog, title, false, false);
             var error = Text("", 13);
-            error.Margin = new Thickness(0, 6, 0, 0);
+            error.Margin = new Thickness(0, 8, 0, 0);
             error.SetResourceReference(TextBlock.ForegroundProperty, "Validation");
             error.Visibility = Visibility.Collapsed;
             content.Children.Add(error);
@@ -82,15 +89,23 @@ namespace ArcFlow.Settings
                 dialog.DialogResult = true;
             });
             save.IsDefault = true;
+            save.MinWidth = 92;
+            save.Height = 32;
+            save.Margin = new Thickness(8, 0, 0, 0);
             save.Style = (Style)Application.Current.FindResource("PrimaryButton");
-            var cancel = new Button { Content = "取消", IsCancel = true, Margin = new Thickness(6, 0, 0, 0) };
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 13, 0, 0) };
+            var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 92, Height = 32, Margin = new Thickness(8, 0, 0, 0) };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             actions.Children.Add(cancel);
             actions.Children.Add(save);
-            content.Children.Add(actions);
-            content.Margin = new Thickness(18);
-            frame.Body.Content = content;
+            content.Margin = new Thickness(20, 16, 20, 16);
+            var footer = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 12, 20, 12), Child = actions };
+            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
+            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
+            var shell = new DockPanel();
+            DockPanel.SetDock(footer, Dock.Bottom);
+            shell.Children.Add(footer);
+            shell.Children.Add(content);
+            frame.Body.Content = shell;
             dialog.Loaded += (sender, args) =>
             {
                 Keyboard.Focus(first);

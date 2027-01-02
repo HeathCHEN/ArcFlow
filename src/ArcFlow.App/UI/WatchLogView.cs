@@ -173,9 +173,9 @@ namespace ArcFlow.Settings
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var toolbar = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var toolbar = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
             var searchRow = new StackPanel {
-                Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top,
+                Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 6)
             };
             var searchLabel = new TextBlock { Text = "搜索", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
@@ -288,8 +288,8 @@ namespace ArcFlow.Settings
             Grid.SetRow(detailText, 1);
             detailPanel.Children.Add(detailText);
             detailCard = Card(detailPanel, "Surface");
-            detailCard.Padding = new Thickness(8, 6, 8, 8);
-            detailCard.Margin = new Thickness(0, 10, 0, 0);
+            detailCard.Padding = new Thickness(12, 8, 12, 10);
+            detailCard.Margin = new Thickness(0, 12, 0, 0);
             Grid.SetRow(detailCard, 2);
             root.Children.Add(detailCard);
             return root;

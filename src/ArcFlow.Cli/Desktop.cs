@@ -78,18 +78,22 @@ namespace ArcFlow.Cli
         {
             using (var dialog = new Form { Text = UiText.T("ArcFlow · 文件名编码"), StartPosition = FormStartPosition.CenterScreen,
                 FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-                ClientSize = new System.Drawing.Size(350, 126), AutoScaleMode = AutoScaleMode.Font })
+                Font = new Font("Microsoft YaHei UI", 9.5f), BackColor = Color.FromArgb(255, 255, 255),
+                ClientSize = new System.Drawing.Size(380, 146), AutoScaleMode = AutoScaleMode.Font })
             {
-                var label = new Label { Left = 12, Top = 12, AutoSize = true, Text = UiText.T("选择或输入代码页编号（936 简中，932 日文）") };
-                var page = new ComboBox { Left = 12, Top = 40, Width = 320, AccessibleName = UiText.T("代码页编号") };
+                var label = new Label { Left = 20, Top = 16, Width = 340, Height = 22, Text = UiText.T("选择或输入代码页编号（936 简中，932 日文）") };
+                var page = new ComboBox { Left = 20, Top = 44, Width = 340, AccessibleName = UiText.T("代码页编号") };
                 page.Items.AddRange(new object[] { "936", "950", "932", "949", "65001" });
                 var custom = service.Snapshot().GetList("codepage");
                 foreach (var value in custom)
                     if (CliArguments.ValidCodePage(value) && !page.Items.Contains(value)) page.Items.Add(value);
                 page.SelectedIndex = 0;
-                var ok = new Button { Left = 170, Top = 82, Text = UiText.T("解压"), DialogResult = DialogResult.OK };
-                var cancel = new Button { Left = 256, Top = 82, Text = UiText.T("取消"), DialogResult = DialogResult.Cancel };
-                dialog.Controls.AddRange(new Control[] { label, page, ok, cancel });
+                var footerDivider = new Panel { Left = 0, Top = 90, Width = 380, Height = 1, BackColor = Color.FromArgb(222, 222, 222) };
+                var footerPanel = new Panel { Left = 0, Top = 91, Width = 380, Height = 55, BackColor = Color.FromArgb(234, 234, 234) };
+                var ok = new Button { Left = 168, Top = 12, Width = 92, Height = 32, Text = UiText.T("解压"), DialogResult = DialogResult.OK };
+                var cancel = new Button { Left = 268, Top = 12, Width = 92, Height = 32, Text = UiText.T("取消"), DialogResult = DialogResult.Cancel };
+                footerPanel.Controls.AddRange(new Control[] { ok, cancel });
+                dialog.Controls.AddRange(new Control[] { label, page, footerDivider, footerPanel });
                 dialog.AcceptButton = ok;
                 dialog.CancelButton = cancel;
                 while (dialog.ShowDialog() == DialogResult.OK)

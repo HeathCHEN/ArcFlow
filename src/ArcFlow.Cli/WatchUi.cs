@@ -36,27 +36,38 @@ namespace ArcFlow.Cli
             MaximizeBox = false;
             MinimizeBox = false;
             TopMost = true;
-            ClientSize = new Size(580, 260);
+            Font = new Font("Microsoft YaHei UI", 9.5f);
+            BackColor = Color.FromArgb(255, 255, 255);
+            ClientSize = new Size(580, 272);
             var label = new Label
             {
-                Left = 16, Top = 14, Width = 548, Height = 24, UseMnemonic = false,
+                Left = 20, Top = 16, Width = 540, Height = 24, UseMnemonic = false,
                 Text = UiText.T("监视文件夹里有下载完成、可以解压的内容：")
             };
             list = new TextBox
             {
-                Left = 16, Top = 44, Width = 548, Height = 148, Multiline = true, ReadOnly = true,
+                Left = 20, Top = 46, Width = 540, Height = 154, Multiline = true, ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window, AccessibleName = UiText.T("候选文件")
+            };
+            var footerDivider = new Panel
+            {
+                Left = 0, Top = 216, Width = 580, Height = 1, BackColor = Color.FromArgb(222, 222, 222)
+            };
+            var footerPanel = new Panel
+            {
+                Left = 0, Top = 217, Width = 580, Height = 55, BackColor = Color.FromArgb(234, 234, 234)
             };
             extractButton = new Button
             {
                 Text = UiText.T("立即解压"),
-                Left = 300, Top = 210, Width = 120, Height = 30, AccessibleName = UiText.T("立即解压")
+                Left = 360, Top = 12, Width = 96, Height = 32, AccessibleName = UiText.T("立即解压")
             };
             laterButton = new Button
             {
                 Text = UiText.T("稍后"),
-                Left = 432, Top = 210, Width = 120, Height = 30, AccessibleName = UiText.T("稍后")
+                Left = 464, Top = 12, Width = 96, Height = 32, AccessibleName = UiText.T("稍后")
             };
+            footerPanel.Controls.AddRange(new Control[] { extractButton, laterButton });
             extractButton.Click += (sender, args) => Decide(true);
             laterButton.Click += (sender, args) => Decide(false);
             FormClosing += (sender, args) =>
@@ -70,7 +81,7 @@ namespace ArcFlow.Cli
             };
             AcceptButton = extractButton;
             CancelButton = laterButton;
-            Controls.AddRange(new Control[] { label, list, extractButton, laterButton });
+            Controls.AddRange(new Control[] { label, list, footerDivider, footerPanel });
         }
 
         public void AddPaths(IEnumerable<string> values)

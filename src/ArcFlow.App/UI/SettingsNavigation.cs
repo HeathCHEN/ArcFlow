@@ -30,18 +30,25 @@ namespace ArcFlow.Settings
         private void AddNavigation(Grid shell)
         {
             var links = new StackPanel();
-            var footerLinks = new StackPanel { Margin = new Thickness(0, 4, 0, 4) };
+            var footerLinks = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var footerBorder = new Border {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Margin = new Thickness(4, 6, 4, 2),
+                Padding = new Thickness(0, 4, 0, 0),
+                Child = footerLinks
+            };
+            footerBorder.SetResourceReference(Border.BorderBrushProperty, "Line");
             var nav = new ScrollViewer {
                 Content = links,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
-            var sidebar = new Grid { Margin = new Thickness(6, 2, 4, 5) };
+            var sidebar = new Grid { Margin = new Thickness(8, 4, 8, 8) };
             AutomationProperties.SetName(sidebar, "设置页面");
             sidebar.RowDefinitions.Add(new RowDefinition());
             sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             sidebar.Children.Add(nav);
-            Grid.SetRow(footerLinks, 1);
-            sidebar.Children.Add(footerLinks);
+            Grid.SetRow(footerBorder, 1);
+            sidebar.Children.Add(footerBorder);
             foreach (var group in pages.GroupBy(page => page.Group))
             {
                 bool standalone = group.Key.Length == 0;
@@ -63,7 +70,7 @@ namespace ArcFlow.Settings
                     TextBlock icon = null;
                     var item = new Button {
                         Content = standalone ? NavigationLabel(page.Title, page.Glyph, out icon) : Text(page.Title),
-                        Padding = standalone ? new Thickness(12, 6, 9, 6) : new Thickness(38, 6, 9, 6),
+                        Padding = standalone ? new Thickness(12, 0, 12, 0) : new Thickness(38, 0, 12, 0),
                         Style = (Style)Application.Current.FindResource("NavigationItem")
                     };
                     item.Click += (sender, args) => SelectPage(page);
@@ -77,7 +84,7 @@ namespace ArcFlow.Settings
             TextBlock feedbackIcon;
             var feedback = new Button {
                 Content = NavigationLabel("提供反馈", "\uE939", out feedbackIcon),
-                Padding = new Thickness(12, 6, 9, 6),
+                Padding = new Thickness(12, 0, 12, 0),
                 Style = (Style)Application.Current.FindResource("NavigationItem")
             };
             feedback.Click += (sender, args) => Send("open", "feedback");
@@ -91,11 +98,15 @@ namespace ArcFlow.Settings
 
         private static FrameworkElement NavigationLabel(string name, string glyph, out TextBlock icon)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             icon = Glyph(glyph, 16, "NavIcon");
+            icon.Width = 16;
+            icon.Height = 16;
+            icon.TextAlignment = TextAlignment.Center;
             row.Children.Add(icon);
             var label = Text(name);
             label.Margin = new Thickness(10, 0, 0, 0);
+            label.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(label);
             return row;
         }
@@ -143,17 +154,19 @@ namespace ArcFlow.Settings
 
         private void AddTitleBar(Grid shell)
         {
-            var title = new Grid { Height = 46, Background = Brushes.Transparent };
-            title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(166) });
+            // PowerToys ShellPage.xaml / TitleBar.xaml: 48px TitleBarTallHeight; brand column matches
+            // sidebar width (208px) so search box left edge aligns with page title & cards (x=228).
+            var title = new Grid { Height = 48, Background = Brushes.Transparent };
+            title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(208) });
             title.ColumnDefinitions.Add(new ColumnDefinition());
             title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var brand = new StackPanel {
-                Orientation = Orientation.Horizontal, Margin = new Thickness(15, 0, 0, 0),
+                Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             brand.Children.Add(CreateBrandIcon(20));
-            var brandTitle = Text(Title);
-            brandTitle.Margin = new Thickness(8, 0, 0, 0);
+            var brandTitle = Text(Title, 13, FontWeights.Normal);
+            brandTitle.Margin = new Thickness(10, 0, 0, 0);
             brandTitle.VerticalAlignment = VerticalAlignment.Center;
             brand.Children.Add(brandTitle);
             title.Children.Add(brand);
@@ -163,7 +176,7 @@ namespace ArcFlow.Settings
             WindowChrome.SetIsHitTestVisibleInChrome(search, true);
             title.Children.Add(search);
 
-            var commands = new StackPanel { Orientation = Orientation.Horizontal };
+            var commands = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Stretch };
             var appearance = CreateAppearanceSwitch();
             WindowChrome.SetIsHitTestVisibleInChrome(appearance, true);
             commands.Children.Add(appearance);
@@ -211,76 +224,126 @@ namespace ArcFlow.Settings
                     SendAfterSaving(new[] { "drop" }.Concat(dialog.FileNames).ToArray());
             });
             chooser.Style = (Style)Application.Current.FindResource("PrimaryButton");
+            chooser.MinWidth = 96;
+            chooser.Height = 32;
             chooser.VerticalAlignment = VerticalAlignment.Center;
-            chooser.Margin = new Thickness(12, 0, 0, 0);
+            chooser.Margin = new Thickness(16, 0, 0, 0);
             var intro = new DockPanel();
             DockPanel.SetDock(chooser, Dock.Right);
             intro.Children.Add(chooser);
             var badge = new Border {
-                Width = 54, Height = 54, CornerRadius = new CornerRadius(10),
-                Margin = new Thickness(0, 0, 14, 0), Child = CreateBrandIcon(36)
+                Width = 52, Height = 52, CornerRadius = new CornerRadius(10),
+                Margin = new Thickness(0, 0, 16, 0), Child = CreateBrandIcon(32)
             };
             badge.SetResourceReference(Border.BackgroundProperty, "BadgeFill");
             DockPanel.SetDock(badge, Dock.Left);
             intro.Children.Add(badge);
             var introText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            introText.Children.Add(Text("智能解压", 19, FontWeights.Medium));
+            introText.Children.Add(Text("智能解压", 18, FontWeights.SemiBold));
             introText.Children.Add(Hint("拖入压缩包，或选择文件开始解压。"));
             intro.Children.Add(introText);
             var hero = Card(intro);
-            hero.Padding = new Thickness(15);
-            hero.Margin = new Thickness(0, 0, 0, 13);
+            hero.Padding = new Thickness(16, 12, 16, 12);
+            hero.Margin = new Thickness(0, 0, 0, 16);
 
             var display = Card(SettingRows(fields["compactSettings"]));
-            display.Margin = new Thickness(0, 0, 0, 13);
+            display.Margin = new Thickness(0, 0, 0, 16);
 
-            var quickLinks = new UniformGrid { Columns = 3, Margin = new Thickness(6, 2, 6, 8) };
-            var shortcuts = pages.Where(page => !page.IsSidebarFooter).GroupBy(page => page.Group)
-                .Select(group => group.First()).Concat(pages.Where(page => page.Title == "密码库" || page.Title == "流水线"));
+            // PowerToys DashboardPage.xaml: 3x3 symmetric quick-access grid + equal-height right card.
+            var quickLinks = new UniformGrid { Columns = 3, Margin = new Thickness(8) };
+            var preferredOrder = new[] { "常规", "预览与缓存", "密码库", "压缩设置", "排除与重命名", "监听文件", "任务列表", "流水线", "关联" };
+            var shortcuts = preferredOrder.Select(name => pages.FirstOrDefault(p => p.Title == name)).Where(p => p != null).ToList();
             foreach (var page in shortcuts)
             {
-                var tile = new StackPanel();
-                tile.Children.Add(Glyph(page.Glyph, 25, "IconAccent"));
+                var tile = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+                var glyph = Glyph(page.Glyph, 22, "IconAccent");
+                glyph.Width = 24;
+                glyph.Height = 24;
+                glyph.TextAlignment = TextAlignment.Center;
+                tile.Children.Add(glyph);
                 var label = Text(page.Title, 13);
                 label.TextAlignment = TextAlignment.Center;
-                label.Margin = new Thickness(0, 7, 0, 0);
+                label.TextWrapping = TextWrapping.NoWrap;
+                label.TextTrimming = TextTrimming.CharacterEllipsis;
+                label.Margin = new Thickness(0, 6, 0, 0);
                 tile.Children.Add(label);
                 var shortcut = Button(page.Title, () => SelectPage(page));
                 shortcut.Style = (Style)Application.Current.FindResource("QuickButton");
                 shortcut.Content = tile;
-                shortcut.Margin = new Thickness(2);
+                shortcut.MinHeight = 76;
+                shortcut.Margin = new Thickness(4);
                 AutomationProperties.SetName(shortcut, "打开" + page.Title);
                 quickLinks.Children.Add(shortcut);
             }
-            var quick = Section("快速访问", quickLinks);
-            var toggles = Section("常用设置",
+            var quickHeading = Text("快速访问", 15, FontWeights.SemiBold);
+            quickHeading.Margin = new Thickness(0, 0, 0, 8);
+            quickHeading.Tag = "section";
+            AutomationProperties.SetName(quickHeading, "快速访问");
+            var quickCard = Card(quickLinks);
+            quickCard.VerticalAlignment = VerticalAlignment.Stretch;
+
+            var toggleItems = new[] {
                 LinkedToggle("resultNotify", "查看处理结果与失败原因。"),
                 LinkedToggle("openFolderAfter", "打开解压或复制后的文件夹。"),
                 LinkedToggle("copyTo", "将解压结果复制到指定目录。"),
-                LinkedToggle("nesting", "自动继续解压内层或结果文件夹顶层的压缩包。"));
+                LinkedToggle("nesting", "自动继续解压内层或结果文件夹顶层的压缩包。")
+            };
+            var toggleGrid = new Grid();
+            for (int i = 0; i < toggleItems.Length; i++)
+            {
+                toggleGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                var row = new Border {
+                    Padding = new Thickness(16, 10, 16, 10),
+                    BorderThickness = new Thickness(0, i == 0 ? 0 : 1, 0, 0),
+                    Child = new Grid { VerticalAlignment = VerticalAlignment.Center, Children = { toggleItems[i] } }
+                };
+                row.SetResourceReference(Border.BorderBrushProperty, "Line");
+                Grid.SetRow(row, i);
+                toggleGrid.Children.Add(row);
+            }
+            var togglesHeading = Text("常用设置", 15, FontWeights.SemiBold);
+            togglesHeading.Margin = new Thickness(0, 0, 0, 8);
+            togglesHeading.Tag = "section";
+            AutomationProperties.SetName(togglesHeading, "常用设置");
+            var togglesCard = Card(toggleGrid);
+            togglesCard.VerticalAlignment = VerticalAlignment.Stretch;
 
-            var cards = new Grid();
+            var cards = new Grid { Margin = new Thickness(0, 0, 0, 16) };
+            cards.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cards.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             cards.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             cards.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var toolsColumn = new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) };
+            var gapColumn = new ColumnDefinition { Width = new GridLength(16) };
             var switchesColumn = new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) };
             cards.ColumnDefinitions.Add(toolsColumn);
+            cards.ColumnDefinitions.Add(gapColumn);
             cards.ColumnDefinitions.Add(switchesColumn);
-            cards.Children.Add(quick);
-            cards.Children.Add(toggles);
+            cards.Children.Add(quickHeading);
+            cards.Children.Add(quickCard);
+            cards.Children.Add(togglesHeading);
+            cards.Children.Add(togglesCard);
+
+            bool? lastWide = null;
             Action<bool> arrange = wide =>
             {
-                switchesColumn.Width = wide ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
-                Grid.SetColumn(toggles, wide ? 1 : 0);
-                Grid.SetRow(toggles, wide ? 0 : 1);
-                quick.Margin = new Thickness(0, 0, wide ? 10 : 0, 13);
+                if (lastWide == wide)
+                    return;
+                lastWide = wide;
+                gapColumn.Width = new GridLength(wide ? 16 : 0);
+                switchesColumn.Width = new GridLength(wide ? 2 : 0, GridUnitType.Star);
+                Grid.SetRow(quickHeading, 0);
+                Grid.SetColumn(quickHeading, 0);
+                Grid.SetRow(quickCard, 1);
+                Grid.SetColumn(quickCard, 0);
+                Grid.SetRow(togglesHeading, wide ? 0 : 2);
+                Grid.SetColumn(togglesHeading, wide ? 2 : 0);
+                togglesHeading.Margin = new Thickness(0, wide ? 0 : 16, 0, 8);
+                Grid.SetRow(togglesCard, wide ? 1 : 3);
+                Grid.SetColumn(togglesCard, wide ? 2 : 0);
             };
-            arrange(false);
-            cards.SizeChanged += (sender, args) =>
-            {
-                if ((args.PreviousSize.Width >= 625) != (args.NewSize.Width >= 625))
-                    arrange(args.NewSize.Width >= 625);
-            };
+            arrange(true);
+            cards.SizeChanged += (sender, args) => arrange(args.NewSize.Width >= 600);
             return ScrollablePage("主页", BuildHomeVersion(), hero, display, cards);
         }
 
@@ -295,11 +358,23 @@ namespace ArcFlow.Settings
                     Send("check-update");
             });
             homeUpdateButton.VerticalAlignment = VerticalAlignment.Center;
+            homeUpdateButton.MinWidth = 84;
+            homeUpdateButton.Height = 32;
+            homeUpdateButton.Margin = new Thickness(0, 0, 8, 0);
 
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var importBtn = Button("导入配置", ImportConfiguration);
+            importBtn.MinWidth = 84;
+            importBtn.Height = 32;
+            importBtn.Margin = new Thickness(0, 0, 8, 0);
+            var exportBtn = Button("导出配置", ExportConfiguration, "备份设置、规则和密码库。未启用保护的密码库以明文备份。");
+            exportBtn.MinWidth = 84;
+            exportBtn.Height = 32;
+            exportBtn.Margin = new Thickness(0);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
             actions.Children.Add(homeUpdateButton);
-            actions.Children.Add(Button("导入配置", ImportConfiguration));
-            actions.Children.Add(Button("导出配置", ExportConfiguration, "备份设置、规则和密码库。未启用保护的密码库以明文备份。"));
+            actions.Children.Add(importBtn);
+            actions.Children.Add(exportBtn);
 
             var versionInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             versionInfo.Children.Add(homeVersion);
@@ -309,8 +384,8 @@ namespace ArcFlow.Settings
             row.Children.Add(actions);
             row.Children.Add(versionInfo);
             var card = Card(row);
-            card.Padding = new Thickness(15, 10, 15, 10);
-            card.Margin = new Thickness(0, 0, 0, 13);
+            card.Padding = new Thickness(16, 12, 16, 12);
+            card.Margin = new Thickness(0, 0, 0, 16);
             return card;
         }
 
@@ -334,9 +409,14 @@ namespace ArcFlow.Settings
                 IndexSettings(pages[i].Content, i, targets);
             }
 
-            var searchFrame = new Grid { MaxWidth = 475, Margin = new Thickness(8, 0, 15, 0), VerticalAlignment = VerticalAlignment.Center };
+            // PowerToys ShellPage.xaml: AutoSuggestBox stretches horizontally aligned with content.
+            var searchFrame = new Grid {
+                Height = 32, HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(20, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center
+            };
             AutomationProperties.SetName(settingsSearch, "搜索设置");
-            settingsSearch.Padding = new Thickness(11, 4, 32, 4);
+            settingsSearch.Height = 32;
+            settingsSearch.Padding = new Thickness(11, 4, 34, 4);
             searchFrame.Children.Add(settingsSearch);
             var placeholder = Hint("搜索设置");
             placeholder.IsHitTestVisible = false;

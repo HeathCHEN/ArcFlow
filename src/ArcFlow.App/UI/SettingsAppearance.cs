@@ -159,7 +159,7 @@ namespace ArcFlow.Settings
         {
             var frame = new Border {
                 CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1),
-                Padding = new Thickness(1), Margin = new Thickness(0, 0, 8, 0),
+                Height = 32, Padding = new Thickness(2), Margin = new Thickness(0, 0, 12, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             frame.SetResourceReference(Border.BorderBrushProperty, "ControlStroke");
@@ -173,7 +173,7 @@ namespace ArcFlow.Settings
                 AppearanceMode mode = AppearanceModes[i];
                 string label = SettingsTheme.ModeLabel(mode);
                 var button = new ToggleButton {
-                    Content = CreateAppearanceIcon(mode), MinWidth = 34, Height = 24, Padding = new Thickness(6, 0, 6, 0),
+                    Content = CreateAppearanceIcon(mode), MinWidth = 34, Height = 26, Padding = new Thickness(6, 0, 6, 0),
                     IsTabStop = true, Focusable = true, Cursor = Cursors.Hand,
                     ToolTip = label + "：" + AppearanceHint(mode)
                 };

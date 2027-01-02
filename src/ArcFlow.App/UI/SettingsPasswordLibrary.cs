@@ -121,7 +121,7 @@ namespace ArcFlow.Settings
             commands.Children.Add(import);
             commands.Children.Add(passwordExportButton);
 
-            var title = Text("密码列表", 16, FontWeights.Medium);
+            var title = Text("密码列表", 15, FontWeights.SemiBold);
             title.Tag = "section";
             AutomationProperties.SetName(title, title.Text);
             var heading = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -150,7 +150,7 @@ namespace ArcFlow.Settings
             headingRow.Children.Add(heading);
             headingRow.Children.Add(refreshPasswordButton);
 
-            var toolbar = new DockPanel { Margin = new Thickness(13, 9, 13, 9) };
+            var toolbar = new DockPanel { Margin = new Thickness(16, 10, 16, 10) };
             passwordListToolbar = toolbar;
             DockPanel.SetDock(commands, Dock.Right);
             toolbar.Children.Add(commands);
@@ -167,7 +167,7 @@ namespace ArcFlow.Settings
             renamePasswordCategory = Button("重命名", () => EditPasswordCategory(SelectedPasswordCategory));
             deletePasswordCategory = Button("删除分类", DeletePasswordCategory);
             ToolTipService.SetShowOnDisabled(deletePasswordCategory, true);
-            var categoryBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(13, 0, 13, 9) };
+            var categoryBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 16, 10) };
             passwordListCategoryBar = categoryBar;
             categoryBar.Children.Add(categoryLabel);
             categoryBar.Children.Add(passwordCategoryFilter);
@@ -179,7 +179,7 @@ namespace ArcFlow.Settings
             passwordList.Style = (Style)Application.Current.FindResource("PasswordList");
             AutomationProperties.SetName(passwordList, "已保存的密码");
             passwordList.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(PasswordRowAction));
-            emptyPasswordList.Margin = new Thickness(13, 14, 13, 14);
+            emptyPasswordList.Margin = new Thickness(16, 14, 16, 14);
             var listBody = new Grid();
             listBody.Children.Add(passwordList);
             listBody.Children.Add(emptyPasswordList);
@@ -225,7 +225,7 @@ namespace ArcFlow.Settings
                 "主开关：关闭后不使用密码库、密码文件和字典文件自动尝试密码，仍可手动输入；展开后可管理密码文件，并配置常用密码排序与并发解密。");
             Func<FrameworkElement, Border> subRow = content =>
             {
-                var border = new Border { Padding = new Thickness(13, 6, 13, 6), BorderThickness = new Thickness(0, 1, 0, 0), Child = content };
+                var border = new Border { Padding = new Thickness(16, 10, 16, 10), BorderThickness = new Thickness(0, 1, 0, 0), Child = content };
                 border.SetResourceReference(Border.BorderBrushProperty, "Line");
                 return border;
             };
@@ -259,12 +259,12 @@ namespace ArcFlow.Settings
                 protectionCard,
                 autoAddCard);
 
-            var page = new StackPanel { Height = PasswordPageMinimumContentHeight };
+            var page = new StackPanel { Height = PasswordPageMinimumContentHeight, Margin = new Thickness(0, 0, 10, 0) };
             passwordPageBody = page;
             passwordOptions.Margin = new Thickness(0, 0, 0, 8);
             unlockPasswordLibrary = Button("解锁密码库", UnlockPasswordLibrary);
             unlockPasswordLibrary.Style = (Style)Application.Current.FindResource("PrimaryButton");
-            var locked = new DockPanel { Margin = new Thickness(13) };
+            var locked = new DockPanel { Margin = new Thickness(16, 12, 16, 12) };
             DockPanel.SetDock(unlockPasswordLibrary, Dock.Right);
             locked.Children.Add(unlockPasswordLibrary);
             locked.Children.Add(SettingLabel("密码库已锁定", "解锁后可查看和管理已保存的密码。"));
@@ -872,7 +872,7 @@ namespace ArcFlow.Settings
             line.Children.Add(toggle);
             Grid.SetColumn(arrowHit, 2);
             line.Children.Add(arrowHit);
-            cardContent.Children.Add(new Border { Padding = new Thickness(13, 6, 13, 6), Child = line });
+            cardContent.Children.Add(new Border { Padding = new Thickness(16, 10, 16, 10), Child = line });
             var subHost = new Grid { ClipToBounds = true, Height = 0, Visibility = Visibility.Collapsed };
             var divider = new Border { BorderThickness = new Thickness(0, 1, 0, 0) };
             divider.SetResourceReference(Border.BorderBrushProperty, "Line");
@@ -903,7 +903,7 @@ namespace ArcFlow.Settings
         private FrameworkElement PasswordFilesField(string description)
         {
             var panel = new StackPanel();
-            var line = new Grid { Margin = new Thickness(13, 7, 13, 3) };
+            var line = new Grid { Margin = new Thickness(16, 8, 16, 4) };
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var label = Text("密码文件", 14, FontWeights.Medium);
@@ -926,7 +926,7 @@ namespace ArcFlow.Settings
             line.Children.Add(passwordFileRows);
             panel.Children.Add(line);
             var hint = SettingDescription(description);
-            hint.Margin = new Thickness(13, 2, 13, 6);
+            hint.Margin = new Thickness(16, 2, 16, 8);
             panel.Children.Add(hint);
             AddPasswordFileRow("");
             return panel;

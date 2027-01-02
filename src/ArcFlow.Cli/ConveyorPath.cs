@@ -17,12 +17,15 @@ namespace ArcFlow.Cli
         internal const int Rows = 3;
         internal const int Columns = 4;
         internal const int Capacity = Rows * Columns;
-        internal const double SceneHeight = 160;
-        private const double TopY = 28;
-        private const double RowGap = 54;
+        // Clear vertical budget per lane: station box + badge above belt (38px), belt stroke half (6px),
+        // gap + single-line label below belt (20px), plus 12px inter-row clearance => RowGap 76px.
+        internal const double SceneHeight = 234;
+        private const double TopY = 44;
+        private const double RowGap = 76;
         private const double Radius = RowGap / 2;
         private const double BendLength = Math.PI * Radius;
-        private const double SideMargin = 36;
+        // SideMargin keeps the full U-turn bend (Radius + belt half-stroke = 44px) plus feeder/output bin inside canvas.
+        private const double SideMargin = 58;
 
         internal readonly double Width;
         internal readonly double Left;
@@ -32,8 +35,8 @@ namespace ArcFlow.Cli
 
         internal ConveyorPath(double width)
         {
-            Width = Math.Max(280, width);
-            var margin = Width < 460 ? 24.0 : SideMargin;
+            Width = Math.Max(320, width);
+            var margin = Width < 520 ? 50.0 : SideMargin;
             Left = margin;
             Right = Width - margin;
             LaneLength = Right - Left;

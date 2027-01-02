@@ -13,16 +13,15 @@ namespace ArcFlow.Settings
     {
         internal static void Info(Window owner, string title, string message, bool error = false, bool selectable = false)
         {
+            DockPanel actions;
             StackPanel content;
-            var dialog = CreateWindow(owner, title, out content);
+            var dialog = CreateWindow(owner, title, out content, out actions);
             AddBody(content, message, selectable);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0) };
             var ok = ActionButton("确定", () => { dialog.DialogResult = true; }, true);
             ok.IsDefault = true;
             ok.IsCancel = true;
+            DockPanel.SetDock(ok, Dock.Right);
             actions.Children.Add(ok);
-            content.Children.Add(actions);
             dialog.Loaded += (sender, args) => ok.Focus();
             dialog.ShowDialog();
         }
@@ -30,20 +29,21 @@ namespace ArcFlow.Settings
         internal static bool Confirm(Window owner, string title, string message, string confirmLabel, string cancelLabel = "取消",
             bool defaultCancel = false)
         {
+            DockPanel actions;
             StackPanel content;
-            var dialog = CreateWindow(owner, title, out content);
+            var dialog = CreateWindow(owner, title, out content, out actions);
             AddBody(content, message, false);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0) };
             var cancel = ActionButton(cancelLabel, () => { dialog.DialogResult = false; }, false);
             cancel.IsCancel = true;
-            cancel.Margin = new Thickness(6, 0, 0, 0);
+            cancel.Margin = new Thickness(8, 0, 0, 0);
             var confirm = ActionButton(confirmLabel, () => { dialog.DialogResult = true; }, true);
+            confirm.Margin = new Thickness(8, 0, 0, 0);
             cancel.IsDefault = defaultCancel;
             confirm.IsDefault = !defaultCancel;
-            actions.Children.Add(cancel);
+            DockPanel.SetDock(confirm, Dock.Right);
+            DockPanel.SetDock(cancel, Dock.Right);
             actions.Children.Add(confirm);
-            content.Children.Add(actions);
+            actions.Children.Add(cancel);
             dialog.Loaded += (sender, args) => cancel.Focus();
             return dialog.ShowDialog() == true;
         }
@@ -51,24 +51,25 @@ namespace ArcFlow.Settings
         // firstLabel -> 1, secondLabel -> 0, cancel/close -> -1
         internal static int Choice(Window owner, string title, string message, string firstLabel, string secondLabel, string cancelLabel = "取消")
         {
+            DockPanel actions;
             StackPanel content;
-            var dialog = CreateWindow(owner, title, out content);
+            var dialog = CreateWindow(owner, title, out content, out actions);
             AddBody(content, message, false);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 14, 0, 0) };
             int choice = -1;
             var cancel = ActionButton(cancelLabel, () => { choice = -1; dialog.DialogResult = true; }, false);
             cancel.IsCancel = true;
-            cancel.Margin = new Thickness(6, 0, 0, 0);
+            cancel.Margin = new Thickness(8, 0, 0, 0);
             var second = ActionButton(secondLabel, () => { choice = 0; dialog.DialogResult = true; }, false);
-            second.Margin = new Thickness(6, 0, 0, 0);
+            second.Margin = new Thickness(8, 0, 0, 0);
             var first = ActionButton(firstLabel, () => { choice = 1; dialog.DialogResult = true; }, true);
-            first.Margin = new Thickness(6, 0, 0, 0);
+            first.Margin = new Thickness(8, 0, 0, 0);
             first.IsDefault = true;
-            actions.Children.Add(cancel);
-            actions.Children.Add(second);
+            DockPanel.SetDock(first, Dock.Right);
+            DockPanel.SetDock(second, Dock.Right);
+            DockPanel.SetDock(cancel, Dock.Right);
             actions.Children.Add(first);
-            content.Children.Add(actions);
+            actions.Children.Add(second);
+            actions.Children.Add(cancel);
             dialog.Loaded += (sender, args) => first.Focus();
             dialog.ShowDialog();
             return choice;
@@ -87,16 +88,15 @@ namespace ArcFlow.Settings
                 }
                 SettingsTheme.SetMode(SettingsTheme.ParseMode(appearance));
                 SettingsTheme.Apply(app, SettingsTheme.EffectiveDark);
+                DockPanel actions;
                 StackPanel content;
-                var dialog = CreateWindow(null, title, out content);
+                var dialog = CreateWindow(null, title, out content, out actions);
                 AddBody(content, message, false);
-                var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                    Margin = new Thickness(0, 14, 0, 0) };
                 var ok = ActionButton("确定", () => { dialog.DialogResult = true; }, true);
                 ok.IsDefault = true;
                 ok.IsCancel = true;
+                DockPanel.SetDock(ok, Dock.Right);
                 actions.Children.Add(ok);
-                content.Children.Add(actions);
                 dialog.Loaded += (sender, args) => ok.Focus();
                 dialog.ShowDialog();
             }
@@ -113,14 +113,14 @@ namespace ArcFlow.Settings
             }
         }
 
-        private static Window CreateWindow(Window owner, string title, out StackPanel content)
+        private static Window CreateWindow(Window owner, string title, out StackPanel content, out DockPanel actions)
         {
             var titleText = Localization.T(title);
             var dialog = new Window {
                 Title = titleText,
                 WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
                 ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, SizeToContent = SizeToContent.Height,
-                Width = 440,
+                Width = 460,
                 FontFamily = owner != null ? owner.FontFamily : SystemFonts.MessageFontFamily,
                 FontSize = owner != null ? owner.FontSize : 14
             };
@@ -128,8 +128,20 @@ namespace ArcFlow.Settings
                 dialog.Owner = owner;
             SettingsTheme.Attach(dialog);
             var frame = SettingsBackdrop.Configure(dialog, titleText, false, false);
-            content = new StackPanel { Margin = new Thickness(18, 16, 18, 14) };
-            frame.Body.Content = content;
+            var shell = new DockPanel();
+            actions = new DockPanel { LastChildFill = false };
+            var footer = new Border {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(20, 12, 20, 12),
+                Child = actions
+            };
+            footer.SetResourceReference(Border.BackgroundProperty, "DialogFooterFill");
+            footer.SetResourceReference(Border.BorderBrushProperty, "Line");
+            DockPanel.SetDock(footer, Dock.Bottom);
+            shell.Children.Add(footer);
+            content = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
+            shell.Children.Add(content);
+            frame.Body.Content = shell;
             return dialog;
         }
 
@@ -159,7 +171,7 @@ namespace ArcFlow.Settings
         private static Button ActionButton(string label, Action click, bool primary)
         {
             var localized = Localization.T(label);
-            var button = new Button { Content = localized };
+            var button = new Button { Content = localized, MinWidth = 92, Height = 32, VerticalAlignment = VerticalAlignment.Center };
             AutomationProperties.SetName(button, localized);
             if (primary)
                 button.Style = (Style)Application.Current.FindResource("PrimaryButton");

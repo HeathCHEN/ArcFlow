@@ -35,7 +35,7 @@ namespace ArcFlow.Cli
         private bool dirty, closing, stationChanged;
 
         internal ProgressWindow(string action, string initial, Action stop, params FlowTraceDocument[] specs)
-            : base(UiText.T("ArcFlow - 正在" + action), 660)
+            : base(UiText.T("ArcFlow - 正在" + action), 700)
         {
             conveyor = new ConveyorFactory(belt, key => Paint(key));
             jobs = specs.Select(spec => new ExtractionProgress(spec)).ToArray();
@@ -46,30 +46,30 @@ namespace ArcFlow.Cli
             Body.Children.Add(stack);
             context = LabelText(UiText.T(jobs.Length > 0 ? "解压流水线" : action + "进度"), 12, "Muted");
             stack.Children.Add(context);
-            status = LabelText(initial, 17);
+            status = LabelText(initial, 18);
             status.FontWeight = FontWeights.SemiBold;
-            status.Margin = new Thickness(0, 4, 0, 12);
+            status.Margin = new Thickness(0, 6, 0, 12);
             stack.Children.Add(status);
             if (jobs.Length != 0)
             {
                 var surface = new StackPanel();
                 stack.Children.Add(new Border { Background = Paint("Card"), BorderBrush = Paint("Line"),
-                    BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Child = surface });
-                var head = new DockPanel { Margin = new Thickness(16, 12, 16, 0) };
+                    BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Child = surface });
+                var head = new DockPanel { Margin = new Thickness(16, 10, 16, 10) };
                 badge = LabelText("", 11);
+                badge.FontWeight = FontWeights.Medium;
                 var pill = new Border { Child = badge, CornerRadius = new CornerRadius(10), Background = Paint("SubtleHover"),
-                    Padding = new Thickness(9, 2, 9, 2) };
+                    Padding = new Thickness(10, 3, 10, 3), VerticalAlignment = VerticalAlignment.Center };
                 DockPanel.SetDock(pill, Dock.Right);
                 head.Children.Add(pill);
-                phase = LabelText("", 12, "Muted");
+                phase = LabelText("", 12.5, "Muted");
+                phase.VerticalAlignment = VerticalAlignment.Center;
                 head.Children.Add(phase);
-                surface.Children.Add(head);
+                surface.Children.Add(new Border {
+                    BorderBrush = Paint("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = head
+                });
 
-                var viewport = new Grid { ClipToBounds = true, Background = Brushes.Transparent };
-                viewport.OpacityMask = new LinearGradientBrush(new GradientStopCollection {
-                    new GradientStop(Colors.Transparent, 0), new GradientStop(Colors.Black, 0.09),
-                    new GradientStop(Colors.Black, 0.91), new GradientStop(Colors.Transparent, 1)
-                }, 0);
+                var viewport = new Grid { ClipToBounds = true, Background = Brushes.Transparent, Margin = new Thickness(4, 6, 4, 4) };
                 belt.RenderTransform = slide;
                 AutomationProperties.SetAutomationId(belt, "ConveyorScene");
                 AutomationProperties.SetName(belt, "ConveyorScene");
@@ -82,12 +82,12 @@ namespace ArcFlow.Cli
                 };
                 belt.SizeChanged += (s, e) => { dirty = true; };
                 surface.Children.Add(viewport);
+                var cardFooter = new StackPanel { Margin = new Thickness(16, 10, 16, 10) };
                 detail = LabelText("", 12, "Muted");
-                detail.Margin = new Thickness(16, 0, 16, 13);
                 detail.HorizontalAlignment = HorizontalAlignment.Center;
-                surface.Children.Add(detail);
-                var overview = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
-                    Margin = new Thickness(0, 0, 0, 11) };
+                detail.Margin = new Thickness(0, 0, 0, 8);
+                cardFooter.Children.Add(detail);
+                var overview = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
                 foreach (var step in specs[0].Frames.SelectMany(f => f.Steps))
                 {
                     var mark = new Border { Height = 7, Width = 7, CornerRadius = new CornerRadius(4), Margin = new Thickness(4, 2, 4, 2) };
@@ -97,12 +97,15 @@ namespace ArcFlow.Cli
                 summary = LabelText("", 11, "Muted");
                 summary.Margin = new Thickness(10, 0, 0, 0);
                 overview.Children.Add(summary);
-                surface.Children.Add(overview);
+                cardFooter.Children.Add(overview);
+                surface.Children.Add(new Border {
+                    BorderBrush = Paint("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Child = cardFooter
+                });
             }
             track = new Grid { Height = 6, ClipToBounds = true, Visibility = Visibility.Hidden,
                 Margin = new Thickness(0, jobs.Length > 0 ? 12 : 0, 0, 0) };
-            track.Children.Add(new Border { Background = Paint("Line"), CornerRadius = new CornerRadius(2) });
-            fill = new Border { Background = Paint("StageOk"), CornerRadius = new CornerRadius(2),
+            track.Children.Add(new Border { Background = Paint("Line"), CornerRadius = new CornerRadius(3) });
+            fill = new Border { Background = Paint("StageOk"), CornerRadius = new CornerRadius(3),
                 HorizontalAlignment = HorizontalAlignment.Left };
             track.Children.Add(fill);
             AutomationProperties.SetName(track, UiText.T(action + "进度"));

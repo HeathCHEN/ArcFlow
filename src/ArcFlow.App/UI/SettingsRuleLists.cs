@@ -31,7 +31,7 @@ namespace ArcFlow.Settings
             heading.Children.Add(label);
             heading.Children.Add(SettingDescription(description));
 
-            var toolbar = new DockPanel { Margin = new Thickness(13, 9, 13, 9) };
+            var toolbar = new DockPanel { Margin = new Thickness(16, 10, 16, 10) };
             toolbar.Children.Add(add);
             toolbar.Children.Add(heading);
 
@@ -80,7 +80,7 @@ namespace ArcFlow.Settings
             }));
 
             var empty = Hint("暂无规则");
-            empty.Margin = new Thickness(13, 8, 13, 8);
+            empty.Margin = new Thickness(16, 10, 16, 10);
             group.Items.CollectionChanged += (sender, args) => empty.Visibility =
                 group.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             var content = new StackPanel();
@@ -88,15 +88,15 @@ namespace ArcFlow.Settings
             content.Children.Add(list);
             content.Children.Add(empty);
             var card = Card(content);
-            card.Margin = new Thickness(0, 0, 0, 6);
+            card.Margin = new Thickness(0, 0, 0, 8);
             return card;
         }
 
         private static FrameworkElement RuleSection(string title, params FrameworkElement[] cards)
         {
-            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-            var heading = Text(title, 16, FontWeights.Medium);
-            heading.Margin = new Thickness(0, 0, 0, 7);
+            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+            var heading = Text(title, 15, FontWeights.SemiBold);
+            heading.Margin = new Thickness(0, 0, 0, 8);
             heading.Tag = "section";
             AutomationProperties.SetName(heading, title);
             stack.Children.Add(heading);

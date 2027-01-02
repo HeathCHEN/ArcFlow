@@ -200,13 +200,13 @@ namespace ArcFlow.Cli
             var geometry = path.BuildGeometry();
             beltBase = new Path
             {
-                Data = geometry, Stroke = line, StrokeThickness = 14,
+                Data = geometry, Stroke = line, StrokeThickness = 12,
                 StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
             };
             canvas.Children.Add(beltBase);
             beltSurface = new Path
             {
-                Data = geometry, Stroke = stageGroup, StrokeThickness = 10, Opacity = 0.82,
+                Data = geometry, Stroke = stageGroup, StrokeThickness = 8, Opacity = 0.85,
                 StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
             };
             canvas.Children.Add(beltSurface);
@@ -295,9 +295,9 @@ namespace ArcFlow.Cli
             for (var slot = fromSlot; slot < ConveyorPath.Capacity; slot++)
             {
                 var point = path.SlotPoint(slot);
-                var decor = new Canvas { Width = 56, Height = 24, Opacity = 0.42, IsHitTestVisible = false };
+                var decor = new Canvas { Width = 56, Height = 26, Opacity = 0.42, IsHitTestVisible = false };
                 Canvas.SetLeft(decor, point.X - 28);
-                Canvas.SetTop(decor, point.Y - 23);
+                Canvas.SetTop(decor, point.Y - 36);
                 var variant = slot % 4;
                 if (variant == 0)
                 {
@@ -363,8 +363,8 @@ namespace ArcFlow.Cli
             Canvas.SetLeft(feedArrow, 21);
             Canvas.SetTop(feedArrow, 10);
             feeder.Children.Add(feedArrow);
-            Canvas.SetLeft(feeder, Math.Max(1, path.Left - 30));
-            Canvas.SetTop(feeder, path.LaneY(0) - 18);
+            Canvas.SetLeft(feeder, Math.Max(6, path.Left - 38));
+            Canvas.SetTop(feeder, path.LaneY(0) - 22);
             canvas.Children.Add(feeder);
 
             // Output bin at the end of the last lane.
@@ -387,8 +387,8 @@ namespace ArcFlow.Cli
             Canvas.SetLeft(tick, 18.5);
             Canvas.SetTop(tick, -0.5);
             output.Children.Add(tick);
-            Canvas.SetLeft(output, Math.Min(path.Width - 32, path.Right - 8));
-            Canvas.SetTop(output, path.HorizontalEndY - 8);
+            Canvas.SetLeft(output, Math.Min(path.Width - 34, path.Right + 10));
+            Canvas.SetTop(output, path.HorizontalEndY - 9);
             canvas.Children.Add(output);
         }
 
@@ -399,47 +399,53 @@ namespace ArcFlow.Cli
             var failed = state == "失败" || state == "已取消";
             var color = StatePaint(state);
             if (isCurrent && state == "执行中") color = iconAccent;
-            var root = new Canvas { Width = 56, Height = 30 };
-            Canvas.SetLeft(root, point.X - 28);
-            Canvas.SetTop(root, point.Y - 29);
+            var root = new Canvas { Width = 58, Height = 34 };
+            // Place station body cleanly above the belt (belt top is point.Y - 6; box bottom is point.Y - 10).
+            Canvas.SetLeft(root, point.X - 29);
+            Canvas.SetTop(root, point.Y - 38);
+
+            var stem = new Border { Width = 2, Height = 5, Background = color, Opacity = 0.55, IsHitTestVisible = false };
+            Canvas.SetLeft(stem, 28);
+            Canvas.SetTop(stem, 28);
+            root.Children.Add(stem);
 
             var halo = new Ellipse
             {
-                Width = 50, Height = 30, Fill = color, Opacity = isCurrent ? 0.16 : 0,
+                Width = 54, Height = 32, Fill = color, Opacity = isCurrent ? 0.16 : 0,
                 Visibility = isCurrent ? Visibility.Visible : Visibility.Collapsed, IsHitTestVisible = false
             };
-            Canvas.SetLeft(halo, 3);
+            Canvas.SetLeft(halo, 2);
             Canvas.SetTop(halo, 0);
             root.Children.Add(halo);
 
             var body = new Border
             {
-                Width = 44, Height = 20, CornerRadius = new CornerRadius(6),
+                Width = 46, Height = 22, CornerRadius = new CornerRadius(6),
                 Background = isCurrent ? controlFillHover : controlFill,
                 BorderBrush = color, BorderThickness = new Thickness(isCurrent ? 2 : 1.2)
             };
-            if (completed) body.Opacity = 0.88;
-            else if (state == "待执行") body.Opacity = 0.78;
+            if (completed) body.Opacity = 0.92;
+            else if (state == "待执行") body.Opacity = 0.80;
             Canvas.SetLeft(body, 6);
-            Canvas.SetTop(body, 5);
+            Canvas.SetTop(body, 6);
             root.Children.Add(body);
 
             var iconColor = isCurrent ? iconAccent : (completed ? statusOk : (failed ? validation : muted));
             var icon = BuildMachineIcon(stage, iconColor);
-            Canvas.SetLeft(icon, 11);
-            Canvas.SetTop(icon, 9);
+            Canvas.SetLeft(icon, 12);
+            Canvas.SetTop(icon, 11);
             root.Children.Add(icon);
 
             var meterHost = new Grid { Width = 24, Height = 3, Background = line, ClipToBounds = true, Visibility = Visibility.Collapsed };
             var meterFill = new Border { Background = isCurrent ? iconAccent : color, HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
             meterHost.Children.Add(meterFill);
             Canvas.SetLeft(meterHost, 20);
-            Canvas.SetTop(meterHost, 20);
+            Canvas.SetTop(meterHost, 22);
             root.Children.Add(meterHost);
 
             var light = new Ellipse { Width = 5, Height = 5, Fill = color };
-            Canvas.SetLeft(light, 41);
-            Canvas.SetTop(light, 8);
+            Canvas.SetLeft(light, 42);
+            Canvas.SetTop(light, 9);
             root.Children.Add(light);
 
             RotateTransform spin = null;
@@ -455,7 +461,7 @@ namespace ArcFlow.Cli
                     Text = "✓", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = statusOk,
                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
                 };
-                Canvas.SetLeft(badge, 38);
+                Canvas.SetLeft(badge, 40);
                 Canvas.SetTop(badge, 0);
                 root.Children.Add(badge);
             }
@@ -465,22 +471,23 @@ namespace ArcFlow.Cli
                 var gear = BuildGear(iconAccent);
                 gear.RenderTransformOrigin = new Point(0.5, 0.5);
                 gear.RenderTransform = spin;
-                Canvas.SetLeft(gear, 36);
-                Canvas.SetTop(gear, 0);
+                Canvas.SetLeft(gear, 39);
+                Canvas.SetTop(gear, 1);
                 root.Children.Add(gear);
             }
             else if (!isCurrent)
             {
                 var idle = new Ellipse { Width = 7, Height = 7, Stroke = stageGroup, StrokeThickness = 1.2, Fill = card };
-                Canvas.SetLeft(idle, 40);
-                Canvas.SetTop(idle, 2);
+                Canvas.SetLeft(idle, 43);
+                Canvas.SetTop(idle, 3);
                 root.Children.Add(idle);
             }
 
             var pitch = path.LaneLength / ConveyorPath.Columns;
+            var labelWidth = Math.Max(72, pitch - 10);
             var label = new TextBlock
             {
-                Text = stage.Name ?? "", Width = Math.Max(88, pitch - 8), FontSize = 10.5,
+                Text = stage.Name ?? "", Width = labelWidth, FontSize = 11,
                 Foreground = isCurrent ? ink : muted,
                 FontWeight = isCurrent ? FontWeights.SemiBold : FontWeights.Normal,
                 TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
@@ -488,7 +495,8 @@ namespace ArcFlow.Cli
             label.ToolTip = (stage.Name ?? "") + " · " + UiText.T(state);
             AutomationProperties.SetAutomationId(label, isCurrent ? "CurrentStation" : "Station" + slot);
             Canvas.SetLeft(label, point.X - label.Width / 2);
-            Canvas.SetTop(label, point.Y + 11);
+            // Place label cleanly below belt (belt bottom is point.Y + 6; label starts at point.Y + 10).
+            Canvas.SetTop(label, point.Y + 10);
             return new StationVisual
             {
                 Stage = stage, Root = root, Label = label, Halo = halo, Light = light,

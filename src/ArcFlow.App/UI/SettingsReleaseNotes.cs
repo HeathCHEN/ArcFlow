@@ -146,7 +146,7 @@ namespace ArcFlow.Settings
                     releaseNotes.Children.Add(history);
                 }
                 var content = CategorizedNotes(group.Notes);
-                content.Margin = new Thickness(13, 1, 13, 6);
+                content.Margin = new Thickness(16, 4, 16, 12);
                 var release = new Expander {
                     Header = Text(group.DisplayVersion, 14, FontWeights.SemiBold), Content = content,
                     Style = (Style)Application.Current.FindResource("NavigationGroup")

@@ -299,7 +299,7 @@ namespace ArcFlow.Settings
 
         private static Border CreateTitleBar(Window window, string title, bool windowButtons, bool resizable)
         {
-            var bar = new Border { Height = 36, Background = Brushes.Transparent };
+            var bar = new Border { Height = 38, Background = Brushes.Transparent };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -307,10 +307,10 @@ namespace ArcFlow.Settings
             var caption = new TextBlock
             {
                 Text = title,
-                FontSize = 13,
+                FontSize = 12.5,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(14, 0, 10, 0)
+                Margin = new Thickness(16, 0, 12, 0)
             };
             caption.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
             var drag = new Border { Background = Brushes.Transparent, Child = caption, VerticalAlignment = VerticalAlignment.Stretch };
@@ -364,9 +364,9 @@ namespace ArcFlow.Settings
             var button = new Button
             {
                 Content = icon,
-                Width = 42,
-                Height = 30,
-                VerticalAlignment = VerticalAlignment.Center,
+                Width = 46,
+                Height = 38,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 IsTabStop = false,
                 Focusable = false,
